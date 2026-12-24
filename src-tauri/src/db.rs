@@ -1,7 +1,7 @@
 use crate::extract::Section;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock};
@@ -27,7 +27,7 @@ pub struct Stamp {
     pub failed: bool,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub chunk_id: i64,
@@ -73,8 +73,33 @@ impl Db {
         }
         let connection = Connection::open(path)?;
         connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS reading (path TEXT PRIMARY KEY, modified INTEGER NOT NULL, tries INTEGER NOT NULL);")?;
+        // These cannot be rebuilt from the files, so they outlive a change of VERSION
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS reading (path TEXT PRIMARY KEY, modified INTEGER NOT NULL, tries INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS chats (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 title TEXT NOT NULL,
+                 updated INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS turns (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                 question TEXT NOT NULL,
+                 answer TEXT NOT NULL DEFAULT '',
+                 sources TEXT NOT NULL DEFAULT '[]'
+             );
+             CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id);
+             CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, text TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS learned (
+                 path TEXT PRIMARY KEY,
+                 modified INTEGER NOT NULL,
+                 title TEXT NOT NULL,
+                 summary TEXT NOT NULL,
+                 useful INTEGER NOT NULL,
+                 noted INTEGER NOT NULL
+             );",
+        )?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != VERSION {
             connection.execute_batch(&format!(
@@ -122,7 +147,7 @@ impl Db {
         Ok(Self { connection: Mutex::new(connection), vectors: RwLock::new(vectors) })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -161,8 +186,10 @@ impl Db {
     pub fn remove_folder(&self, path: &str) -> Result<()> {
         self.lock().execute("DELETE FROM folders WHERE path = ?1", [path])?;
         let folders = self.folders()?;
+        let covered = |file: &str| folders.iter().any(|folder| Path::new(file).starts_with(folder));
+        self.forget(covered)?;
         for (file, stamp) in self.stamps()? {
-            if !folders.iter().any(|folder| Path::new(&file).starts_with(folder)) {
+            if !covered(&file) {
                 self.remove_file(stamp.id)?;
             }
         }
@@ -199,6 +226,7 @@ impl Db {
         let mut db = self.lock();
         let change = db.transaction()?;
         change.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE file_id = ?1)", [id])?;
+        change.execute("DELETE FROM learned WHERE path = (SELECT path FROM files WHERE id = ?1)", [id])?;
         change.execute("DELETE FROM files WHERE id = ?1", [id])?;
         change.commit()?;
         self.vectors.write().unwrap().remove(&id);
@@ -297,10 +325,8 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn file_path(&self, file_id: i64) -> Result<Option<PathBuf>> {
-        let path: Option<String> =
-            self.lock().query_row("SELECT path FROM files WHERE id = ?1", [file_id], |r| r.get(0)).optional()?;
-        Ok(path.map(PathBuf::from))
+    pub fn has_file(&self, path: &str) -> Result<bool> {
+        Ok(self.lock().query_row("SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)", [path], |r| r.get(0))?)
     }
 
     pub fn by_words(&self, query: &str, limit: usize) -> Result<Vec<i64>> {

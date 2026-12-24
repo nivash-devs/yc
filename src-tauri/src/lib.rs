@@ -1,21 +1,27 @@
+pub mod chat;
 pub mod core;
 pub mod db;
 pub mod engine;
 pub mod extract;
+pub mod library;
+pub mod memory;
 pub mod models;
 mod ocr;
 pub mod paths;
 pub mod search;
 
+use crate::chat::{Chat, Turn};
 use crate::core::{Core, Progress};
 use crate::db::{Counts, Folder, Hit, Problem};
 use crate::engine::State;
+use crate::memory::Learning;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State as Managed};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
@@ -40,6 +46,7 @@ struct Status {
     folders: Vec<Folder>,
     counts: Counts,
     progress: Progress,
+    learning: Learning,
     search_ready: bool,
     engine_failed: bool,
 }
@@ -47,7 +54,9 @@ struct Status {
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Answer {
-    Hits { hits: Vec<Hit> },
+    /// The message is saved. New chats get their id here.
+    Started { chat: i64 },
+    Sources { sources: Vec<Hit> },
     /// The big model has to load first, which takes a moment
     Loading,
     Text { text: String },
@@ -68,6 +77,7 @@ async fn status(core: Shared<'_>) -> Reply<Status> {
         folders: core.db.folder_list(&core.missing_folders()).map_err(say)?,
         counts: core.db.counts().map_err(say)?,
         progress: core.progress(),
+        learning: core.learner.progress(&core.db).map_err(say)?,
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
     })
@@ -103,38 +113,82 @@ async fn problems(core: Shared<'_>) -> Reply<Vec<Problem>> {
     core.db.problems().map_err(say)
 }
 
-/// Sends matching passages first, then the answer as it is written. A new question replaces the old one.
+/// Keeps what was written, however the answer ends. Also when the user stops it halfway.
+struct Writing {
+    core: Arc<Core>,
+    turn: i64,
+    text: String,
+    sources: Vec<Hit>,
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        if !self.text.is_empty() {
+            let _ = self.core.db.save_answer(self.turn, &self.text, &self.sources);
+        }
+    }
+}
+
+/// Answers a message, in a new chat if `chat` is empty. A new message replaces the one being answered.
 #[tauri::command]
-async fn ask(core: Shared<'_>, session: Managed<'_, Session>, question: String, channel: Channel<Answer>) -> Reply<()> {
+async fn ask(
+    core: Shared<'_>,
+    session: Managed<'_, Session>,
+    chat: Option<i64>,
+    message: String,
+    today: String,
+    channel: Channel<Answer>,
+) -> Reply<()> {
     stop(&session);
     let core = core.inner().clone();
+    let history = match chat {
+        Some(id) => core.db.turns(id).map_err(say)?,
+        None => Vec::new(),
+    };
+    let (chat, turn) = core.db.add_turn(chat, message.trim()).map_err(say)?;
+    channel.send(Answer::Started { chat }).map_err(say)?;
     let task = tauri::async_runtime::spawn(async move {
         let _busy = core.start_asking();
-        let result = async {
-            let hits = search::find(&core, &question).await?;
-            channel.send(Answer::Hits { hits: hits.clone() })?;
-            if !hits.is_empty() {
-                if core.engine.chat_state() != State::Ready {
-                    channel.send(Answer::Loading)?;
-                    // On its own task, so a newer question does not cancel the loading
-                    let loader = core.clone();
-                    tauri::async_runtime::spawn(async move { loader.engine.warm_chat(search::SYSTEM).await }).await??;
-                }
-                search::answer(&core, &question, &hits, |text| {
-                    let _ = channel.send(Answer::Text { text: text.to_string() });
-                })
-                .await?;
-            }
-            anyhow::Ok(())
-        };
-        let last = match result.await {
+        let mut writing = Writing { core: core.clone(), turn, text: String::new(), sources: Vec::new() };
+        let last = match write_answer(&core, &history, &message, &today, &mut writing, &channel).await {
             Ok(()) => Answer::Done,
             Err(error) => Answer::Error { message: error.to_string() },
         };
+        drop(writing);
         let _ = channel.send(last);
     });
     *session.question.lock().unwrap() = Some(task);
     Ok(())
+}
+
+async fn write_answer(
+    core: &Arc<Core>,
+    history: &[Turn],
+    message: &str,
+    today: &str,
+    writing: &mut Writing,
+    channel: &Channel<Answer>,
+) -> anyhow::Result<()> {
+    if let Some(fact) = chat::to_remember(message) {
+        core.db.remember(fact)?;
+        writing.text = "Got it, I'll remember that.".into();
+        channel.send(Answer::Text { text: writing.text.clone() })?;
+        return Ok(());
+    }
+    let prepared = chat::prepare(core, history, message, today).await?;
+    writing.sources = prepared.sources.clone();
+    channel.send(Answer::Sources { sources: prepared.sources.clone() })?;
+    if core.engine.chat_state() != State::Ready {
+        channel.send(Answer::Loading)?;
+        // On its own task, so a newer question does not cancel the loading
+        let loader = core.clone();
+        tauri::async_runtime::spawn(async move { load_chat(&loader).await }).await??;
+    }
+    chat::reply(core, &prepared, |text| {
+        writing.text.push_str(text);
+        let _ = channel.send(Answer::Text { text: text.to_string() });
+    })
+    .await
 }
 
 #[tauri::command]
@@ -151,30 +205,66 @@ fn stop(session: &Session) {
 
 /// The page or picture behind a passage, as a JPEG.
 #[tauri::command]
-async fn page_picture(core: Shared<'_>, file_id: i64, page: Option<u32>) -> Reply<Response> {
-    let path = indexed_path(&core, file_id)?;
+async fn page_picture(core: Shared<'_>, path: String, page: Option<u32>) -> Reply<Response> {
+    let path = indexed_path(&core, path)?;
     let library = core.paths.pdfium();
     let picture = tokio::task::spawn_blocking(move || extract::page_picture(path.as_ref(), page, &library)).await;
     Ok(Response::new(picture.map_err(say)?.map_err(say)?))
 }
 
 /// Only files in the index can be opened, whatever the window asks for.
-fn indexed_path(core: &Core, file_id: i64) -> Reply<String> {
-    let path = core.db.file_path(file_id).map_err(say)?.ok_or("That file is no longer in your folders")?;
-    if !path.exists() {
+fn indexed_path(core: &Core, path: String) -> Reply<String> {
+    if !core.db.has_file(&path).map_err(say)? {
+        return Err("That file is no longer in your folders".into());
+    }
+    if !std::path::Path::new(&path).exists() {
         return Err("That file was moved or deleted".into());
     }
-    Ok(path.to_string_lossy().into_owned())
+    Ok(path)
 }
 
 #[tauri::command]
-async fn open_file(app: AppHandle, core: Shared<'_>, file_id: i64) -> Reply<()> {
-    app.opener().open_path(indexed_path(&core, file_id)?, None::<&str>).map_err(say)
+async fn open_file(app: AppHandle, core: Shared<'_>, path: String) -> Reply<()> {
+    app.opener().open_path(indexed_path(&core, path)?, None::<&str>).map_err(say)
 }
 
 #[tauri::command]
-async fn show_in_folder(app: AppHandle, core: Shared<'_>, file_id: i64) -> Reply<()> {
-    app.opener().reveal_item_in_dir(indexed_path(&core, file_id)?).map_err(say)
+async fn show_in_folder(app: AppHandle, core: Shared<'_>, path: String) -> Reply<()> {
+    app.opener().reveal_item_in_dir(indexed_path(&core, path)?).map_err(say)
+}
+
+#[tauri::command]
+async fn chats(core: Shared<'_>) -> Reply<Vec<Chat>> {
+    core.db.chats().map_err(say)
+}
+
+#[tauri::command]
+async fn turns(core: Shared<'_>, chat: i64) -> Reply<Vec<Turn>> {
+    core.db.turns(chat).map_err(say)
+}
+
+#[tauri::command]
+async fn delete_chat(core: Shared<'_>, chat: i64) -> Reply<()> {
+    core.db.delete_chat(chat).map_err(say)
+}
+
+#[tauri::command]
+async fn memory(core: Shared<'_>, part: String) -> Reply<String> {
+    core.db.memory(&part).map_err(say)
+}
+
+#[tauri::command]
+async fn save_memory(core: Shared<'_>, part: String, text: String) -> Reply<()> {
+    if !memory::PARTS.contains(&part.as_str()) {
+        return Err("There is no such memory".into());
+    }
+    core.db.save_memory(&part, text.trim()).map_err(say)
+}
+
+#[tauri::command]
+async fn learn(core: Shared<'_>, start: bool) -> Reply<()> {
+    if start { core.learner.start() } else { core.learner.stop() }
+    Ok(())
 }
 
 #[tauri::command]
@@ -208,8 +298,21 @@ fn warm_up(core: Arc<Core>) {
     if models::all_present(&core.paths) {
         tauri::async_runtime::spawn(async move {
             let _ = core.engine.warm_embed().await;
-            let _ = core.engine.warm_chat(search::SYSTEM).await;
+            let _ = load_chat(&core).await;
         });
+    }
+}
+
+async fn load_chat(core: &Core) -> anyhow::Result<()> {
+    core.engine.warm_chat(&chat::system(core)?).await
+}
+
+/// Drafts a reply to whatever the user copied last.
+fn reply_to_copied(app: &AppHandle) {
+    let copied = app.clipboard().read_text().unwrap_or_default();
+    show_window(app);
+    if !copied.trim().is_empty() {
+        let _ = app.emit("reply-to", chat::cut(copied.trim(), 5000));
     }
 }
 
@@ -227,11 +330,12 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        show_window(app);
+                        if shortcut.key == Code::KeyR { reply_to_copied(app) } else { show_window(app) }
                     }
                 })
                 .build(),
@@ -248,6 +352,7 @@ pub fn run() {
             // Another app may already own the shortcut, which is fine
             let main_key = if cfg!(target_os = "macos") { Modifiers::SUPER } else { Modifiers::CONTROL };
             let _ = app.global_shortcut().register(Shortcut::new(Some(main_key | Modifiers::SHIFT), Code::Space));
+            let _ = app.global_shortcut().register(Shortcut::new(Some(main_key | Modifiers::ALT), Code::KeyR));
 
             warm_up(core.clone());
             let handle = app.handle().clone();
@@ -258,6 +363,14 @@ pub fn run() {
                         let _ = handle.emit("changed", ());
                     })
                     .await;
+            });
+            let handle = app.handle().clone();
+            let learner = core.clone();
+            tauri::async_runtime::spawn(async move {
+                memory::learn_forever(&learner, || {
+                    let _ = handle.emit("changed", ());
+                })
+                .await;
             });
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -279,6 +392,12 @@ pub fn run() {
             problems,
             ask,
             stop_answer,
+            chats,
+            turns,
+            delete_chat,
+            memory,
+            save_memory,
+            learn,
             page_picture,
             open_file,
             show_in_folder,

@@ -121,7 +121,7 @@ impl Engine {
             chat: Server::new(
                 "chat",
                 &models::CHAT,
-                &["-c", "8192", "-np", "1", "--cache-ram", "0"],
+                &["-c", "12288", "-np", "1", "--cache-ram", "0"],
                 &["-ub", "128"],
             ),
             closing: AtomicBool::new(false),
@@ -148,7 +148,8 @@ impl Engine {
             return self.ensure(&self.chat).await.map(|_| ());
         }
         self.ensure(&self.chat).await?;
-        self.chat_with_limit(system, "Hello", 1, |_| {}).await
+        let hello = json!([{ "role": "system", "content": system }, { "role": "user", "content": "Hello" }]);
+        self.generate(&hello, 1, None, |_| {}).await
     }
 
     async fn ensure(&self, server: &Server) -> Result<Address> {
@@ -337,23 +338,20 @@ impl Engine {
         Ok(vectors)
     }
 
-    /// Streams an answer. Dropping the future stops the model too.
-    pub async fn chat(&self, system: &str, user: &str, on_text: impl FnMut(&str)) -> Result<()> {
-        self.chat_with_limit(system, user, 500, on_text).await
-    }
-
-    async fn chat_with_limit(
+    /// Streams what the big model writes next. Dropping the future stops the model too.
+    /// With a `schema` the text is JSON of that shape.
+    pub async fn generate(
         &self,
-        system: &str,
-        user: &str,
+        messages: &Value,
         max_tokens: u32,
+        schema: Option<&Value>,
         mut on_text: impl FnMut(&str),
     ) -> Result<()> {
         loop {
             let address = self.ensure(&self.chat).await?;
             let mut wrote = false;
             let result = self
-                .request_answer(&address, system, user, max_tokens, |text| {
+                .request_text(&address, messages, max_tokens, schema, |text| {
                     wrote = true;
                     on_text(text);
                 })
@@ -370,25 +368,29 @@ impl Engine {
         }
     }
 
-    async fn request_answer(
+    async fn request_text(
         &self,
         address: &Address,
-        system: &str,
-        user: &str,
+        messages: &Value,
         max_tokens: u32,
+        schema: Option<&Value>,
         mut on_text: impl FnMut(&str),
     ) -> Result<()> {
+        let mut body = json!({
+            "messages": messages,
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "stream": true,
+            "chat_template_kwargs": { "enable_thinking": false }
+        });
+        if let Some(schema) = schema {
+            body["response_format"] = json!({ "type": "json_schema", "json_schema": { "schema": schema } });
+        }
         let response = self
             .http
             .post(format!("{}/v1/chat/completions", address.url))
             .bearer_auth(&address.key)
-            .json(&json!({
-                "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }],
-                "temperature": 0,
-                "max_tokens": max_tokens,
-                "stream": true,
-                "chat_template_kwargs": { "enable_thinking": false }
-            }))
+            .json(&body)
             .send()
             .await?;
         if !response.status().is_success() {

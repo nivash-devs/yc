@@ -4,7 +4,9 @@ import type { Hit } from "./api"
 
 const HAS_PICTURE = /\.(pdf|png|jpe?g|webp|bmp|tiff?)$/i
 
-export default function Preview({ hit, onError }: { hit: Hit; onError: (error: unknown) => void }) {
+type Props = { hit: Hit; onClose: () => void; onError: (error: unknown) => void }
+
+export default function Preview({ hit, onClose, onError }: Props) {
   const visual = HAS_PICTURE.test(hit.name)
   const [picture, setPicture] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -15,7 +17,7 @@ export default function Preview({ hit, onError }: { hit: Hit; onError: (error: u
     if (!visual) return
     let alive = true
     let url: string | undefined
-    api.pagePicture(hit.fileId, hit.page).then(
+    api.pagePicture(hit.path, hit.page).then(
       (made) => {
         url = made
         if (alive) setPicture(made)
@@ -27,7 +29,7 @@ export default function Preview({ hit, onError }: { hit: Hit; onError: (error: u
       alive = false
       if (url) URL.revokeObjectURL(url)
     }
-  }, [hit.fileId, hit.page, visual])
+  }, [hit.path, hit.page, visual])
 
   return (
     <section className="preview" aria-label="Preview">
@@ -42,8 +44,9 @@ export default function Preview({ hit, onError }: { hit: Hit; onError: (error: u
               .join(", ")}
           </p>
         </div>
-        <button onClick={() => api.showInFolder(hit.fileId).catch(onError)}>Show in folder</button>
-        <button onClick={() => api.openFile(hit.fileId).catch(onError)}>Open</button>
+        <button onClick={() => api.showInFolder(hit.path).catch(onError)}>Show in folder</button>
+        <button onClick={() => api.openFile(hit.path).catch(onError)}>Open</button>
+        <button onClick={onClose}>Close</button>
       </header>
       <div className="page" key={hit.chunkId}>
         {picture && <img src={picture} alt={`${hit.name} ${hit.label}`} />}

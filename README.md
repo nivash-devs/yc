@@ -1,14 +1,23 @@
 # Local Search
 
-Ask your files a question and get the answer with the exact page it came from. Everything runs on your own computer, so nothing is uploaded and it works without internet.
+A private assistant that has read your files. Ask it anything about them, or let it draft your replies and mails. Everything runs on your own computer, so nothing is uploaded and it works without internet.
 
 ## What it does
 
 - Reads PDFs, scans, photos, screenshots, Word, PowerPoint, Excel, CSV and text files
-- Finds passages by words and by meaning, then a local AI writes a short answer with its sources
-- Shows the real page next to the answer so you can check it
+- Keeps real conversations, so you can say "make it shorter" or "and what about March"
+- Answers with its sources and shows the real page, so you can check it
+- Drafts replies, mails and posts with the right details from your files, in your own style
+- Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
+- Knows what is in your folders, videos and other files it cannot read included
 - Notices new, changed and deleted files by itself
-- `Ctrl Shift Space` brings it up from anywhere, `Cmd Shift Space` on a Mac
+
+| Shortcut | Windows | Mac |
+|---|---|---|
+| Open it from anywhere | `Ctrl Shift Space` | `Cmd Shift Space` |
+| Draft a reply to the message you copied | `Ctrl Alt R` | `Cmd Option R` |
+
+It never sends anything by itself.
 
 ## Run it
 
@@ -49,10 +58,13 @@ The first command tests file reading and the index. The second one asks the ques
 | Reading and splitting files | `src-tauri/src/extract.rs`, `ocr.rs` |
 | Index | `src-tauri/src/db.rs`, SQLite with FTS5 and embeddings |
 | Keeping the index fresh | `src-tauri/src/core.rs` |
-| Search and prompt | `src-tauri/src/search.rs` |
+| Search | `src-tauri/src/search.rs` |
+| Conversations and drafting | `src-tauri/src/chat.rs` |
+| Notes about the user | `src-tauri/src/memory.rs` |
+| Questions about folders | `src-tauri/src/library.rs` |
 | Running the models | `src-tauri/src/engine.rs`, llama.cpp |
 | Screen | `src` |
 
 Licences of the bundled parts are in `licenses` and in the `engine` folder that setup creates.
 
-The models are Gemma 4 E4B for answers and Qwen3 Embedding 0.6B for search by meaning.
+The models are Gemma 4 E4B for writing and Qwen3 Embedding 0.6B for search by meaning.

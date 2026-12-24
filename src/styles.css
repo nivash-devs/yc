@@ -50,7 +50,7 @@ ol {
 }
 
 button,
-input {
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -101,6 +101,10 @@ button.quiet:hover {
   color: var(--soft);
 }
 
+.soft {
+  color: var(--soft);
+}
+
 .unseen {
   position: absolute;
   width: 1px;
@@ -136,14 +140,66 @@ button.quiet:hover {
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  padding: 18px 16px;
+  padding: 16px;
   background: var(--side);
   border-right: 1px solid var(--line);
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .sidebar h2 {
-  margin-top: 14px;
+  margin-top: 6px;
+}
+
+/* The chats take the room that is left */
+.chats {
+  flex: 1;
+  min-height: 80px;
+  margin: 0 -8px;
+  overflow-y: auto;
+}
+
+.chats li,
+.folders li {
+  position: relative;
+}
+
+.chat-title,
+.nav {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav {
+  width: auto;
+  margin: 0 -8px;
+}
+
+.chat-title:hover,
+.nav:hover,
+.current .chat-title,
+.nav.current {
+  background: var(--raised);
+}
+
+.current .chat-title,
+.nav.current {
+  font-weight: 500;
+}
+
+.chats li:hover .chat-title,
+.chats li:focus-within .chat-title {
+  padding-right: 56px;
+}
+
+.folders {
+  max-height: 30%;
+  overflow-y: auto;
 }
 
 .folders li {
@@ -166,29 +222,26 @@ button.quiet:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* Remove sits on top of the count, so it can take keyboard focus while hidden */
-.folders li {
-  position: relative;
-}
-
-.folders .remove {
+/* Sits on top of the text beside it, so it can take keyboard focus while hidden */
+.remove {
   position: absolute;
   right: 0;
   opacity: 0;
 }
 
-.folders li:hover .remove,
-.folders li:focus-within .remove {
+.chats .remove {
+  top: 8px;
+  right: 8px;
+}
+
+li:hover > .remove,
+li:focus-within > .remove {
   opacity: 1;
 }
 
 .folders li:hover .folder-count,
 .folders li:focus-within .folder-count {
   visibility: hidden;
-}
-
-.spacer {
-  flex: 1;
 }
 
 .progress {
@@ -217,98 +270,53 @@ button.quiet:hover {
   justify-content: space-between;
 }
 
-/* Question and answer */
+/* Chat */
 
 .main {
   display: flex;
   flex-direction: column;
-  padding: 18px 24px 0;
+  min-width: 0;
   overflow: hidden;
 }
 
-.search {
-  display: flex;
-  gap: 8px;
-  padding-bottom: 18px;
+.failure {
+  padding: 12px 24px 0;
 }
 
-.search input {
-  flex: 1;
-  min-width: 0;
-  padding: 10px 14px;
-  font-size: 16px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--raised);
-}
-
-.search input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.search button {
-  padding: 0 18px;
-  border-radius: 9px;
-}
-
-.results,
-.start {
+.chat,
+.memory {
   flex: 1;
   overflow-y: auto;
-  margin: 0 -24px;
-  padding: 2px 24px 24px;
+  padding: 24px max(24px, calc(50% - 360px));
 }
 
-.start {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 10px;
+.turn + .turn {
+  margin-top: 30px;
 }
 
-.start p {
-  max-width: 60ch;
-}
-
-.recent button {
-  width: 100%;
-  padding: 9px 0;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: none;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.recent button:hover {
-  color: var(--accent);
-}
-
-.hint {
-  font-size: 12px;
-  color: var(--soft);
-}
-
-kbd {
-  font: inherit;
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+.asked {
+  width: fit-content;
+  max-width: 85%;
+  max-height: 220px;
+  margin: 0 0 14px auto;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: var(--tint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  user-select: text;
 }
 
 .answer {
-  font-size: 17px;
-  line-height: 1.55;
+  font-size: 15.5px;
+  line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
 
 .waiting {
-  font-size: 17px;
   color: var(--soft);
   animation: breathe 1.6s ease-in-out infinite;
 }
@@ -339,72 +347,129 @@ kbd {
   vertical-align: 2px;
 }
 
-.results section {
-  margin-top: 26px;
+.under {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 12px;
 }
 
-.hits {
-  margin: 8px -12px 16px;
-}
-
-.hit {
-  display: block;
-  width: 100%;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 9px;
-  background: none;
-  text-align: left;
-  white-space: normal;
-}
-
-.hit:hover {
-  background: var(--side);
-}
-
-.hit.selected {
-  background: var(--tint);
-}
-
-.hit.selected .number {
-  background: var(--accent);
-  color: var(--paper);
-}
-
-.hit-title {
+.source {
   display: flex;
   align-items: baseline;
+  gap: 7px;
+  max-width: 100%;
+  padding: 4px 10px 4px 6px;
+  font-size: 13px;
+}
+
+.source.open {
+  border-color: var(--accent);
+}
+
+.under .quiet {
+  padding: 4px;
+}
+
+.start {
+  display: grid;
+  gap: 12px;
+  align-content: end;
+  min-height: 100%;
+}
+
+.start h1 {
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+
+.start .soft,
+.memory > .soft {
+  max-width: 60ch;
+}
+
+.starters {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-.hit-name {
+kbd {
+  font: inherit;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 max(24px, calc(50% - 360px)) 20px;
+}
+
+textarea {
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  resize: none;
+  /* Grows with the text */
+  field-sizing: content;
+}
+
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 200px;
+  font-size: 15.5px;
+}
+
+.composer button {
+  padding: 11px 18px;
+  border-radius: 10px;
+}
+
+/* Memory */
+
+.memory h1 {
+  margin-bottom: 6px;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.memory section {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.memory label {
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.hit-place {
-  flex-shrink: 0;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--soft);
+.memory textarea {
+  min-height: 74px;
+  max-height: 340px;
 }
 
-.hit-text {
-  display: block;
-  margin-top: 3px;
-  font-size: 13px;
-  color: var(--soft);
-  overflow-wrap: anywhere;
+.learn {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 24px;
 }
 
-.hit-text b {
-  font-weight: 600;
-  color: var(--ink);
+.learn .bar {
+  width: 100%;
 }
 
 /* Preview */

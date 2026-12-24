@@ -1,18 +1,53 @@
 import { useState } from "react"
 import * as api from "./api"
-import type { Problem, Status } from "./api"
+import type { Chat, Problem, Status } from "./api"
 import { fileName } from "./text"
 
-type Props = { status: Status; onChange: () => void; onError: (error: unknown) => void }
+type Props = {
+  status: Status
+  chats: Chat[]
+  chat: number | null
+  memory: boolean
+  onChat: (chat: number | null) => void
+  onDelete: (chat: number) => void
+  onMemory: () => void
+  onChange: () => void
+  onError: (error: unknown) => void
+}
 
-export default function Sidebar({ status, onChange, onError }: Props) {
+export default function Sidebar(props: Props) {
+  const { status, chats, chat, memory, onChat, onDelete, onMemory, onChange, onError } = props
   const [problems, setProblems] = useState<Problem[] | null>(null)
   const { counts, progress } = status
   const act = (work: Promise<unknown>) => work.then(onChange, onError)
 
   return (
     <aside className="sidebar">
-      <h1>Local Search</h1>
+      <button className="primary" onClick={() => onChat(null)}>
+        New chat
+      </button>
+
+      <ul className="chats">
+        {chats.map((c) => (
+          <li key={c.id} className={c.id === chat ? "current" : undefined}>
+            <button
+              className="chat-title"
+              title={c.title}
+              aria-current={c.id === chat || undefined}
+              onClick={() => onChat(c.id)}
+            >
+              {c.title}
+            </button>
+            <button className="quiet remove" aria-label={`Delete chat ${c.title}`} onClick={() => onDelete(c.id)}>
+              Delete
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      <button className={memory ? "nav current" : "nav"} aria-current={memory || undefined} onClick={onMemory}>
+        What it knows about you
+      </button>
 
       <h2>Folders</h2>
       <ul className="folders">
@@ -32,8 +67,6 @@ export default function Sidebar({ status, onChange, onError }: Props) {
         ))}
       </ul>
       <button onClick={() => act(api.addFolder())}>Add folder</button>
-
-      <div className="spacer" />
 
       <Progress status={status} />
       {progress.error && <p className="error small">{progress.error}</p>}

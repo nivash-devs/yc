@@ -24,8 +24,8 @@ export default function Setup({ status, onChange }: { status: Status; onChange: 
   return (
     <main className="setup">
       <div>
-        <h1>Ask your files anything</h1>
-        <p>Local Search reads your documents on this computer and answers with the exact page. Nothing is uploaded.</p>
+        <h1>An assistant that knows your stuff</h1>
+        <p>It reads your files on this computer, answers questions about them and drafts what you need to write. Nothing is uploaded.</p>
 
         {!status.modelsReady ? (
           <>

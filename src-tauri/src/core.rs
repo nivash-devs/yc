@@ -1,6 +1,7 @@
 use crate::db::{CRASHED, Db};
 use crate::engine::{Engine, State};
 use crate::extract;
+use crate::memory::Learner;
 use crate::paths::Paths;
 use anyhow::Result;
 use serde::Serialize;
@@ -16,6 +17,7 @@ pub struct Core {
     pub paths: Paths,
     pub db: Db,
     pub engine: Engine,
+    pub learner: Learner,
     progress: Mutex<Progress>,
     /// Goes up whenever folders change, so a running pass knows it is out of date
     generation: AtomicU64,
@@ -72,6 +74,7 @@ impl Core {
             db: Db::open(&paths.database())?,
             engine: Engine::new(paths.clone())?,
             paths,
+            learner: Learner::default(),
             progress: Mutex::default(),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
@@ -256,8 +259,12 @@ impl Core {
         }
     }
 
-    async fn wait_for_questions(&self) {
-        while self.asking.load(Ordering::SeqCst) > 0 {
+    pub fn is_asking(&self) -> bool {
+        self.asking.load(Ordering::SeqCst) > 0
+    }
+
+    pub async fn wait_for_questions(&self) {
+        while self.is_asking() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }

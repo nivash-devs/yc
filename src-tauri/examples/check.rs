@@ -4,7 +4,7 @@
 //!
 //! The folder holds `files` and `questions.json`. The index is kept between runs.
 //! A part like 1/3 runs every third question. Use `search` in its place to score only the search, which is quick.
-use local_search_lib::{core::Core, paths::Paths, search};
+use local_search_lib::{chat, core::Core, paths::Paths};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -41,17 +41,17 @@ async fn main() -> anyhow::Result<()> {
     }
     let answers = args.get(1).is_none_or(|a| a != "search");
     if answers {
-        core.engine.warm_chat(search::SYSTEM).await?;
+        core.engine.warm_chat(&chat::system(&core)?).await?;
     }
 
     let (mut found, mut first, mut findable, mut right, mut total) = (0, 0, 0, 0, 0);
     for q in questions.iter().skip(part - 1).step_by(parts) {
         total += 1;
         let start = Instant::now();
-        let hits = search::find(&core, &q.question).await?;
+        let prepared = chat::prepare(&core, &[], &q.question, "Thursday, 24 December 2026").await?;
         let searched = start.elapsed();
         let rank = q.file.as_ref().map(|file| {
-            hits.iter().take(5).position(|h| h.name == *file && (q.page.is_none() || h.page == q.page))
+            prepared.sources.iter().position(|h| h.name == *file && (q.page.is_none() || h.page == q.page))
         });
         if let Some(rank) = rank {
             findable += 1;
@@ -60,8 +60,8 @@ async fn main() -> anyhow::Result<()> {
         }
         let mut answer = String::new();
         let mut began = None;
-        if answers && !hits.is_empty() {
-            search::answer(&core, &q.question, &hits, |text| {
+        if answers {
+            chat::reply(&core, &prepared, |text| {
                 began.get_or_insert_with(|| start.elapsed());
                 answer.push_str(text);
             })

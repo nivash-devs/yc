@@ -1,278 +1,263 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
-import type { Hit, Status } from "./api"
+import type { Chat, Hit, Status, Turn } from "./api"
+import Memory from "./Memory"
+import Message, { type Phase } from "./Message"
 import Preview from "./Preview"
 import Setup from "./Setup"
 import Sidebar from "./Sidebar"
-import { firstCitation, snippet, withCitations } from "./text"
 
-/** How many of the hits the model reads. Matches READ in search.rs. */
-const READ = 5
-const RECENT_KEY = "recent-questions"
-const shortcut = navigator.userAgent.includes("Mac") ? "⌘ ⇧ Space" : "Ctrl Shift Space"
-
-const WAITING = { searching: "Searching", loading: "Waking up the AI", reading: "Reading the best matches" }
-
-type Phase = "searching" | "loading" | "reading" | "writing" | "done" | "error"
-type Result = { question: string; hits: Hit[]; answer: string; phase: Phase; error?: string }
-
-function readRecent(): string[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]")
-    return Array.isArray(saved) ? saved.filter((q) => typeof q === "string") : []
-  } catch {
-    return []
-  }
-}
+const mac = navigator.userAgent.includes("Mac")
+const OPEN_KEY = mac ? "⌘ ⇧ Space" : "Ctrl Shift Space"
+const REPLY_KEY = mac ? "⌘ ⌥ R" : "Ctrl Alt R"
+const STARTERS = ["What's in my folders?", "What do you know about me?"]
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
-  const [question, setQuestion] = useState("")
-  const [result, setResult] = useState<Result | null>(null)
-  const [selected, setSelected] = useState(0)
-  const [recent, setRecent] = useState(readRecent)
-  const input = useRef<HTMLInputElement>(null)
-  const asked = useRef(0)
-  /** Set once the user picks a source, so the answer does not move the preview away from it. */
-  const picked = useRef(false)
+  const [chats, setChats] = useState<Chat[]>([])
+  const [chat, setChat] = useState<number | null>(null)
+  const [turns, setTurns] = useState<Turn[]>([])
+  /** How far the newest message is. Older ones are always done. */
+  const [phase, setPhase] = useState<Phase>("done")
+  const [error, setError] = useState<string>()
+  const [text, setText] = useState("")
+  const [open, setOpen] = useState<Hit | null>(null)
+  const [memory, setMemory] = useState(false)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  /** Goes up with every message and every change of chat, so late words cannot land in the wrong place. */
+  const current = useRef(0)
 
-  const report = useCallback((error: unknown) => setFailure(String(error)), [])
+  const report = useCallback((problem: unknown) => setFailure(String(problem)), [])
+  const refresh = useCallback(() => api.status().then(setStatus, report), [report])
+  const refreshChats = useCallback(() => api.chats().then(setChats, report), [report])
 
   // Indexing reports often, so refresh at most twice a second
   useEffect(() => {
     let timer: number | undefined
-    let alive = true
-    const refresh = () => {
-      timer = undefined
-      api.status().then((s) => alive && setStatus(s), report)
-    }
     refresh()
+    refreshChats()
     const slow = window.setInterval(refresh, 3000)
     const changed = listen("changed", () => {
-      timer ??= window.setTimeout(refresh, 500)
+      timer ??= window.setTimeout(() => {
+        timer = undefined
+        refresh()
+      }, 500)
     })
-    const focus = listen("focus-search", () => {
-      input.current?.focus()
-      input.current?.select()
-    })
+    const focus = listen("focus-search", () => input.current?.focus())
     return () => {
-      alive = false
       window.clearInterval(slow)
       window.clearTimeout(timer)
       changed.then((off) => off())
       focus.then((off) => off())
     }
-  }, [report])
+  }, [refresh, refreshChats])
 
-  const refresh = () => api.status().then(setStatus, report)
-
-  const run = (text: string) => {
-    const q = text.trim()
-    if (!q) return
-    const id = ++asked.current
-    setQuestion(q)
-    setSelected(0)
-    picked.current = false
-    setFailure(null)
-    setResult({ question: q, hits: [], answer: "", phase: "searching" })
-    const next = [q, ...recent.filter((r) => r !== q)].slice(0, 8)
-    setRecent(next)
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
-
-    const update = (change: (r: Result) => Result) => {
-      // Late words from an older question must not land in the new answer
-      if (asked.current === id) setResult((r) => r && change(r))
+  const send = (message: string, into: number | null, before: Turn[]) => {
+    const question = message.trim()
+    if (!question) return
+    const id = ++current.current
+    const live = (change: () => void) => current.current === id && change()
+    const update = (change: (turn: Turn) => Turn) =>
+      setTurns((all) => all.map((turn, i) => (i === all.length - 1 ? change(turn) : turn)))
+    const fail = (problem: string) => {
+      setPhase("error")
+      setError(problem)
     }
+    setMemory(false)
+    setOpen(null)
+    setText("")
+    setFailure(null)
+    setChat(into)
+    setTurns([...before, { question, answer: "", sources: [] }])
+    setPhase("searching")
     api
-      .ask(q, (event) => {
-        if (event.type === "hits") update((r) => ({ ...r, hits: event.hits, phase: "reading" }))
-        if (event.type === "loading") update((r) => ({ ...r, phase: "loading" }))
-        if (event.type === "text") update((r) => ({ ...r, answer: r.answer + event.text, phase: "writing" }))
-        if (event.type === "done") update((r) => ({ ...r, phase: "done" }))
-        if (event.type === "error") update((r) => ({ ...r, phase: "error", error: event.message }))
+      .ask(into, question, (event) => {
+        // A new chat belongs in the list even if the user already moved on
+        if (event.type === "started") refreshChats()
+        live(() => {
+          if (event.type === "started") setChat(event.chat)
+          if (event.type === "sources") {
+            update((turn) => ({ ...turn, sources: event.sources }))
+            setPhase("reading")
+          }
+          if (event.type === "loading") setPhase("loading")
+          if (event.type === "text") {
+            update((turn) => ({ ...turn, answer: turn.answer + event.text }))
+            setPhase("writing")
+          }
+          if (event.type === "done") setPhase("done")
+          if (event.type === "error") fail(event.message)
+        })
       })
-      .catch((error) => update((r) => ({ ...r, phase: "error", error: String(error) })))
+      .catch((problem) => live(() => fail(String(problem))))
   }
 
-  const pick = (index: number) => {
-    picked.current = true
-    setSelected(index)
-  }
-
-  // Show the page the answer came from as soon as the answer names it
-  const cited = result ? firstCitation(result.answer, Math.min(READ, result.hits.length)) : null
-  useEffect(() => {
-    if (cited !== null && !picked.current) setSelected(cited)
-  }, [cited])
-
-  // Keep the chosen source in view when it is picked with the arrow keys
-  useEffect(() => {
-    if (picked.current) document.querySelector(".hit.selected")?.scrollIntoView({ block: "nearest" })
-  }, [selected])
+  const busy = !["done", "error"].includes(phase)
 
   const stop = () => {
-    asked.current++
+    if (!busy) return
+    current.current++
+    setPhase("done")
     api.stopAnswer().catch(report)
-    // Stopped before anything was found, so there is nothing to show yet
-    setResult((r) => (r?.hits.length ? { ...r, phase: "done" } : null))
   }
 
-  const clear = () => {
+  const show = (next: number | null) => {
     stop()
-    setResult(null)
-    setQuestion("")
-    input.current?.focus()
+    const id = ++current.current
+    setMemory(false)
+    setOpen(null)
+    setPhase("done")
+    setChat(next)
+    setTurns([])
+    if (next === null) window.setTimeout(() => input.current?.focus())
+    else api.turns(next).then((all) => current.current === id && setTurns(all), report)
   }
 
-  const onKey = (event: React.KeyboardEvent) => {
-    if (event.key === "Escape") clear()
-    if (!result?.hits.length) return
-    if (event.key === "ArrowDown") {
-      event.preventDefault()
-      pick(Math.min(selected + 1, result.hits.length - 1))
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault()
-      pick(Math.max(selected - 1, 0))
-    }
+  const remove = async (gone: number) => {
+    if (gone === chat) show(null)
+    await api.deleteChat(gone).catch(report)
+    refreshChats()
   }
+
+  // The shortcut for replying to copied text, always in a chat of its own
+  const reply = useRef(send)
+  useEffect(() => {
+    reply.current = send
+  })
+  useEffect(() => {
+    const copied = listen<string>("reply-to", (event) =>
+      reply.current(`Reply to: ${event.payload}`, null, []),
+    )
+    return () => {
+      copied.then((off) => off())
+    }
+  }, [])
+
+  // Follow the answer while it is written, unless the user scrolled up to read
+  const last: Turn | undefined = turns[turns.length - 1]
+  useEffect(() => {
+    const box = scroller.current
+    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight
+  }, [last?.answer, phase])
+  useEffect(() => {
+    const box = scroller.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [chat, turns.length])
 
   if (!status) return <main className="setup">{failure && <p className="error">{failure}</p>}</main>
   if (!status.modelsReady || status.folders.length === 0) return <Setup status={status} onChange={refresh} />
 
-  const hit = result?.hits[selected]
-  const busy = result && !["done", "error"].includes(result.phase)
-  const waiting = status.counts.chunks - status.counts.embedded
+  const onKey = (event: React.KeyboardEvent) => {
+    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    if (!busy) send(text, chat, turns)
+  }
 
   return (
-    <div className={hit ? "app with-preview" : "app"}>
-      <Sidebar status={status} onChange={refresh} onError={report} />
+    <div
+      className={open ? "app with-preview" : "app"}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return
+        if (busy) stop()
+        else setOpen(null)
+      }}
+    >
+      <Sidebar
+        status={status}
+        chats={chats}
+        chat={memory ? null : chat}
+        memory={memory}
+        onChat={show}
+        onDelete={remove}
+        onMemory={() => {
+          setOpen(null)
+          setMemory(true)
+        }}
+        onChange={refresh}
+        onError={report}
+      />
 
-      <main className="main" onKeyDown={onKey}>
-        <form
-          className="search"
-          onSubmit={(event) => {
-            event.preventDefault()
-            run(question)
-          }}
-        >
-          <input
-            ref={input}
-            autoFocus
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-            placeholder="Ask anything about your files"
-            aria-label="Question"
-            spellCheck={false}
-          />
-          {busy ? (
-            <button type="button" onClick={stop}>
-              Stop
-            </button>
-          ) : (
-            <button type="submit" className="primary" disabled={!question.trim()}>
-              Ask
-            </button>
-          )}
-        </form>
-
-        {failure && <p className="error">{failure}</p>}
+      <main className="main">
+        {failure && <p className="error failure">{failure}</p>}
         <p className="unseen" role="status">
-          {result && { ...WAITING, writing: "Answering", done: `Done. ${result.answer}`, error: "" }[result.phase]}
+          {busy ? "Working on it" : last && phase === "done" ? last.answer : ""}
         </p>
 
-        {!result && (
-          <section className="start">
-            {recent.length > 0 ? (
-              <>
-                <h2>Recent questions</h2>
-                <ul className="recent">
-                  {recent.map((q) => (
-                    <li key={q}>
-                      <button onClick={() => run(q)}>{q}</button>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            ) : (
-              <>
-                <h2>Ask it like you would ask a person</h2>
-                <p>
-                  Try something like “when does the rent agreement end” or “how much did we bill in March”. You get the
-                  answer and the exact page it came from.
-                </p>
-              </>
-            )}
-            <p className="hint">
-              <kbd>{shortcut}</kbd> brings this window up from anywhere
-            </p>
-          </section>
-        )}
-
-        {result && (
-          <div className="results">
-            <Written result={result} onOpen={pick} />
-
-            {result.hits.length > 0 && (
-              <section>
-                <h2>Where it came from</h2>
-                <ol className="hits">
-                  {result.hits.map((h, i) => (
-                    <li key={h.chunkId}>
-                      <button
-                        className={i === selected ? "hit selected" : "hit"}
-                        aria-current={i === selected || undefined}
-                        onClick={() => pick(i)}
-                      >
-                        <span className="hit-title">
-                          {i < READ && <span className="number">{i + 1}</span>}
-                          <span className="hit-name">{h.name}</span>
-                          <span className="hit-place">{h.label}</span>
-                        </span>
-                        <span className="hit-text">{snippet(h.text, result.question)}</span>
+        {memory ? (
+          <Memory learning={status.learning} onChange={refresh} onError={report} />
+        ) : (
+          <>
+            <div className="chat" ref={scroller}>
+              {turns.map((turn, i) => {
+                const newest = i === turns.length - 1
+                return (
+                  <Message
+                    key={i}
+                    turn={turn}
+                    phase={newest ? phase : "done"}
+                    error={newest ? error : undefined}
+                    open={open}
+                    onOpen={setOpen}
+                  />
+                )
+              })}
+              {turns.length === 0 && chat === null && (
+                <section className="start">
+                  <h1>Ask, or let it write for you</h1>
+                  <p className="soft">
+                    It has read your files, so “when does the rent agreement end” and “draft a mail to the landlord about
+                    it” both work.
+                  </p>
+                  <div className="starters">
+                    {STARTERS.map((starter) => (
+                      <button key={starter} onClick={() => send(starter, null, [])}>
+                        {starter}
                       </button>
-                    </li>
-                  ))}
-                </ol>
-              </section>
-            )}
+                    ))}
+                  </div>
+                  <p className="small">
+                    <kbd>{OPEN_KEY}</kbd> opens this from anywhere. Copy a message and press <kbd>{REPLY_KEY}</kbd> to
+                    get a reply drafted.
+                  </p>
+                </section>
+              )}
+            </div>
 
-            {result.phase === "done" && result.hits.length === 0 && (
-              <p className="answer">
-                {status.counts.files === 0
-                  ? "Your files have not been read yet. Try again in a moment."
-                  : "Nothing in your files matches that."}
-              </p>
-            )}
-            {waiting > 0 && result.phase !== "searching" && (
-              <p className="hint">Still learning your files, so some matches may be missing for now.</p>
-            )}
-          </div>
+            <form
+              className="composer"
+              onSubmit={(event) => {
+                event.preventDefault()
+                send(text, chat, turns)
+              }}
+            >
+              <textarea
+                ref={input}
+                autoFocus
+                rows={1}
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                onKeyDown={onKey}
+                placeholder="Ask about your files, or say what to write"
+                aria-label="Message"
+              />
+              {busy ? (
+                <button type="button" onClick={stop}>
+                  Stop
+                </button>
+              ) : (
+                <button type="submit" className="primary" disabled={!text.trim()}>
+                  Send
+                </button>
+              )}
+            </form>
+          </>
         )}
       </main>
 
-      {hit && <Preview hit={hit} onError={report} />}
+      {open && <Preview hit={open} onClose={() => setOpen(null)} onError={report} />}
     </div>
   )
-}
-
-function Written({ result, onOpen }: { result: Result; onOpen: (index: number) => void }) {
-  if (result.phase === "error") {
-    return (
-      <p className="error" role="alert">
-        {result.error}
-      </p>
-    )
-  }
-  if (result.answer) {
-    return (
-      <p className="answer">
-        {withCitations(result.answer, Math.min(READ, result.hits.length), onOpen)}
-      </p>
-    )
-  }
-  const label = WAITING[result.phase as keyof typeof WAITING]
-  return label ? <p className="waiting">{label}</p> : null
 }

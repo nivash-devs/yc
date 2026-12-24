@@ -13,6 +13,10 @@ export type Hit = {
 
 export type Folder = { path: string; files: number; missing: boolean }
 export type Problem = { name: string; path: string; error: string }
+export type Chat = { id: number; title: string }
+export type Turn = { question: string; answer: string; sources: Hit[] }
+/** What the user said to remember, how they write, and the notes made from their files. */
+export type MemoryPart = "told" | "style" | "about"
 
 export type Status = {
   modelsReady: boolean
@@ -21,10 +25,12 @@ export type Status = {
   folders: Folder[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
   progress: { reading: string | null; done: number; total: number; onlineOnly: number; blocked: number; error: string | null }
+  learning: { running: boolean; current: string | null; done: number; left: number; error: string | null }
 }
 
 export type Answer =
-  | { type: "hits"; hits: Hit[] }
+  | { type: "started"; chat: number }
+  | { type: "sources"; sources: Hit[] }
   | { type: "loading" }
   | { type: "text"; text: string }
   | { type: "done" }
@@ -35,14 +41,21 @@ export const addFolder = () => invoke<boolean>("add_folder")
 export const removeFolder = (path: string) => invoke<void>("remove_folder", { path })
 export const rescan = () => invoke<void>("rescan")
 export const problems = () => invoke<Problem[]>("problems")
-export const openFile = (fileId: number) => invoke<void>("open_file", { fileId })
-export const showInFolder = (fileId: number) => invoke<void>("show_in_folder", { fileId })
+export const openFile = (path: string) => invoke<void>("open_file", { path })
+export const showInFolder = (path: string) => invoke<void>("show_in_folder", { path })
 export const stopAnswer = () => invoke<void>("stop_answer")
+export const chats = () => invoke<Chat[]>("chats")
+export const turns = (chat: number) => invoke<Turn[]>("turns", { chat })
+export const deleteChat = (chat: number) => invoke<void>("delete_chat", { chat })
+export const memory = (part: MemoryPart) => invoke<string>("memory", { part })
+export const saveMemory = (part: MemoryPart, text: string) => invoke<void>("save_memory", { part, text })
+export const learn = (start: boolean) => invoke<void>("learn", { start })
 
-export function ask(question: string, onAnswer: (answer: Answer) => void) {
+export function ask(chat: number | null, message: string, onAnswer: (answer: Answer) => void) {
   const channel = new Channel<Answer>()
   channel.onmessage = onAnswer
-  return invoke<void>("ask", { question, channel })
+  const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+  return invoke<void>("ask", { chat, message, today, channel })
 }
 
 export function downloadModels(onProgress: (done: number, total: number) => void) {
@@ -51,7 +64,7 @@ export function downloadModels(onProgress: (done: number, total: number) => void
   return invoke<void>("download_models", { channel })
 }
 
-export async function pagePicture(fileId: number, page: number | null) {
-  const bytes = await invoke<ArrayBuffer>("page_picture", { fileId, page })
+export async function pagePicture(path: string, page: number | null) {
+  const bytes = await invoke<ArrayBuffer>("page_picture", { path, page })
   return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
 }
