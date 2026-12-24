@@ -36,6 +36,7 @@ Rules:
 - If they ask about such a fact and it is not there, reply only: I couldn't find that in your files.
 - When they ask you to write something, like a reply, email, message, caption or post, write only the finished text, ready to send, as if the user wrote it. Use the right details from the excerpts and notes, but put no [1] marks in it. Where a needed detail is missing, leave a gap like [date].
 - When they ask what is in a folder, say in a few lines what it holds and what the files are about. List every file only if they ask for a list.
+- If the folder details name junk files, give their number, say in plain words what they are and that it is just junk they don't need to worry about.
 - For ideas, advice, explanations and small talk, just help.
 - Be short and direct. Plain text, no headings and no bold. Lists start with a dash.
 - Reply in the language of the user.
@@ -86,14 +87,17 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
         context.push_str(&format!("Chat apps you can read: {}\n\n", networks.join(", ")));
     }
     let mut read = READ;
-    if library::is_about_files(message) {
+    let asked = folder_questions(history, message);
+    if !asked.is_empty() {
         let places = folders.iter().filter(|f| !f.missing).map(|f| f.path.clone().into()).collect::<Vec<_>>();
-        let (question, titles) = (message.to_string(), core.db.titles()?);
-        let work = tokio::task::spawn_blocking(move || library::describe(&question, &places, &titles));
+        let titles = core.db.titles()?;
+        let work = tokio::task::spawn_blocking(move || library::describe(&asked, &places, &titles));
         // A slow network drive should not hold up the answer
         if let Ok(Ok(details)) = tokio::time::timeout(Duration::from_secs(8), work).await {
             context.push_str(&format!("Folder details:\n{}\n\n", search::harmless(&details)));
-            read = 2;
+            if library::is_about_files(message) {
+                read = 2;
+            }
         }
     }
 
@@ -240,6 +244,26 @@ fn follows_up(message: &str) -> bool {
     said.len() <= 3 || said.iter().take(40).any(|w| POINTERS.contains(&w.as_str()))
 }
 
+/// The message and the ones it follows up on, newest first, if they are about folders. Empty if they are not.
+fn folder_questions(history: &[Turn], message: &str) -> Vec<String> {
+    let leans = |m: &str| {
+        let inside = words(m).iter().any(|w| ["there", "inside", "other", "others", "rest"].contains(&w.as_str()));
+        (follows_up(m) || inside) && !is_small_talk(m) && !is_writing(m) && !library::is_about_all(m)
+    };
+    let mut asked = vec![message.to_string()];
+    for turn in history.iter().rev() {
+        if !leans(asked.last().expect("the message is there")) {
+            break;
+        }
+        asked.push(turn.question.clone());
+    }
+    // Whatever came before the first folder question has nothing to do with folders
+    while asked.last().is_some_and(|q| !library::is_about_files(q)) {
+        asked.pop();
+    }
+    asked
+}
+
 fn is_small_talk(message: &str) -> bool {
     const SMALL: &[&str] = &[
         "hi", "hey", "hello", "yo", "sup", "thanks", "thank", "you", "thx", "ty", "ok", "okay", "cool", "nice", "great",
@@ -342,6 +366,19 @@ mod tests {
         assert!(follows_up("make it shorter") && follows_up("and Rohan?"));
         assert!(!follows_up("How much did we bill Bluepeak Logistics?"));
         assert!(is_small_talk("hey bro") && !is_small_talk("rent?"));
+    }
+
+    #[test]
+    fn the_folder_of_the_chat_is_remembered() {
+        let turn = |q: &str| Turn { question: q.into(), answer: "ok".into(), sources: vec![] };
+        let history = [turn("When does the office lease end?"), turn("whats inside the college folder")];
+        let asked = folder_questions(&history, "what are in those 18562 \"other\" files");
+        assert_eq!(asked, ["what are in those 18562 \"other\" files", "whats inside the college folder"]);
+        assert_eq!(folder_questions(&history, "is that safe to ignore?").len(), 2);
+        assert_eq!(folder_questions(&history, "whats in all my folders").len(), 1);
+        assert!(folder_questions(&history, "How much did we bill Bluepeak Logistics?").is_empty());
+        assert!(folder_questions(&history, "thanks bro").is_empty());
+        assert!(folder_questions(&history[..1], "and the landlord?").is_empty());
     }
 
     #[test]

@@ -9,7 +9,9 @@ use walkdir::{DirEntry, WalkDir};
 /// Looking at more would keep the user waiting
 const MOST_ENTRIES: usize = 20_000;
 const NAMES: usize = 30;
+const MOST_JUNK: usize = 100_000;
 
+const OTHER: &str = "other files";
 const KINDS: &[(&str, &[&str])] = &[
     ("videos", &["mp4", "mov", "mkv", "avi", "webm", "m4v", "3gp"]),
     ("pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "svg"]),
@@ -42,9 +44,14 @@ pub fn is_about_files(question: &str) -> bool {
         || (has(&media) && has(&["many", "list", "have"]))
 }
 
-/// Describes the folder the question names, or every folder if it names none.
-pub fn describe(question: &str, folders: &[PathBuf], titles: &HashMap<String, String>) -> String {
-    let chosen = match named_folder(question, folders) {
+/// Whether the question wants every folder, even if the chat was about one of them.
+pub fn is_about_all(question: &str) -> bool {
+    words(question).iter().any(|w| ["folders", "everything"].contains(&w.as_str()))
+}
+
+/// Describes the folder the newest question names, or the one before it, or every folder if none of them names any.
+pub fn describe(questions: &[String], folders: &[PathBuf], titles: &HashMap<String, String>) -> String {
+    let chosen = match questions.iter().find_map(|q| named_folder(q, folders)) {
         Some(folder) => vec![folder],
         None => folders.iter().take(3).cloned().collect(),
     };
@@ -54,9 +61,16 @@ pub fn describe(question: &str, folders: &[PathBuf], titles: &HashMap<String, St
 fn describe_one(folder: &Path, titles: &HashMap<String, String>) -> String {
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     let mut inside: BTreeMap<String, usize> = BTreeMap::new();
+    let mut others: BTreeMap<String, usize> = BTreeMap::new();
+    let mut junk: Vec<(PathBuf, &str)> = Vec::new();
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for entry in entries(folder).filter(|e| e.file_type().is_file()) {
-        *kinds.entry(kind_of(entry.path())).or_default() += 1;
+    for entry in entries(folder, |path, what| junk.push((path.into(), what))).filter(|e| e.file_type().is_file()) {
+        let kind = kind_of(entry.path());
+        *kinds.entry(kind).or_default() += 1;
+        if kind == OTHER {
+            let ending = entry.path().extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
+            *others.entry(ending.unwrap_or_else(|| "without an ending".into())).or_default() += 1;
+        }
         let below = entry.path().strip_prefix(folder).unwrap_or(entry.path());
         if below.components().count() > 1
             && let Some(first) = below.components().next()
@@ -68,7 +82,16 @@ fn describe_one(folder: &Path, titles: &HashMap<String, String>) -> String {
     }
     let mut counted: Vec<_> = kinds.into_iter().collect();
     counted.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    let counted: Vec<String> = counted.iter().map(|(kind, count)| format!("{count} {kind}")).collect();
+    let mut others: Vec<_> = others.into_iter().collect();
+    others.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let others: Vec<String> = others.iter().take(8).map(|(ending, count)| format!("{count} {ending}")).collect();
+    let counted: Vec<String> = counted
+        .iter()
+        .map(|(kind, count)| match *kind {
+            OTHER => format!("{count} {kind} ({})", others.join(", ")),
+            _ => format!("{count} {kind}"),
+        })
+        .collect();
     let more = if files.len() >= MOST_ENTRIES { "more than " } else { "" };
     let mut text = format!("Folder \"{}\" holds {more}{} files. {}", name_of(folder), files.len(), counted.join(", "));
 
@@ -78,6 +101,7 @@ fn describe_one(folder: &Path, titles: &HashMap<String, String>) -> String {
         let list: Vec<String> = inside.iter().take(12).map(|(name, count)| format!("{name} ({count})")).collect();
         text.push_str(&format!("\nFolders inside it: {}", list.join(", ")));
     }
+    text.push_str(&describe_junk(folder, &junk));
     files.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
     if !files.is_empty() {
         text.push_str("\nNewest files:");
@@ -91,14 +115,57 @@ fn describe_one(folder: &Path, titles: &HashMap<String, String>) -> String {
     text
 }
 
+/// Says what the junk is, so nobody wonders where thousands of files come from.
+fn describe_junk(folder: &Path, junk: &[(PathBuf, &str)]) -> String {
+    let mut left = MOST_JUNK;
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for (path, what) in junk {
+        let files = WalkDir::new(path).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file());
+        let count = files.take(left).count();
+        left -= count;
+        let place = path.strip_prefix(folder).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        found.push((count, format!("- {count} files in {place}, {what}")));
+    }
+    found.retain(|(count, _)| *count > 0);
+    if found.is_empty() {
+        return String::new();
+    }
+    found.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    let total: usize = found.iter().map(|(count, _)| count).sum();
+    let more = if left == 0 { "more than " } else { "" };
+    let list: Vec<&str> = found.iter().take(5).map(|(_, line)| line.as_str()).collect();
+    format!(
+        "\nOn top of that {more}{total} junk files, which the user did not make and does not need to worry about:\n{}",
+        list.join("\n")
+    )
+}
+
+/// What a folder full of files that programs made is, or nothing if it is a normal folder.
+fn junk(path: &Path) -> Option<&'static str> {
+    let beside = |name: &str| path.parent().is_some_and(|p| p.join(name).exists());
+    match name_of(path).as_str() {
+        "node_modules" => Some("code that a JavaScript project downloads to work"),
+        "__pycache__" => Some("leftovers Python makes to start faster"),
+        "venv" | "site-packages" => Some("code that a Python project downloads to work"),
+        // Could also be a normal folder with that name
+        "target" if beside("Cargo.toml") || beside("pom.xml") => Some("leftovers from building a program"),
+        _ => None,
+    }
+}
+
 /// The folder, at any depth, whose name shares the most words with the question.
 fn named_folder(question: &str, folders: &[PathBuf]) -> Option<PathBuf> {
+    // Words of almost every question, which would match a folder that happens to be called "files"
+    const COMMON: &[&str] = &[
+        "folder", "folders", "file", "files", "what", "whats", "the", "and", "are", "other", "others", "those", "these",
+        "all", "for", "have", "there", "inside", "how", "many", "which", "show", "list", "about", "that", "this",
+    ];
     let asked = words(question);
     let score = |path: &Path| {
         let name = words(&name_of(path));
-        name.iter().filter(|w| w.chars().count() > 2 && w.as_str() != "folder" && asked.contains(w)).count()
+        name.iter().filter(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str()) && asked.contains(w)).count()
     };
-    let below = folders.iter().flat_map(|f| entries(f).filter(|e| e.file_type().is_dir()).map(DirEntry::into_path));
+    let below = folders.iter().flat_map(|f| entries(f, |_, _| {}).filter(|e| e.file_type().is_dir()).map(DirEntry::into_path));
     let mut best: Option<(usize, PathBuf)> = None;
     for path in below {
         let score = score(&path);
@@ -110,14 +177,29 @@ fn named_folder(question: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     best.map(|(_, path)| path)
 }
 
-fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> {
-    let hidden = |e: &DirEntry| e.depth() > 0 && e.file_name().to_string_lossy().starts_with(['.', '~', '$']);
-    WalkDir::new(folder).into_iter().filter_entry(move |e| !hidden(e)).filter_map(Result::ok).take(MOST_ENTRIES)
+/// Everything in a folder but hidden things and junk. Junk would use up the limit, so it is only reported.
+fn entries(folder: &Path, mut on_junk: impl FnMut(&Path, &'static str)) -> impl Iterator<Item = DirEntry> {
+    let wanted = move |e: &DirEntry| {
+        if e.depth() == 0 {
+            return true;
+        }
+        if e.file_name().to_string_lossy().starts_with(['.', '~', '$']) {
+            return false;
+        }
+        match if e.file_type().is_dir() { junk(e.path()) } else { None } {
+            Some(what) => {
+                on_junk(e.path(), what);
+                false
+            }
+            None => true,
+        }
+    };
+    WalkDir::new(folder).into_iter().filter_entry(wanted).filter_map(Result::ok).take(MOST_ENTRIES)
 }
 
 fn kind_of(path: &Path) -> &'static str {
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    KINDS.iter().find(|(_, list)| list.contains(&extension.as_str())).map_or("other files", |(kind, _)| kind)
+    KINDS.iter().find(|(_, list)| list.contains(&extension.as_str())).map_or(OTHER, |(kind, _)| kind)
 }
 
 fn name_of(path: &Path) -> String {
@@ -148,10 +230,30 @@ mod tests {
             std::fs::write(root.join(file), "x").unwrap();
         }
         let titles = HashMap::from([(reels.join("drafts").join("hook.txt").to_string_lossy().into(), "Hook ideas".into())]);
-        let text = describe("whats there in the reels folder", &[root.clone()], &titles);
+        let text = describe(&["whats there in the reels folder".into()], &[root.clone()], &titles);
+        let later = ["what are in those other files".into(), "whats there in the reels folder".into()];
+        assert_eq!(describe(&later, &[root.clone()], &titles), text);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(text.starts_with("Folder \"my reels\" holds 3 files."), "{text}");
         assert!(text.contains("1 videos") && text.contains("drafts (2)"), "{text}");
         assert!(text.contains("- hook.txt (Hook ideas)") && !text.contains("june.pdf"), "{text}");
+        assert!(!text.contains("junk"), "{text}");
+    }
+
+    #[test]
+    fn junk_is_explained_and_not_mixed_with_real_files() {
+        let root = std::env::temp_dir().join(format!("local-search-junk-{}", std::process::id()));
+        for folder in ["app/node_modules/files/deep", "target", "work"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let files = ["app/main.jsx", "app/node_modules/a.js", "app/node_modules/files/deep/b.js", "target/goals.txt", "work/LICENSE"];
+        for file in files {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let text = describe(&["what are those other files".into()], &[root.clone()], &HashMap::new());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(text.contains("holds 3 files.") && text.contains("2 other files (1 .jsx, 1 without an ending)"), "{text}");
+        assert!(text.contains("2 junk files") && text.contains("- 2 files in app/node_modules, code"), "{text}");
+        assert!(text.contains("- goals.txt") && !text.contains("- a.js"), "{text}");
     }
 }
