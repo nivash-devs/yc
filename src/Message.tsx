@@ -45,7 +45,7 @@ export default function Message({ turn, phase, error, open, onOpen }: Props) {
               key={sources[i].chunkId}
               className={open === sources[i] ? "source open" : "source"}
               onClick={() => onOpen(sources[i])}
-              title={sources[i].path}
+              title={sources[i].path.startsWith("beeper:") ? sources[i].name : sources[i].path}
             >
               <span className="number">{i + 1}</span>
               <span className="ellipsis">{sources[i].name}</span>

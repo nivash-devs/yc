@@ -2,16 +2,18 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
 import type { Chat, Hit, Status, Turn } from "./api"
+import Connect from "./Connect"
 import Memory from "./Memory"
 import Message, { type Phase } from "./Message"
 import Preview from "./Preview"
 import Setup from "./Setup"
-import Sidebar from "./Sidebar"
+import Sidebar, { type View } from "./Sidebar"
 
 const mac = navigator.userAgent.includes("Mac")
 const OPEN_KEY = mac ? "⌘ ⇧ Space" : "Ctrl Shift Space"
 const REPLY_KEY = mac ? "⌘ ⌥ R" : "Ctrl Alt R"
 const STARTERS = ["What's in my folders?", "What do you know about me?"]
+const CHAT_STARTER = "What are my latest messages about?"
 
 export default function App() {
   const [status, setStatus] = useState<Status | null>(null)
@@ -24,7 +26,7 @@ export default function App() {
   const [error, setError] = useState<string>()
   const [text, setText] = useState("")
   const [open, setOpen] = useState<Hit | null>(null)
-  const [memory, setMemory] = useState(false)
+  const [view, setView] = useState<View>("chat")
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   /** Goes up with every message and every change of chat, so late words cannot land in the wrong place. */
@@ -66,7 +68,7 @@ export default function App() {
       setPhase("error")
       setError(problem)
     }
-    setMemory(false)
+    setView("chat")
     setOpen(null)
     setText("")
     setFailure(null)
@@ -107,7 +109,7 @@ export default function App() {
   const show = (next: number | null) => {
     stop()
     const id = ++current.current
-    setMemory(false)
+    setView("chat")
     setOpen(null)
     setPhase("done")
     setChat(next)
@@ -168,13 +170,13 @@ export default function App() {
       <Sidebar
         status={status}
         chats={chats}
-        chat={memory ? null : chat}
-        memory={memory}
+        chat={view === "chat" ? chat : null}
+        view={view}
         onChat={show}
         onDelete={remove}
-        onMemory={() => {
+        onView={(next) => {
           setOpen(null)
-          setMemory(true)
+          setView(next)
         }}
         onChange={refresh}
         onError={report}
@@ -186,9 +188,9 @@ export default function App() {
           {busy ? "Working on it" : last && phase === "done" ? last.answer : ""}
         </p>
 
-        {memory ? (
-          <Memory learning={status.learning} onChange={refresh} onError={report} />
-        ) : (
+        {view === "memory" && <Memory learning={status.learning} onChange={refresh} onError={report} />}
+        {view === "connect" && <Connect beeper={status.beeper} onChange={refresh} onError={report} />}
+        {view === "chat" && (
           <>
             <div className="chat" ref={scroller}>
               {turns.map((turn, i) => {
@@ -212,7 +214,7 @@ export default function App() {
                     it” both work.
                   </p>
                   <div className="starters">
-                    {STARTERS.map((starter) => (
+                    {(status.beeper.chats ? [CHAT_STARTER, ...STARTERS] : STARTERS).map((starter) => (
                       <button key={starter} onClick={() => send(starter, null, [])}>
                         {starter}
                       </button>

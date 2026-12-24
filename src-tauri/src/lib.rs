@@ -1,3 +1,4 @@
+pub mod beeper;
 pub mod chat;
 pub mod core;
 pub mod db;
@@ -10,6 +11,7 @@ mod ocr;
 pub mod paths;
 pub mod search;
 
+use crate::beeper::Connection;
 use crate::chat::{Chat, Turn};
 use crate::core::{Core, Progress};
 use crate::db::{Counts, Folder, Hit, Problem};
@@ -47,6 +49,7 @@ struct Status {
     counts: Counts,
     progress: Progress,
     learning: Learning,
+    beeper: Connection,
     search_ready: bool,
     engine_failed: bool,
 }
@@ -78,6 +81,7 @@ async fn status(core: Shared<'_>) -> Reply<Status> {
         counts: core.db.counts().map_err(say)?,
         progress: core.progress(),
         learning: core.learner.progress(&core.db).map_err(say)?,
+        beeper: core.beeper.state(&core.db).map_err(say)?,
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
     })
@@ -268,6 +272,21 @@ async fn learn(core: Shared<'_>, start: bool) -> Reply<()> {
 }
 
 #[tauri::command]
+async fn connect_beeper(core: Shared<'_>, token: String) -> Reply<()> {
+    beeper::connect(&core, &token).await.map_err(say)
+}
+
+#[tauri::command]
+async fn disconnect_beeper(core: Shared<'_>) -> Reply<()> {
+    beeper::disconnect(&core).await.map_err(say)
+}
+
+#[tauri::command]
+async fn get_beeper(app: AppHandle) -> Reply<()> {
+    app.opener().open_url("https://www.beeper.com/download", None::<&str>).map_err(say)
+}
+
+#[tauri::command]
 async fn download_models(core: Shared<'_>, session: Managed<'_, Session>, channel: Channel<Download>) -> Reply<()> {
     if session.downloading.swap(true, Ordering::SeqCst) {
         return Err("Already downloading".into());
@@ -365,6 +384,14 @@ pub fn run() {
                     .await;
             });
             let handle = app.handle().clone();
+            let reader = core.clone();
+            tauri::async_runtime::spawn(async move {
+                beeper::sync_forever(&reader, || {
+                    let _ = handle.emit("changed", ());
+                })
+                .await;
+            });
+            let handle = app.handle().clone();
             let learner = core.clone();
             tauri::async_runtime::spawn(async move {
                 memory::learn_forever(&learner, || {
@@ -398,6 +425,9 @@ pub fn run() {
             memory,
             save_memory,
             learn,
+            connect_beeper,
+            disconnect_beeper,
+            get_beeper,
             page_picture,
             open_file,
             show_in_folder,

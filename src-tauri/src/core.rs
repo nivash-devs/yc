@@ -1,3 +1,4 @@
+use crate::beeper::Beeper;
 use crate::db::{CRASHED, Db};
 use crate::engine::{Engine, State};
 use crate::extract;
@@ -18,6 +19,7 @@ pub struct Core {
     pub db: Db,
     pub engine: Engine,
     pub learner: Learner,
+    pub beeper: Beeper,
     progress: Mutex<Progress>,
     /// Goes up whenever folders change, so a running pass knows it is out of date
     generation: AtomicU64,
@@ -75,6 +77,7 @@ impl Core {
             engine: Engine::new(paths.clone())?,
             paths,
             learner: Learner::default(),
+            beeper: Beeper::new()?,
             progress: Mutex::default(),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
@@ -105,6 +108,11 @@ impl Core {
         if let Some(path) = self.current.lock().unwrap().take() {
             let _ = self.db.end_reading(&path);
         }
+    }
+
+    /// Tells the indexer that something new is waiting.
+    pub fn nudge(&self) {
+        self.wake.notify_one();
     }
 
     /// Asks the indexer to look at the folders again.

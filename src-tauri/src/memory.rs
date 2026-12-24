@@ -25,7 +25,11 @@ const TOO_LITTLE: usize = 60;
 const REST_BEFORE: Duration = Duration::from_secs(10 * 60);
 const REST_DURING: Duration = Duration::from_secs(60);
 
-const FILE_RULES: &str = "You sort one person's files so their private assistant gets to know them. You see the start of one file.
+/// Whether a file was learned. A chat changes all the time, so once a week is enough for it.
+const LEARNED: &str = "l.path = f.path AND (l.modified = f.modified
+    OR (f.path LIKE 'beeper:%' AND l.modified > f.modified - 604800000))";
+
+const FILE_RULES: &str = "You sort one person's files so their private assistant gets to know them. You see a part of one file or chat. In a chat, Me is the user.
 - summary: one or two sentences on what the file is and the lasting facts in it, like people, projects, plans, dates and decisions. Name who each fact is about. Write \"the user\" only when it is clear that the file is about them.
 - title: 3 to 6 words.
 - useful: true only if it says something lasting about the user's life, work, people or plans. Manuals, downloads, ads, code and scraps are false.
@@ -245,8 +249,10 @@ impl Db {
     /// Files that were learned, and files still to learn.
     fn learning_counts(&self) -> Result<(i64, i64)> {
         Ok(self.lock().query_row(
-            "SELECT count(l.path), count(*) - count(l.path) FROM files f
-             LEFT JOIN learned l ON l.path = f.path AND l.modified = f.modified WHERE f.error IS NULL",
+            &format!(
+                "SELECT count(l.path), count(*) - count(l.path) FROM files f LEFT JOIN learned l ON {LEARNED}
+                 WHERE f.error IS NULL"
+            ),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
@@ -254,12 +260,15 @@ impl Db {
 
     fn next_unread(&self) -> Result<Option<Unread>> {
         let db = self.lock();
-        let mut query = db.prepare_cached(
+        // The start says what a document is, the end says what a chat is about now
+        let mut query = db.prepare_cached(&format!(
             "SELECT f.path, f.name, f.modified,
-                    (SELECT group_concat(text, char(10)) FROM (SELECT text FROM chunks WHERE file_id = f.id ORDER BY id LIMIT 3))
-             FROM files f LEFT JOIN learned l ON l.path = f.path AND l.modified = f.modified
-             WHERE f.error IS NULL AND l.path IS NULL ORDER BY f.modified DESC, f.id LIMIT 1",
-        )?;
+                    (SELECT group_concat(text, char(10)) FROM (SELECT text FROM
+                        (SELECT id, text FROM chunks WHERE file_id = f.id
+                         ORDER BY CASE WHEN f.path LIKE 'beeper:%' THEN -id ELSE id END LIMIT 3) ORDER BY id))
+             FROM files f LEFT JOIN learned l ON {LEARNED}
+             WHERE f.error IS NULL AND l.path IS NULL ORDER BY f.modified DESC, f.id LIMIT 1"
+        ))?;
         Ok(query
             .query_row([], |r| {
                 let text: Option<String> = r.get(3)?;

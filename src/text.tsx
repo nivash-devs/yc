@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 
 const CITATION = /(\s*\[\d+(?:\s*,\s*\d+)*\])/g
 /** The model sometimes cites things that have no number, like [Folder details]. */
-const MADE_UP = /\s*\[[^\]\d\n]*\b(?:notes?|instructions?|folder details|excerpts?|this chat|memory)\b[^\]\d\n]*\]/gi
+const MADE_UP = /\s*\[[^\]\n]*\b(?:notes?|instructions?|folder details|excerpts?|this chat|memory|work and projects|plans and dates)\b[^\]\n]*\]/gi
 
 export const withoutMadeUp = (text: string) => text.replace(MADE_UP, "")
 

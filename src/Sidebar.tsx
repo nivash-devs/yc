@@ -1,22 +1,24 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import * as api from "./api"
 import type { Chat, Problem, Status } from "./api"
 import { fileName } from "./text"
+
+export type View = "chat" | "memory" | "connect"
 
 type Props = {
   status: Status
   chats: Chat[]
   chat: number | null
-  memory: boolean
+  view: View
   onChat: (chat: number | null) => void
   onDelete: (chat: number) => void
-  onMemory: () => void
+  onView: (view: View) => void
   onChange: () => void
   onError: (error: unknown) => void
 }
 
 export default function Sidebar(props: Props) {
-  const { status, chats, chat, memory, onChat, onDelete, onMemory, onChange, onError } = props
+  const { status, chats, chat, view, onChat, onDelete, onView, onChange, onError } = props
   const [problems, setProblems] = useState<Problem[] | null>(null)
   const { counts, progress } = status
   const act = (work: Promise<unknown>) => work.then(onChange, onError)
@@ -45,9 +47,15 @@ export default function Sidebar(props: Props) {
         ))}
       </ul>
 
-      <button className={memory ? "nav current" : "nav"} aria-current={memory || undefined} onClick={onMemory}>
-        What it knows about you
-      </button>
+      <nav>
+        <Tab view="memory" current={view} onView={onView}>
+          What it knows about you
+        </Tab>
+        <Tab view="connect" current={view} onView={onView}>
+          {status.beeper.connected ? "Your chats" : "Connect your chats"}
+          {status.beeper.connected && status.beeper.error && <span className="error"> needs a look</span>}
+        </Tab>
+      </nav>
 
       <h2>Folders</h2>
       <ul className="folders">
@@ -115,6 +123,17 @@ export default function Sidebar(props: Props) {
         </dialog>
       )}
     </aside>
+  )
+}
+
+type TabProps = { view: View; current: View; onView: (view: View) => void; children: ReactNode }
+
+function Tab({ view, current, onView, children }: TabProps) {
+  const here = view === current
+  return (
+    <button className={here ? "nav current" : "nav"} aria-current={here || undefined} onClick={() => onView(view)}>
+      {children}
+    </button>
   )
 }
 

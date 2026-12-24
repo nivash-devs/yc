@@ -1,3 +1,4 @@
+use crate::beeper;
 use crate::extract::Section;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -90,6 +91,20 @@ impl Db {
                  sources TEXT NOT NULL DEFAULT '[]'
              );
              CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id);
+             CREATE TABLE IF NOT EXISTS beeper_chats (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 network TEXT NOT NULL,
+                 activity TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS beeper_messages (
+                 chat_id TEXT NOT NULL REFERENCES beeper_chats(id) ON DELETE CASCADE,
+                 id TEXT NOT NULL,
+                 time INTEGER NOT NULL,
+                 sender TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 PRIMARY KEY (chat_id, id)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, text TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS learned (
                  path TEXT PRIMARY KEY,
@@ -187,7 +202,7 @@ impl Db {
         self.lock().execute("DELETE FROM folders WHERE path = ?1", [path])?;
         let folders = self.folders()?;
         let covered = |file: &str| folders.iter().any(|folder| Path::new(file).starts_with(folder));
-        self.forget(covered)?;
+        self.forget(|path| path.starts_with(beeper::PREFIX) || covered(path))?;
         for (file, stamp) in self.stamps()? {
             if !covered(&file) {
                 self.remove_file(stamp.id)?;
@@ -213,10 +228,12 @@ impl Db {
         Ok(())
     }
 
+    /// Real files only. Chats are not on the disk, so they would look deleted.
     pub fn stamps(&self) -> Result<HashMap<String, Stamp>> {
         let db = self.lock();
-        let mut query = db.prepare("SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1 FROM files")?;
-        let rows = query.query_map([CRASHED], |r| {
+        let mut query = db.prepare("SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1
+             FROM files WHERE path NOT LIKE ?2 || '%'")?;
+        let rows = query.query_map([CRASHED, beeper::PREFIX], |r| {
             Ok((r.get(0)?, Stamp { id: r.get(1)?, modified: r.get(2)?, size: r.get(3)?, failed: r.get(4)? }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -247,6 +264,15 @@ impl Db {
         let old: Option<i64> =
             db.query_row("SELECT id FROM files WHERE path = ?1", [path], |r| r.get(0)).optional()?;
         let change = db.transaction()?;
+        // Passages that did not change keep their embedding, a chat grows with every message
+        let mut kept: HashMap<(String, String), Vec<u8>> = HashMap::new();
+        if let Some(id) = old {
+            let mut query =
+                change.prepare("SELECT label, text, embedding FROM chunks WHERE file_id = ?1 AND embedding IS NOT NULL")?;
+            let rows = query.query_map([id], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
+            kept = rows.collect::<rusqlite::Result<_>>()?;
+        }
+        let mut vectors = Vec::new();
         if let Some(id) = old {
             change.execute("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE file_id = ?1)", [id])?;
             change.execute("DELETE FROM chunks WHERE file_id = ?1", [id])?;
@@ -254,25 +280,27 @@ impl Db {
         // The file keeps its id, so results already on screen can still open it
         let file_id: i64 = change.query_row(
             "INSERT INTO files (path, name, modified, size, error, opening) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (path) DO UPDATE SET modified = ?3, size = ?4, error = ?5, opening = ?6 RETURNING id",
+             ON CONFLICT (path) DO UPDATE SET name = ?2, modified = ?3, size = ?4, error = ?5, opening = ?6 RETURNING id",
             params![path, name, modified, size, content.as_ref().err(), opening],
             |r| r.get(0),
         )?;
         if let Ok(sections) = content {
             let mut chunk =
-                change.prepare("INSERT INTO chunks (file_id, page, label, text) VALUES (?1, ?2, ?3, ?4)")?;
+                change.prepare("INSERT INTO chunks (file_id, page, label, text, embedding) VALUES (?1, ?2, ?3, ?4, ?5)")?;
             let mut words = change.prepare("INSERT INTO chunks_fts (rowid, name, text) VALUES (?1, ?2, ?3)")?;
             for section in sections {
-                chunk.execute(params![file_id, section.page, section.label, section.text])?;
+                let embedding = kept.get(&(section.label.clone(), section.text.clone()));
+                chunk.execute(params![file_id, section.page, section.label, section.text, embedding])?;
+                if let Some(blob) = embedding {
+                    vectors.push((change.last_insert_rowid(), from_blob(blob)));
+                }
                 // Underscores and dashes in file names would otherwise glue words together
                 let spaced = name.replace(['_', '-', '.'], " ");
                 words.execute(params![change.last_insert_rowid(), spaced, section.text])?;
             }
         }
         change.commit()?;
-        if let Some(id) = old {
-            self.vectors.write().unwrap().remove(&id);
-        }
+        self.vectors.write().unwrap().insert(file_id, vectors);
         Ok(())
     }
 
@@ -308,11 +336,11 @@ impl Db {
 
     pub fn counts(&self) -> Result<Counts> {
         Ok(self.lock().query_row(
-            "SELECT (SELECT count(*) FROM files WHERE error IS NULL),
+            "SELECT (SELECT count(*) FROM files WHERE error IS NULL AND path NOT LIKE ?1 || '%'),
                     (SELECT count(*) FROM files WHERE error IS NOT NULL),
                     (SELECT count(*) FROM chunks),
                     (SELECT count(*) FROM chunks) - (SELECT count(*) FROM chunks WHERE embedding IS NULL)",
-            [],
+            [beeper::PREFIX],
             |r| Ok(Counts { files: r.get(0)?, problems: r.get(1)?, chunks: r.get(2)?, embedded: r.get(3)? }),
         )?)
     }

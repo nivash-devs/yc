@@ -42,6 +42,7 @@ encoding_rs = "0.8.44"
 getrandom = "0.4.4"
 chrono = "0.4.46"
 tauri-plugin-clipboard-manager = "2"
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

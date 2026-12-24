@@ -25,6 +25,14 @@ export type Status = {
   folders: Folder[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
   progress: { reading: string | null; done: number; total: number; onlineOnly: number; blocked: number; error: string | null }
+  beeper: {
+    connected: boolean
+    syncing: boolean
+    networks: string[]
+    chats: number
+    messages: number
+    error: string | null
+  }
   learning: { running: boolean; current: string | null; done: number; left: number; error: string | null }
 }
 
@@ -50,6 +58,10 @@ export const deleteChat = (chat: number) => invoke<void>("delete_chat", { chat }
 export const memory = (part: MemoryPart) => invoke<string>("memory", { part })
 export const saveMemory = (part: MemoryPart, text: string) => invoke<void>("save_memory", { part, text })
 export const learn = (start: boolean) => invoke<void>("learn", { start })
+
+export const connectBeeper = (token: string) => invoke<void>("connect_beeper", { token })
+export const disconnectBeeper = () => invoke<void>("disconnect_beeper")
+export const getBeeper = () => invoke<void>("get_beeper")
 
 export function ask(chat: number | null, message: string, onAnswer: (answer: Answer) => void) {
   const channel = new Channel<Answer>()

@@ -10,7 +10,7 @@ export default function Memory({ learning, onChange, onError }: Props) {
   const learn = (start: boolean) => api.learn(start).then(onChange, onError)
 
   return (
-    <div className="memory">
+    <div className="panel">
       <h1>What it knows about you</h1>
       <p className="soft">
         This stays on your computer. It is used in every chat, and you can change or delete any of it.

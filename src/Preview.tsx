@@ -7,7 +7,9 @@ const HAS_PICTURE = /\.(pdf|png|jpe?g|webp|bmp|tiff?)$/i
 type Props = { hit: Hit; onClose: () => void; onError: (error: unknown) => void }
 
 export default function Preview({ hit, onClose, onError }: Props) {
-  const visual = HAS_PICTURE.test(hit.name)
+  // Chats are not files, so there is nothing to open
+  const file = !hit.path.startsWith("beeper:")
+  const visual = file && HAS_PICTURE.test(hit.name)
   const [picture, setPicture] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
 
@@ -35,17 +37,17 @@ export default function Preview({ hit, onClose, onError }: Props) {
     <section className="preview" aria-label="Preview">
       <header>
         <div>
-          <p className="preview-name" title={hit.path}>
+          <p className="preview-name" title={file ? hit.path : undefined}>
             {hit.name}
           </p>
           <p className="small">
-            {[hit.label, new Date(hit.modified).toLocaleDateString(undefined, { dateStyle: "medium" })]
+            {[hit.label, file && new Date(hit.modified).toLocaleDateString(undefined, { dateStyle: "medium" })]
               .filter(Boolean)
               .join(", ")}
           </p>
         </div>
-        <button onClick={() => api.showInFolder(hit.path).catch(onError)}>Show in folder</button>
-        <button onClick={() => api.openFile(hit.path).catch(onError)}>Open</button>
+        {file && <button onClick={() => api.showInFolder(hit.path).catch(onError)}>Show in folder</button>}
+        {file && <button onClick={() => api.openFile(hit.path).catch(onError)}>Open</button>}
         <button onClick={onClose}>Close</button>
       </header>
       <div className="page" key={hit.chunkId}>

@@ -1,4 +1,5 @@
 //! Conversations. Every message gets what the user's files, folders and memory say about it.
+use crate::beeper;
 use crate::core::Core;
 use crate::db::{Db, Hit};
 use crate::library;
@@ -22,13 +23,15 @@ const LONGEST_ANSWER: u32 = 800;
 const WRITE: &str = "(If this asks for a text to send, write only that text.
 It goes from the user to the other person, so \"I\" is the user and \"you\" is the other person, also for facts from the files.
 Mails and letters get a greeting and the sign-off the user uses. Answer everything the other person asked.
-Only the user knows when they will do something or what they agree to. If they did not say it, leave a gap like [date] there.
+Only the user knows when they will do something or what they agree to. If they did not say it, leave a gap like [date] or [number] there.
 No [1] marks.)";
 
 const RULES: &str = "You are the user's private assistant. You run on their own computer and know them through their files.
 Each message comes with numbered excerpts that a search found in those files. Some may not matter.
 Rules:
 - Facts about the user, their people, work, files and plans may only come from the excerpts, the folder details, the notes below and this chat. Never guess one. Copy numbers, names and dates exactly.
+- Excerpts from chats show who said what. There, Me is the user.
+- When they ask about their messages, say for each person what they want, and what the user promised or has not answered yet.
 - After a fact from an excerpt, cite its number, like [1] or [2]. Folder details, notes and this chat get no citation, so never name them in brackets.
 - If they ask about such a fact and it is not there, reply only: I couldn't find that in your files.
 - When they ask you to write something, like a reply, email, message, caption or post, write only the finished text, ready to send, as if the user wrote it. Use the right details from the excerpts and notes, but put no [1] marks in it. Where a needed detail is missing, leave a gap like [date].
@@ -78,6 +81,10 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let follows = history.last().filter(|_| follows_up(message));
 
     let mut context = format!("Today is {today}.\nFolders the user added:\n{}\n\n", library::overview(&folders));
+    let networks = core.db.networks()?;
+    if !networks.is_empty() {
+        context.push_str(&format!("Chat apps you can read: {}\n\n", networks.join(", ")));
+    }
     let mut read = READ;
     if library::is_about_files(message) {
         let places = folders.iter().filter(|f| !f.missing).map(|f| f.path.clone().into()).collect::<Vec<_>>();
@@ -91,14 +98,30 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     }
 
     let mut sources = Vec::new();
+    let mut unanswered = String::new();
     if !is_small_talk(message) {
         // "Draft a mail about that" only means something together with the message before it
         let question = match follows {
             Some(last) => format!("{}\n{message}", cut(&last.question, 500)),
             None => message.to_string(),
         };
-        sources = search::find(core, cut(&question, 1500)).await?;
-        sources.truncate(read);
+        // Someone's newest messages matter most when the user wants to answer them
+        for passage in beeper::newest(&core.db, &question)? {
+            sources.extend(core.db.hit(passage)?);
+        }
+        if writing && let Some(asked) = beeper::unanswered(&core.db, &question)? {
+            unanswered = format!("\n\nThe message to answer:\n{}", search::harmless(&asked));
+        } else if !writing && let Some(list) = beeper::waiting(&core.db, &question)? {
+            unanswered = format!(
+                "\n\nThese people wrote last and have no answer yet. Name every one of them.\n{}",
+                search::harmless(&list)
+            );
+        }
+        for hit in search::find(core, cut(&question, 1500)).await? {
+            if sources.len() < read && !sources.iter().any(|s| s.chunk_id == hit.chunk_id) {
+                sources.push(hit);
+            }
+        }
         if let Some(last) = follows {
             for source in cited(last).into_iter().take(CARRIED) {
                 if !sources.iter().any(|s| s.text == source.text) {
@@ -124,7 +147,7 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
         messages.push(json!({ "role": "assistant", "content": without_citations(&turn.answer) }));
     }
     let reminder = if writing { format!("\n\n{WRITE}") } else { String::new() };
-    messages.push(json!({ "role": "user", "content": format!("{context}The user says: {message}{reminder}") }));
+    messages.push(json!({ "role": "user", "content": format!("{context}The user says: {message}{unanswered}{reminder}") }));
     Ok(Prepared { sources, messages: messages.into() })
 }
 

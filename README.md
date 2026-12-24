@@ -9,6 +9,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Answers with its sources and shows the real page, so you can check it
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
+- Reads your WhatsApp, Discord, Instagram and other chats through [Beeper](https://www.beeper.com), if you connect it. It can only read them
 - Knows what is in your folders, videos and other files it cannot read included
 - Notices new, changed and deleted files by itself
 
@@ -60,6 +61,7 @@ The first command tests file reading and the index. The second one asks the ques
 | Keeping the index fresh | `src-tauri/src/core.rs` |
 | Search | `src-tauri/src/search.rs` |
 | Conversations and drafting | `src-tauri/src/chat.rs` |
+| Chats from Beeper, read only | `src-tauri/src/beeper.rs` |
 | Notes about the user | `src-tauri/src/memory.rs` |
 | Questions about folders | `src-tauri/src/library.rs` |
 | Running the models | `src-tauri/src/engine.rs`, llama.cpp |
