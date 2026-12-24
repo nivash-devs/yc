@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: ${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-
+      - run: npm ci
+      - run: npm run setup
+      - run: npm run build
+      - name: Make sure Windows can read pictures
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ocr = Get-WindowsCapability -Online -Name 'Language.OCR*en-US*'
+          if ($ocr.State -ne 'Installed') { $ocr | Add-WindowsCapability -Online }
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --tests --no-fail-fast
+      - run: npm run tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-search-${{ runner.os }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/dmg/*.dmg

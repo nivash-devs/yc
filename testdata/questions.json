@@ -1,0 +1,245 @@
+[
+ {
+  "question": "What is the monthly rent for the Indiranagar office?",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": 2,
+  "answer": [
+   "84,500"
+  ]
+ },
+ {
+  "question": "When does the office lease end?",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": 3,
+  "answer": [
+   "28 February 2027"
+  ]
+ },
+ {
+  "question": "How much notice do we need to give to leave the office?",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": 3,
+  "answer": [
+   "60"
+  ]
+ },
+ {
+  "question": "Who pays for lift maintenance?",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": 4,
+  "answer": [
+   "landlord"
+  ]
+ },
+ {
+  "question": "security deposit amount",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": 2,
+  "answer": [
+   "5,07,000"
+  ]
+ },
+ {
+  "question": "What share of profit does Sana get?",
+  "file": "Partnership_Deed_Falcon_Books.pdf",
+  "page": 2,
+  "answer": [
+   "30"
+  ]
+ },
+ {
+  "question": "How is a retiring partner paid out?",
+  "file": "Partnership_Deed_Falcon_Books.pdf",
+  "page": 3,
+  "answer": [
+   "quarter"
+  ]
+ },
+ {
+  "question": "How much capital did Rohan put in?",
+  "file": "Partnership_Deed_Falcon_Books.pdf",
+  "page": 2,
+  "answer": [
+   "4,00,000"
+  ]
+ },
+ {
+  "question": "What was the total on invoice FB-1041?",
+  "file": "Invoice_FB-1041.pdf",
+  "page": 1,
+  "answer": [
+   "84,960"
+  ]
+ },
+ {
+  "question": "How much did we bill Bluepeak Logistics?",
+  "file": "Invoice_FB-1042.pdf",
+  "page": 1,
+  "answer": [
+   "29,500"
+  ]
+ },
+ {
+  "question": "Which invoice was for an income tax return?",
+  "file": "Invoice_FB-1057.pdf",
+  "page": 1,
+  "answer": [
+   "FB-1057"
+  ]
+ },
+ {
+  "question": "By when must Bluepeak reply to the income tax notice?",
+  "file": "scan0007.pdf",
+  "page": 1,
+  "answer": [
+   "22 August 2026"
+  ]
+ },
+ {
+  "question": "reference number of the tax notice",
+  "file": "scan0007.pdf",
+  "page": 1,
+  "answer": [
+   "77341"
+  ]
+ },
+ {
+  "question": "How much was the hotel bill?",
+  "file": "IMG_20260511.jpg",
+  "page": null,
+  "answer": [
+   "9,840"
+  ]
+ },
+ {
+  "question": "What is the printer's IP address?",
+  "file": "Screenshot 2026-06-02.png",
+  "page": null,
+  "answer": [
+   "192.168.1.47"
+  ]
+ },
+ {
+  "question": "What is Karthik Rao's salary?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "41000|41,000"
+  ]
+ },
+ {
+  "question": "Who is the payroll lead?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "Ritu Agarwal"
+  ]
+ },
+ {
+  "question": "How much was electricity in May?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "14875|14,875"
+  ]
+ },
+ {
+  "question": "What is the PAN of Client 087 Traders?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "ABCDE1086F"
+  ]
+ },
+ {
+  "question": "When did Divya Menon join?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "03 Jan 2024|3 Jan 2024"
+  ]
+ },
+ {
+  "question": "How many paid leave days do employees get?",
+  "file": "HR policy.docx",
+  "page": null,
+  "answer": [
+   "18"
+  ]
+ },
+ {
+  "question": "Which days can people work from home?",
+  "file": "HR policy.docx",
+  "page": null,
+  "answer": [
+   "Wednesday",
+   "Saturday"
+  ]
+ },
+ {
+  "question": "When is Kannada Rajyotsava?",
+  "file": "HR policy.docx",
+  "page": null,
+  "answer": [
+   "1 November"
+  ]
+ },
+ {
+  "question": "When is the Mysuru branch opening?",
+  "file": "partner meeting.pptx",
+  "page": 3,
+  "answer": [
+   "October 2026"
+  ]
+ },
+ {
+  "question": "What accounting software is Kaveri moving to?",
+  "file": "meeting notes.md",
+  "page": null,
+  "answer": [
+   "Zoho"
+  ]
+ },
+ {
+  "question": "Who has the locker key?",
+  "file": "meeting notes.md",
+  "page": null,
+  "answer": [
+   "Imran"
+  ]
+ },
+ {
+  "question": "How much did we spend on tube lights?",
+  "file": "petty_cash.csv",
+  "page": null,
+  "answer": [
+   "2275|2,275"
+  ]
+ },
+ {
+  "question": "सर्वर का खर्च कितना है?",
+  "file": "बैठक नोट्स.txt",
+  "page": null,
+  "answer": [
+   "1,35,000"
+  ]
+ },
+ {
+  "question": "What is Arvind Nair's phone number?",
+  "file": null,
+  "page": null,
+  "answer": []
+ },
+ {
+  "question": "What was the electricity bill in December?",
+  "file": null,
+  "page": null,
+  "answer": []
+ },
+ {
+  "question": "Who won the cricket match?",
+  "file": null,
+  "page": null,
+  "answer": []
+ }
+]

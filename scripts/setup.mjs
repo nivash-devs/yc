@@ -1,0 +1,108 @@
+// Downloads the pinned llama.cpp and PDFium builds for this computer into ./engine.
+// Every file is checked against a known SHA-256 before it is unpacked.
+import { createHash } from "node:crypto"
+import { execFileSync } from "node:child_process"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..")
+const LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13682"
+const PDFIUM = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230"
+
+const builds = {
+  "win32-x64": {
+    llama: ["llama-b13682-bin-win-vulkan-x64.zip", "16bca50d4a50a506355a1cbfda194ace59f7dded149c2efddf9d2d8a414a8621"],
+    pdfium: ["pdfium-win-x64.tgz", "87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa"],
+    server: "llama-server.exe",
+    pdfiumLib: "bin/pdfium.dll",
+  },
+  "darwin-arm64": {
+    llama: ["llama-b13682-bin-macos-arm64.tar.gz", "6b3f1669527ad0d635c8cf7ab688c1f74915e929e2ffc62e64a5b04319e806ad"],
+    pdfium: ["pdfium-mac-arm64.tgz", "ff40366e606f1e8fc60a1bc263794f386ec6ce0c891f714d87f2e7c38e324110"],
+    server: "llama-server",
+    pdfiumLib: "lib/libpdfium.dylib",
+  },
+}
+
+const target = `${process.platform}-${process.arch}`
+const build = builds[target]
+if (!build) {
+  console.error(`No engine build for ${target}. Supported: ${Object.keys(builds).join(", ")}`)
+  process.exit(1)
+}
+
+const engine = join(root, "engine")
+const stamp = join(engine, "version.txt")
+const version = `3 ${target} ${build.llama[1]} ${build.pdfium[1]}`
+if (existsSync(stamp) && readFileSync(stamp, "utf8") === version) {
+  console.log("Engine is already set up")
+  process.exit(0)
+}
+
+// Windows ships bsdtar, which also opens zip files. A tar from Git Bash does not.
+const tar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"
+
+async function fetchAndUnpack(base, [name, sha], into) {
+  console.log(`Downloading ${name}`)
+  const res = await fetch(`${base}/${name}`)
+  if (!res.ok) throw new Error(`${name} failed with HTTP ${res.status}`)
+  const data = Buffer.from(await res.arrayBuffer())
+  const got = createHash("sha256").update(data).digest("hex")
+  if (got !== sha) throw new Error(`${name} has the wrong checksum`)
+  mkdirSync(into, { recursive: true })
+  const archive = join(into, name)
+  writeFileSync(archive, data)
+  execFileSync(tar, ["-xf", archive, "-C", into])
+  rmSync(archive)
+}
+
+function findDir(dir, file) {
+  const entries = readdirSync(dir, { withFileTypes: true })
+  if (entries.some((e) => !e.isDirectory() && e.name === file)) return dir
+  for (const e of entries.filter((e) => e.isDirectory())) {
+    const hit = findDir(join(dir, e.name), file)
+    if (hit) return hit
+  }
+  return null
+}
+
+/** The copies that Visual Studio and its Build Tools include for shipping with apps. */
+function runtimeFolder() {
+  const vswhere = join(process.env["ProgramFiles(x86)"], "Microsoft Visual Studio", "Installer", "vswhere.exe")
+  const args = ["-products", "*", "-latest", "-property", "installationPath"]
+  const studio = execFileSync(vswhere, args, { encoding: "utf8" }).trim()
+  const redist = join(studio, "VC", "Redist", "MSVC")
+  for (const version of readdirSync(redist).sort().reverse()) {
+    const x64 = join(redist, version, "x64")
+    const crt = existsSync(x64) && readdirSync(x64).find((name) => /^Microsoft\.VC\d+\.CRT$/.test(name))
+    if (crt) return join(x64, crt)
+  }
+  throw new Error("The Microsoft C++ Build Tools are missing")
+}
+
+const temp = join(root, "engine-download")
+rmSync(temp, { recursive: true, force: true })
+await Promise.all([
+  fetchAndUnpack(LLAMA, build.llama, join(temp, "llama")),
+  fetchAndUnpack(PDFIUM, build.pdfium, join(temp, "pdfium")),
+])
+
+rmSync(engine, { recursive: true, force: true })
+mkdirSync(engine, { recursive: true })
+const llamaDir = findDir(join(temp, "llama"), build.server)
+if (!llamaDir) throw new Error(`${build.server} is missing from the download`)
+renameSync(llamaDir, join(engine, "llama"))
+renameSync(join(temp, "pdfium", build.pdfiumLib), join(engine, build.pdfiumLib.split("/").pop()))
+renameSync(join(temp, "pdfium", "LICENSE"), join(engine, "PDFIUM-LICENSE"))
+renameSync(join(temp, "pdfium", "licenses"), join(engine, "pdfium-licenses"))
+if (process.platform === "win32") {
+  // The engine needs Microsoft's C++ runtime, which not every PC has
+  const runtime = runtimeFolder()
+  for (const dll of ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]) {
+    copyFileSync(join(runtime, dll), join(engine, "llama", dll))
+  }
+}
+writeFileSync(stamp, version)
+rmSync(temp, { recursive: true, force: true })
+console.log("Engine is ready")
