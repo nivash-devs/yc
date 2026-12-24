@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
 /// Raise this when file reading or splitting changes, so old indexes rebuild themselves.
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 /// Stored for a file that took the whole app down twice, so it is left alone until it changes.
 pub const CRASHED: &str = "Reading this file crashed the app, so it is skipped";

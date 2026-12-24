@@ -136,6 +136,14 @@ async fn chats_are_read_updated_and_forgotten() {
     assert!(beeper::newest(&core.db, "when does the lease end").unwrap().is_empty());
     assert_eq!(beeper::newest(&core.db, "any new messages?").unwrap(), newest);
 
+    // An update of the app rebuilds the index, and the chats come back without Beeper
+    let index = root.join("data").join("index.db");
+    rusqlite::Connection::open(&index).unwrap().execute_batch("PRAGMA user_version = 1").unwrap();
+    drop(core);
+    let core = Core::new(Paths::without_models(root.join("data"))).unwrap();
+    assert_eq!(beeper::newest(&core.db, "draft a reply to raghunath").unwrap().len(), newest.len());
+    assert_eq!(core.db.waiting_chats(5).unwrap().len(), 1);
+
     // Removing the folder leaves the chats, disconnecting leaves nothing of them
     core.db.remove_folder(&files.to_string_lossy()).unwrap();
     assert!(core.db.by_words("\"walrus\"", 5).unwrap().is_empty());

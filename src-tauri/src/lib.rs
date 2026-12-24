@@ -9,6 +9,7 @@ pub mod memory;
 pub mod models;
 mod ocr;
 pub mod paths;
+mod replies;
 pub mod search;
 
 use crate::beeper::{Connection, Waiting};
@@ -208,7 +209,13 @@ async fn write_answer(
         writing.text.push_str(text);
         let _ = channel.send(Answer::Text { text: text.to_string() });
     })
-    .await
+    .await?;
+    if prepared.is_open_reply() {
+        // It ran on instructions of its own, so the usual ones are read again before the next question
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move { core.engine.read_ahead(&chat::system(&core)?).await });
+    }
+    Ok(())
 }
 
 #[tauri::command]

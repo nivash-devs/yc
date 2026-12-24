@@ -40,6 +40,7 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --tests --no-fail-fast
       - run: npm run tauri build
       - run: mkdir out && cp ${{ matrix.made }} "out/${{ matrix.file }}"
+      - run: bash scripts/try-installed.sh "out/${{ matrix.file }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}

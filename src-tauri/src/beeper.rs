@@ -414,6 +414,11 @@ pub fn unanswered(db: &Db, message: &str) -> Result<Option<String>> {
     Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }
 
+/// Where the chat the user names is kept, if they name one.
+pub fn named_chat(db: &Db, message: &str) -> Result<Option<String>> {
+    Ok(named(&db.message_chats()?, message).map(|id| format!("{PREFIX}{id}")))
+}
+
 /// The newest passages of the chat the user names, or of the newest chats if they ask what is new.
 pub fn newest(db: &Db, message: &str) -> Result<Vec<i64>> {
     let chats = db.message_chats()?;
@@ -499,6 +504,19 @@ impl Db {
         }
         change.commit()?;
         Ok(new)
+    }
+
+    /// A new version of the index starts empty, but the messages are still here.
+    pub fn restore_chats(&self) -> Result<()> {
+        let lost: Vec<String> = {
+            let db = self.lock();
+            let mut query = db.prepare(
+                "SELECT id FROM beeper_chats c WHERE NOT EXISTS (SELECT 1 FROM files WHERE path = ?1 || c.id)
+                 AND EXISTS (SELECT 1 FROM beeper_messages WHERE chat_id = c.id)",
+            )?;
+            query.query_map([PREFIX], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        lost.iter().try_for_each(|chat| self.index_chat(chat))
     }
 
     /// Makes the stored messages of a chat searchable.

@@ -17,10 +17,12 @@ const KINDS: &[(&str, &[&str])] = &[
     ("pictures", &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "heic", "svg"]),
     ("sound files", &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]),
     ("PDFs", &["pdf"]),
-    ("documents", &["docx", "doc", "odt", "rtf"]),
+    ("documents", &["docx", "docm", "doc", "odt", "rtf"]),
     ("spreadsheets", &["xlsx", "xls", "xlsm", "xlsb", "ods", "csv", "tsv"]),
-    ("presentations", &["pptx", "ppt", "odp"]),
+    ("presentations", &["pptx", "pptm", "ppsx", "ppt", "odp"]),
     ("text files", &["txt", "md"]),
+    ("web pages", &["html", "htm"]),
+    ("saved mails", &["eml"]),
     ("zip files", &["zip", "rar", "7z"]),
 ];
 

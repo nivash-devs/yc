@@ -4,7 +4,10 @@ const CITATION = /(\s*\[\d+(?:\s*,\s*\d+)*\])/g
 /** The model sometimes cites things that have no number, like [Folder details]. */
 const MADE_UP = /\s*\[[^\]\n]*\b(?:notes?|instructions?|folder details|excerpts?|this chat|memory|work and projects|plans and dates)\b[^\]\n]*\]/gi
 
-export const withoutMadeUp = (text: string) => text.replace(MADE_UP, "")
+/** Three or more numbers in a row only say that it is everywhere. One is enough to check it. */
+const PILE = /(\s*\[\d+)(?:\s*,\s*\d+)?(?:\]\s*\[\d+|\s*,\s*\d+){2,}\]/g
+
+export const withoutMadeUp = (text: string) => text.replace(MADE_UP, "").replace(PILE, "$1]")
 
 export const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
 

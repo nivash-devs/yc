@@ -76,6 +76,7 @@ impl Drop for AskGuard<'_> {
 impl Core {
     pub fn new(paths: Paths) -> Result<Arc<Self>> {
         let db = Db::open(&paths.database())?;
+        db.restore_chats()?;
         let mind = Mind::chosen(&db.setting("mind")?, &paths);
         Ok(Arc::new(Self {
             db,

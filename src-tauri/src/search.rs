@@ -88,11 +88,9 @@ pub fn excerpts(hits: &[Hit], question: &str) -> String {
 /// The rows of a table that the question is about, each value with its column name. Small models miscount columns.
 fn spelled_out(table: &str, question: &str) -> String {
     let cells = |line: &str| line.split(" | ").map(|c| c.trim().to_string()).collect::<Vec<_>>();
+    // A heading can stand above the column names
     let mut lines = table.lines();
-    let header = cells(lines.next().unwrap_or_default());
-    if header.len() < 3 {
-        return String::new();
-    }
+    let Some(header) = lines.by_ref().map(cells).find(|row| row.len() >= 3) else { return String::new() };
     let known = words(&header.join(" "));
     let asked: Vec<String> = words(question).into_iter().filter(|w| !known.contains(w)).collect();
     let mut best = (0, Vec::new());
@@ -189,7 +187,7 @@ mod tests {
 
     #[test]
     fn rows_a_question_is_about_are_spelled_out() {
-        let table = "Month | Rent | Electricity\nApril | 84500 | 13200\nMay | 84500 | 14875";
+        let table = "Costs 2026\nMonth | Rent | Electricity\nApril | 84500 | 13200\nMay | 84500 | 14875";
         assert_eq!(
             spelled_out(table, "How much was electricity in May?"),
             "Row in full: Month: May, Rent: 84500, Electricity: 14875\n"

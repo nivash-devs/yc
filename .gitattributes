@@ -11,3 +11,4 @@
 *.icns binary
 *.woff2 binary
 *.mp4 binary
+*.sh text eol=lf

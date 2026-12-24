@@ -6,7 +6,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 
 ## What it does
 
-- Reads PDFs, scans, photos, screenshots, Word, PowerPoint, Excel, CSV and text files
+- Reads PDFs, scans, photos, screenshots, Word, PowerPoint, Excel, CSV, web pages, saved mails, exported WhatsApp chats and text files
 - Keeps real conversations, so you can say "make it shorter" or "and what about March"
 - Answers with its sources and shows the real page, so you can check it
 - Drafts replies, mails and posts with the right details from your files, in your own style

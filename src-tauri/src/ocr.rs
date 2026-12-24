@@ -2,8 +2,18 @@
 use anyhow::Result;
 use image::DynamicImage;
 
+/// Text in one place on a page. `y` grows downwards.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub text: String,
+    pub left: f32,
+    pub right: f32,
+    pub y: f32,
+    pub height: f32,
+}
+
 #[cfg(windows)]
-pub fn read(image: &DynamicImage) -> Result<String> {
+pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
     use anyhow::Context;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
@@ -31,16 +41,34 @@ pub fn read(image: &DynamicImage) -> Result<String> {
         pixels.height() as i32,
     )?;
     let result = engine.RecognizeAsync(&bitmap)?.join()?;
-    let mut text = String::new();
+    let mut pieces = Vec::new();
     for line in result.Lines()? {
-        text.push_str(&line.Text()?.to_string_lossy());
-        text.push('\n');
+        let mut words = Vec::new();
+        for word in line.Words()? {
+            words.push((word.Text()?.to_string_lossy(), word.BoundingRect()?));
+        }
+        // The middle of the whole line, since single words differ in height
+        let top = words.iter().map(|(_, r)| r.Y).fold(f32::MAX, f32::min);
+        let bottom = words.iter().map(|(_, r)| r.Y + r.Height).fold(f32::MIN, f32::max);
+        let height = bottom - top;
+        let first = pieces.len();
+        for (text, place) in words {
+            let right = place.X + place.Width;
+            match pieces[first..].last_mut() {
+                Some(Piece { text: before, right: end, .. }) if place.X - *end < 1.5 * height => {
+                    before.push(' ');
+                    before.push_str(&text);
+                    *end = right;
+                }
+                _ => pieces.push(Piece { text, left: place.X, right, y: top + height / 2.0, height }),
+            }
+        }
     }
-    Ok(text)
+    Ok(pieces)
 }
 
 #[cfg(target_os = "macos")]
-pub fn read(image: &DynamicImage) -> Result<String> {
+pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
     use objc2::AnyThread;
     use objc2::rc::autoreleasepool;
     use objc2_foundation::{NSArray, NSData, NSDictionary};
@@ -60,21 +88,29 @@ pub fn read(image: &DynamicImage) -> Result<String> {
         handler
             .performRequests_error(&NSArray::from_slice(&[as_request]))
             .map_err(|e| anyhow::anyhow!("macOS could not read the picture. {}", e.localizedDescription()))?;
-        let mut text = String::new();
+        let mut pieces = Vec::new();
         if let Some(lines) = request.results() {
             for line in lines.iter() {
                 if let Some(best) = line.topCandidates(1).firstObject() {
-                    text.push_str(&best.string().to_string());
-                    text.push('\n');
+                    // Places come as parts of the picture, counted from its lower left corner
+                    let place = unsafe { line.boundingBox() };
+                    let (width, height) = (image.width() as f64, image.height() as f64);
+                    pieces.push(Piece {
+                        text: best.string().to_string(),
+                        left: (place.origin.x * width) as f32,
+                        right: ((place.origin.x + place.size.width) * width) as f32,
+                        y: ((1.0 - place.origin.y - place.size.height / 2.0) * height) as f32,
+                        height: (place.size.height * height) as f32,
+                    });
                 }
             }
         }
-        Ok(text)
+        Ok(pieces)
     })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn read(_: &DynamicImage) -> Result<String> {
+pub fn read(_: &DynamicImage) -> Result<Vec<Piece>> {
     anyhow::bail!("Reading pictures is not supported on this system")
 }
 

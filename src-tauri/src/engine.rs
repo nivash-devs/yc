@@ -165,6 +165,11 @@ impl Engine {
         if self.chat.state() == State::Ready {
             return self.ensure(&self.chat).await.map(|_| ());
         }
+        self.read_ahead(system).await
+    }
+
+    /// Reads the start of a conversation again after something else was asked in between.
+    pub async fn read_ahead(&self, system: &str) -> Result<()> {
         self.ensure(&self.chat).await?;
         let hello = json!([{ "role": "system", "content": system }, { "role": "user", "content": "Hello" }]);
         self.generate(&hello, 1, None, |_| {}).await

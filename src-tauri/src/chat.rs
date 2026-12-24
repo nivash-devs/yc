@@ -3,6 +3,7 @@ use crate::beeper;
 use crate::core::Core;
 use crate::db::{Db, Hit};
 use crate::library;
+use crate::replies::Open;
 use crate::search::{self, words};
 use anyhow::Result;
 use rusqlite::params;
@@ -26,10 +27,13 @@ Mails and letters get a greeting and the sign-off the user uses. Answer everythi
 Only the user knows when they will do something or what they agree to. If they did not say it, leave a gap like [date] or [number] there.
 Write one version, with nothing before or after it. No [1] marks.)";
 
-/// Without this a draft happily agrees to a meeting the user has not agreed to.
-const UNDECIDED: &str = "
-(The user has not said what they want to answer. Never agree, refuse or promise anything for them.
-Where the other person asks if something works, write [yes or no]. Where they ask for a number, write [number]. For a time, write [time].)";
+/// For a reply without any direction from the user. What only they can decide is left out before the model sees it.
+const OPEN_REPLY: &str =
+    "You write the user's reply to a message. \"I\" is the user and \"you\" is the person who wrote.
+Write only the reply, short and natural, in the language of the message.
+Facts come only from the excerpts of the user's files. Copy numbers, names and dates exactly.
+If the excerpts do not have what was asked, leave a gap like [amount] or [date] there.
+Agree to nothing and promise nothing for the user. Do not mention the files or other people's messages.";
 
 const RULES: &str = "You are the user's private assistant. You run on their own computer and know them through their files.
 Each message comes with numbered excerpts that a search found in those files. Some may not matter.
@@ -67,6 +71,14 @@ pub struct Prepared {
     messages: Value,
     /// The message, if its answer should name a source
     asked: Option<String>,
+    /// For a reply the user gave no direction for
+    open: Option<Open>,
+}
+
+impl Prepared {
+    pub fn is_open_reply(&self) -> bool {
+        self.open.is_some()
+    }
 }
 
 /// The unchanging start of every conversation. The model reads it once and remembers it.
@@ -84,6 +96,11 @@ pub fn system(core: &Core) -> Result<String> {
 /// Gathers what is known about a message. `today` is written out, like Thursday, 24 December 2026.
 pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) -> Result<Prepared> {
     let message = cut(message.trim(), LONGEST_MESSAGE);
+    // It may come from someone else than the message before it
+    let history = if is_pasted(message) { &[] } else { history };
+    if let Some(last) = history.last().filter(|t| changes_text(message) && !t.answer.trim().is_empty()) {
+        return rewrite(core, last, message);
+    }
     let folders = core.db.folder_list(&core.missing_folders())?;
     let writing = is_writing(message);
     let follows = history.last().filter(|_| follows_up(message));
@@ -111,6 +128,8 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
 
     let mut sources = Vec::new();
     let mut unanswered = String::new();
+    let undirected = writing && !says_what_to_answer(message);
+    let mut open = (undirected && is_pasted(message)).then(|| Open::new(&message[9..], false));
     if !is_small_talk(message) {
         // "Draft a mail about that" only means something together with the message before it
         let question = match follows {
@@ -122,10 +141,10 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
             sources.extend(core.db.hit(passage)?);
         }
         if writing && let Some(asked) = beeper::unanswered(&core.db, &question)? {
-            unanswered = format!("\n\nThe message to answer:\n{}", search::harmless(&asked));
-            if !says_what_to_answer(message) {
-                unanswered.push_str(UNDECIDED);
+            if undirected && open.is_none() {
+                open = Some(Open::new(&asked, true));
             }
+            unanswered = format!("\n\nThe message to answer:\n{}", search::harmless(&asked));
         } else if !writing && let Some(list) = beeper::waiting(&core.db, &question)? {
             unanswered = format!(
                 "\n\nThese people wrote last and have no answer yet. Name every one of them with everything they asked.\n{}",
@@ -149,6 +168,11 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
                 }
             }
         }
+        // A reply must not tell one person what another one wrote
+        if undirected {
+            let chat = beeper::named_chat(&core.db, &question)?;
+            sources.retain(|s| !s.path.starts_with("beeper:") || Some(&s.path) == chat.as_ref());
+        }
         if let Some(last) = follows {
             for source in cited(last).into_iter().take(CARRIED) {
                 if !sources.iter().any(|s| s.text == source.text) {
@@ -156,6 +180,9 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
                 }
             }
         }
+    }
+    if let Some(open) = open {
+        return open_reply(core, open, sources, today);
     }
     if writing {
         let style = core.db.memory("style")?;
@@ -174,13 +201,75 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
         messages.push(json!({ "role": "assistant", "content": without_citations(&turn.answer) }));
     }
     let reminder = if writing { format!("\n\n{WRITE}") } else { String::new() };
-    messages.push(json!({ "role": "user", "content": format!("{context}The user says: {message}{unanswered}{reminder}") }));
+    messages
+        .push(json!({ "role": "user", "content": format!("{context}The user says: {message}{unanswered}{reminder}") }));
     let asked = (!writing && !about_folders).then(|| message.to_string());
-    Ok(Prepared { sources, messages: messages.into(), asked })
+    Ok(Prepared { sources, messages: messages.into(), asked, open: None })
+}
+
+fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -> Result<Prepared> {
+    let known: Vec<String> = sources.iter().map(|s| format!("{} {}", s.path, s.text)).collect();
+    open.drop_unknown(&known.join("\n"));
+    let Some(facts) = &open.facts else {
+        // Nothing for the model to look up, so nothing to wait for
+        return Ok(Prepared { sources: Vec::new(), messages: Value::Null, asked: None, open: Some(open) });
+    };
+    // The message itself is not a source for its answer
+    sources.retain(|s| !s.path.starts_with("beeper:") || !s.text.contains(facts.as_str()));
+    let mut rules = OPEN_REPLY.to_string();
+    let told = core.db.memory("told")?;
+    if !told.trim().is_empty() {
+        rules.push_str(&format!("\n\nAbout the user:\n{}", search::harmless(cut(told.trim(), 1500))));
+    }
+    let excerpts = if sources.is_empty() { String::new() } else { search::excerpts(&sources, facts) };
+    let content = format!(
+        "Today is {today}.\n\nExcerpts:\n\n{excerpts}\n\nMessage to the user:\n{}\n\n\
+         Write the user's reply. Start it with \"{}\" and answer every question.",
+        search::harmless(facts),
+        open.greeting()
+    );
+    let messages = json!([{ "role": "system", "content": rules }, { "role": "user", "content": content }]);
+    Ok(Prepared { sources, messages, asked: None, open: Some(open) })
+}
+
+const TONES: &[&str] =
+    &["formal", "informal", "friendly", "friendlier", "polite", "casual", "professional", "warmer", "softer", "nicer"];
+
+/// For "make it shorter". Excerpts would only tempt the model to write the same thing again.
+fn rewrite(core: &Core, last: &Turn, message: &str) -> Result<Prepared> {
+    let text = without_citations(cut(&last.answer, LONGEST_MESSAGE));
+    let said = words(message);
+    let length = text.split_whitespace().count();
+    let goal = if said.iter().any(|w| ["shorter", "shorten", "short"].contains(&w.as_str())) {
+        format!("It has {length} words now. Use {} words or fewer.", (length / 2).max(8))
+    } else if said.iter().any(|w| TONES.contains(&w.as_str())) {
+        "Say every sentence again in that tone, from the greeting to the ending.".to_string()
+    } else {
+        "Change what is asked and keep the rest.".to_string()
+    };
+    let gaps = if text.contains('[') {
+        " Copy every part in square brackets exactly, the user fills it in later."
+    } else {
+        ""
+    };
+    let content = format!(
+        "This is the text so far:\n\n{}\n\nThe user says: {message}\n\n\
+         (Write the changed text and nothing else. {goal} Keep names, numbers and dates right. Add no new facts.{gaps})",
+        search::harmless(&text)
+    );
+    let messages = json!([{ "role": "system", "content": system(core)? }, { "role": "user", "content": content }]);
+    Ok(Prepared { sources: Vec::new(), messages, asked: None, open: None })
 }
 
 pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&str)) -> Result<()> {
     let mut answer = String::new();
+    if let Some(open) = &prepared.open {
+        if open.facts.is_some() {
+            core.engine.generate(&prepared.messages, LONGEST_ANSWER, None, |text: &str| answer.push_str(text)).await?;
+        }
+        on_text(&open.finish(&without_citations(&answer)));
+        return Ok(());
+    }
     let write = |text: &str| {
         answer.push_str(text);
         on_text(text);
@@ -189,17 +278,18 @@ pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&st
     // The model often forgets to say where it read something
     if let Some(asked) = &prepared.asked
         && citations(&answer).is_empty()
-        && let Some(source) = origin(asked, &answer, &prepared.sources)
     {
-        on_text(&format!(" [{}]", source + 1));
+        for source in origins(asked, &answer, &prepared.sources) {
+            on_text(&format!(" [{}]", source + 1));
+        }
     }
     Ok(())
 }
 
-/// The source that holds what an answer says, if one clearly does.
-fn origin(asked: &str, answer: &str, sources: &[Hit]) -> Option<usize> {
+/// The source that holds what an answer says, if one clearly does. An answer about several chats gets one for each.
+fn origins(asked: &str, answer: &str, sources: &[Hit]) -> Vec<usize> {
     if answer.contains("couldn't find") {
-        return None;
+        return Vec::new();
     }
     // Words of the question say nothing about where the answer was
     let known = words(asked);
@@ -207,17 +297,31 @@ fn origin(asked: &str, answer: &str, sources: &[Hit]) -> Option<usize> {
     facts.sort();
     facts.dedup();
     facts.retain(|w| !known.contains(w) && (w.chars().any(|c| c.is_ascii_digit()) || w.chars().count() > 3));
-    let weight = |w: &String| if w.chars().any(|c| c.is_ascii_digit()) { 3 } else { 1 };
+    let weight = |w: &String| {
+        if w.chars().any(|c| c.is_ascii_digit()) { 3 } else { 1 }
+    };
     let all: usize = facts.iter().map(weight).sum();
-    let mut best = (0, 0);
-    for (i, source) in sources.iter().enumerate() {
-        let text = words(&format!("{} {}", source.name, source.text));
-        let score = facts.iter().filter(|w| text.contains(w)).map(weight).sum();
-        if score > best.0 {
-            best = (score, i);
+    let texts: Vec<_> = sources.iter().map(|s| words(&format!("{} {}", s.name, s.text))).collect();
+    let mut found: Vec<usize> = Vec::new();
+    let mut covered = 0;
+    loop {
+        let mut best = (0, 0);
+        for (i, text) in texts.iter().enumerate() {
+            let new_chat =
+                sources[i].path.starts_with("beeper:") && found.iter().all(|f| sources[*f].path != sources[i].path);
+            let score = facts.iter().filter(|w| text.contains(w)).map(weight).sum();
+            if score > best.0 && (found.is_empty() || new_chat) {
+                best = (score, i);
+            }
         }
+        if best.0 < if found.is_empty() { 1 } else { 2 } {
+            break;
+        }
+        covered += best.0;
+        found.push(best.1);
+        facts.retain(|w| !texts[best.1].contains(w));
     }
-    (best.0 > 0 && best.0 * 2 >= all).then_some(best.1)
+    if covered * 2 >= all { found } else { Vec::new() }
 }
 
 /// What to keep if the message is an order to remember something.
@@ -279,7 +383,9 @@ fn without_citations(text: &str) -> String {
 fn citations(text: &str) -> Vec<(std::ops::Range<usize>, Vec<usize>)> {
     let mut found = Vec::new();
     for (start, _) in text.match_indices('[') {
-        let Some(length) = text[start..].find(']') else { break };
+        let Some(length) = text[start..].find(']') else {
+            break;
+        };
         let inside = &text[start + 1..start + length];
         let numbers: Option<Vec<usize>> = inside.split(',').map(|n| n.trim().parse().ok()).collect();
         if let Some(numbers) = numbers {
@@ -291,20 +397,60 @@ fn citations(text: &str) -> Vec<(std::ops::Range<usize>, Vec<usize>)> {
 
 fn is_writing(message: &str) -> bool {
     const ORDERS: &[&str] = &[
-        "draft", "write", "reply", "respond", "email", "mail", "message", "caption", "post", "letter", "rewrite", "text",
-        "compose", "script",
+        "draft", "write", "reply", "respond", "email", "mail", "message", "caption", "post", "letter", "rewrite",
+        "text", "compose", "script",
     ];
-    const ASKS: &[&str] = &["what", "whats", "when", "who", "where", "which", "why", "did", "does", "is", "are", "was", "has"];
+    const ASKS: &[&str] =
+        &["what", "whats", "when", "who", "where", "which", "why", "did", "does", "is", "are", "was", "has"];
     // Only the start, a pasted message may contain any of these
     let said = words(cut(message, 200));
     said.first().is_some_and(|w| !ASKS.contains(&w.as_str())) && said.iter().any(|w| ORDERS.contains(&w.as_str()))
 }
 
+/// A short order to change the text before it, like "make it shorter" or "more formal please".
+fn changes_text(message: &str) -> bool {
+    const HOW: &[&str] = &[
+        "shorter",
+        "shorten",
+        "short",
+        "longer",
+        "formal",
+        "casual",
+        "friendlier",
+        "friendly",
+        "polite",
+        "politer",
+        "simpler",
+        "warmer",
+        "funnier",
+        "stronger",
+        "professional",
+        "nicer",
+        "rephrase",
+        "reword",
+        "rewrite",
+    ];
+    let said = words(message);
+    let asks =
+        said.first().is_some_and(|w| ["what", "why", "how", "is", "are", "when", "who", "which"].contains(&w.as_str()));
+    said.len() <= 8 && !asks && !message.contains('\n') && said.iter().any(|w| HOW.contains(&w.as_str()))
+}
+
+/// Made by the shortcut for replying to copied text.
+fn is_pasted(message: &str) -> bool {
+    message.get(..9).is_some_and(|start| start.eq_ignore_ascii_case("reply to:"))
+}
+
 /// "Draft a reply to Tara" leaves the answer open, "tell Tara I will send it tonight" does not.
 fn says_what_to_answer(message: &str) -> bool {
+    if is_pasted(message) {
+        return false;
+    }
     let said = words(message);
     let order = said.first().is_some_and(|w| ["draft", "write", "reply", "respond", "answer"].contains(&w.as_str()));
-    let content = ["that", "saying", "say", "tell", "telling", "with", "and", "asking", "ask", "i", "im", "ill", "we", "yes", "no"];
+    let content = [
+        "that", "saying", "say", "tell", "telling", "with", "and", "asking", "ask", "i", "im", "ill", "we", "yes", "no",
+    ];
     !order || message.contains([':', ',', '"', '\n']) || said.iter().any(|w| content.contains(&w.as_str()))
 }
 
@@ -317,8 +463,8 @@ fn separate_questions(message: &str) -> Vec<&str> {
 
 fn follows_up(message: &str) -> bool {
     const POINTERS: &[&str] = &[
-        "it", "its", "that", "this", "them", "they", "those", "these", "him", "her", "his", "he", "she", "their", "same",
-        "again", "instead", "shorter", "longer", "more", "also", "above",
+        "it", "its", "that", "this", "them", "they", "those", "these", "him", "her", "his", "he", "she", "their",
+        "same", "again", "instead", "shorter", "longer", "more", "also", "above",
     ];
     let said = words(message);
     said.len() <= 3 || said.iter().take(40).any(|w| POINTERS.contains(&w.as_str()))
@@ -346,8 +492,9 @@ fn folder_questions(history: &[Turn], message: &str) -> Vec<String> {
 
 fn is_small_talk(message: &str) -> bool {
     const SMALL: &[&str] = &[
-        "hi", "hey", "hello", "yo", "sup", "thanks", "thank", "you", "thx", "ty", "ok", "okay", "cool", "nice", "great",
-        "good", "morning", "night", "evening", "bro", "da", "lol", "bye", "namaste", "whats", "up", "perfect", "yes", "no",
+        "hi", "hey", "hello", "yo", "sup", "thanks", "thank", "you", "thx", "ty", "ok", "okay", "cool", "nice",
+        "great", "good", "morning", "night", "evening", "bro", "da", "lol", "bye", "namaste", "whats", "up", "perfect",
+        "yes", "no",
     ];
     let said = words(message);
     said.len() <= 4 && said.iter().all(|w| SMALL.contains(&w.as_str()))
@@ -445,7 +592,7 @@ mod tests {
             chunk_id: 0,
             file_id: 0,
             name: name.into(),
-            path: String::new(),
+            path: if name.contains('.') { name.into() } else { format!("beeper:{name}") },
             page: None,
             label: String::new(),
             text: text.into(),
@@ -456,15 +603,23 @@ mod tests {
             hit("lease.pdf", "The rent is due on the 5th. The landlord is Meera Pillai."),
             hit("wifi.txt", "The printer is at 192.168.1.47 and the password is bluebird."),
         ];
-        assert_eq!(origin("what is the printer address", "The printer address is 192.168.1.47.", &sources), Some(1));
-        assert_eq!(origin("who is the landlord", "The landlord is Meera Pillai.", &sources), Some(0));
-        assert_eq!(origin("who is the landlord", "I couldn't find that in your files.", &sources), None);
-        assert_eq!(origin("any advice on sleep", "Go to bed at the same time each night and avoid coffee.", &sources), None);
+        assert_eq!(origins("what is the printer address", "The printer address is 192.168.1.47.", &sources), [1]);
+        assert_eq!(origins("who is the landlord", "The landlord is Meera Pillai.", &sources), [0]);
+        assert!(origins("who is the landlord", "I couldn't find that in your files.", &sources).is_empty());
+        let advice = "Go to bed at the same time each night and avoid coffee.";
+        assert!(origins("any advice on sleep", advice, &sources).is_empty());
+        let chats = [
+            hit("Raghunath", "Raghunath: Can your team come on Monday at 5 pm? How many people, for the gate passes"),
+            hit("Tara", "Tara: still waiting on the logo"),
+        ];
+        let both = "Raghunath asks if the team can come on Monday at 5 pm. Tara is waiting for the logo.";
+        assert_eq!(origins("any new messages", both, &chats), [0, 1]);
     }
 
     #[test]
     fn every_question_of_a_message_is_searched() {
-        let message = "Reply to: Hi Arvind, how much is the rent again and when is it due? Also, who pays for the lift? Meera";
+        let message =
+            "Reply to: Hi Arvind, how much is the rent again and when is it due? Also, who pays for the lift? Meera";
         assert_eq!(
             separate_questions(message),
             ["Reply to: Hi Arvind, how much is the rent again and when is it due?", "Also, who pays for the lift?"]
@@ -474,10 +629,15 @@ mod tests {
 
     #[test]
     fn kinds_of_messages_are_told_apart() {
+        assert!(!says_what_to_answer("Reply to: Hi, I need the total, and are you coming?"));
         assert!(is_writing("draft a reply to Meera about the rent"));
         assert!(!is_writing("When does the lease end?") && !is_writing("What did Meera write in the email?"));
-        assert!(says_what_to_answer("tell Tara it comes tonight") && says_what_to_answer("reply to Tara that it is done"));
+        assert!(
+            says_what_to_answer("tell Tara it comes tonight") && says_what_to_answer("reply to Tara that it is done")
+        );
         assert!(!says_what_to_answer("Draft a reply to Raghunath K on WhatsApp"));
+        assert!(changes_text("make it shorter") && changes_text("more formal please"));
+        assert!(!changes_text("draft a mail to the landlord") && !changes_text("why is the short lease formal?"));
         assert!(follows_up("make it shorter") && follows_up("and Rohan?"));
         assert!(!follows_up("How much did we bill Bluepeak Logistics?"));
         assert!(is_small_talk("hey bro") && !is_small_talk("rent?"));
