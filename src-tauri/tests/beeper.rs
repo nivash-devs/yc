@@ -18,8 +18,10 @@ struct Pretend {
 }
 
 fn message(id: usize, sender: &str, text: &str) -> Value {
+    // Two days old, so it always counts as recent
+    let day = (chrono::Utc::now() - chrono::Duration::days(2)).format("%Y-%m-%d");
     json!({
-        "id": id.to_string(), "timestamp": format!("2026-12-20T10:{id:02}:00.000Z"),
+        "id": id.to_string(), "timestamp": format!("{day}T10:{id:02}:00.000Z"),
         "senderName": sender, "isSender": sender == "Nobody", "text": text, "type": "TEXT"
     })
 }
@@ -125,6 +127,9 @@ async fn chats_are_read_updated_and_forgotten() {
     assert!(text.ends_with("Raghunath K: The meeting moved to Friday") && !text.contains("zebra"), "{text}");
     let asked = beeper::unanswered(&core.db, "draft a reply to raghunath").unwrap();
     assert_eq!(asked.as_deref(), Some("Raghunath K: The meeting moved to Friday"));
+    let people = core.db.waiting_chats(5).unwrap();
+    assert_eq!((people.len(), people[0].title.as_str(), people[0].network.as_str()), (1, "Raghunath K", "WhatsApp"));
+    assert_eq!(people[0].lines, ["Raghunath K: The meeting moved to Friday"]);
     let waiting = beeper::waiting(&core.db, "any new messages?").unwrap().unwrap();
     assert!(waiting.contains("Raghunath K: The meeting moved to Friday"), "{waiting}");
     assert!(beeper::waiting(&core.db, "when does the lease end").unwrap().is_none());

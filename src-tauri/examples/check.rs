@@ -1,10 +1,10 @@
 //! Scores search and answers on a folder of files with known answers.
 //!
-//!     cargo run --release --example check -- <folder> [part/parts]
+//!     cargo run --release --example check -- <folder> [part/parts] [fast|smart]
 //!
 //! The folder holds `files` and `questions.json`. The index is kept between runs.
 //! A part like 1/3 runs every third question. Use `search` in its place to score only the search, which is quick.
-use local_search_lib::{chat, core::Core, paths::Paths};
+use local_search_lib::{chat, core::Core, models, models::Mind, paths::Paths};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -30,6 +30,11 @@ async fn main() -> anyhow::Result<()> {
     let questions: Vec<Question> = serde_json::from_str(&std::fs::read_to_string(folder.join("questions.json"))?)?;
     let core = Core::new(Paths::new(folder.join(".index"), None))?;
     core.db.add_folder(&folder.join("files"))?;
+    if let Some(mind) = args.iter().find_map(|a| Mind::by_id(a)) {
+        core.use_mind(mind).await?;
+    }
+    println!("Model {}", core.mind().id);
+    models::download_missing(&reqwest::Client::new(), &core.paths, core.mind(), |_, _| {}).await?;
 
     let start = Instant::now();
     core.index_once(&|| {}).await?;
@@ -44,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         core.engine.warm_chat(&chat::system(&core)?).await?;
     }
 
-    let (mut found, mut first, mut findable, mut right, mut total) = (0, 0, 0, 0, 0);
+    let (mut found, mut first, mut findable, mut right, mut total, mut shown) = (0, 0, 0, 0, 0, 0);
     for q in questions.iter().skip(part - 1).step_by(parts) {
         total += 1;
         let start = Instant::now();
@@ -73,6 +78,10 @@ async fn main() -> anyhow::Result<()> {
             None => answer.is_empty() || answer.contains("couldn't find"),
         };
         right += ok as usize;
+        // Whether the user can open the page the answer came from
+        let shows = chat::named_sources(&answer, &prepared.sources)
+            .any(|h| Some(&h.name) == q.file.as_ref() && (q.page.is_none() || h.page == q.page));
+        shown += shows as usize;
         println!(
             "{} {}\n     place {}  search {:.1?}  first word {:.1?}  all {:.1?}\n     {}",
             if ok { "ok  " } else { "MISS" },
@@ -84,7 +93,7 @@ async fn main() -> anyhow::Result<()> {
             answer.trim().replace('\n', " / ")
         );
     }
-    println!("\nRight page first {first}/{findable}, in the top five {found}/{findable}, right answers {right}/{total}");
+    println!("\nRight page first {first}/{findable}, in the top five {found}/{findable}, right answers {right}/{total}, right page shown {shown}/{findable}");
     core.engine.shutdown();
     Ok(())
 }

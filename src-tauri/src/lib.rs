@@ -11,12 +11,13 @@ mod ocr;
 pub mod paths;
 pub mod search;
 
-use crate::beeper::Connection;
+use crate::beeper::{Connection, Waiting};
 use crate::chat::{Chat, Turn};
 use crate::core::{Core, Progress};
 use crate::db::{Counts, Folder, Hit, Problem};
 use crate::engine::State;
 use crate::memory::Learning;
+use crate::models::Mind;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,10 @@ struct Session {
 #[serde(rename_all = "camelCase")]
 struct Status {
     models_ready: bool,
+    /// Which model writes
+    mind: &'static str,
+    /// What is left to download for each model, in bytes
+    downloads: Downloads,
     folders: Vec<Folder>,
     counts: Counts,
     progress: Progress,
@@ -52,6 +57,12 @@ struct Status {
     beeper: Connection,
     search_ready: bool,
     engine_failed: bool,
+}
+
+#[derive(Serialize)]
+struct Downloads {
+    fast: u64,
+    smart: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -76,7 +87,12 @@ struct Download {
 #[tauri::command]
 async fn status(core: Shared<'_>) -> Reply<Status> {
     Ok(Status {
-        models_ready: models::all_present(&core.paths),
+        models_ready: core.mind().is_present(&core.paths),
+        mind: core.mind().id,
+        downloads: Downloads {
+            fast: models::FAST.left_to_download(&core.paths),
+            smart: models::SMART.left_to_download(&core.paths),
+        },
         folders: core.db.folder_list(&core.missing_folders()).map_err(say)?,
         counts: core.db.counts().map_err(say)?,
         progress: core.progress(),
@@ -281,20 +297,33 @@ async fn disconnect_beeper(core: Shared<'_>) -> Reply<()> {
     beeper::disconnect(&core).await.map_err(say)
 }
 
+/// People who wrote last and got no answer yet.
+#[tauri::command]
+async fn waiting(core: Shared<'_>) -> Reply<Vec<Waiting>> {
+    core.db.waiting_chats(4).map_err(say)
+}
+
 #[tauri::command]
 async fn get_beeper(app: AppHandle) -> Reply<()> {
     app.opener().open_url("https://www.beeper.com/download", None::<&str>).map_err(say)
 }
 
+/// Downloads what a model still needs, then lets it write.
 #[tauri::command]
-async fn download_models(core: Shared<'_>, session: Managed<'_, Session>, channel: Channel<Download>) -> Reply<()> {
+async fn use_mind(
+    core: Shared<'_>,
+    session: Managed<'_, Session>,
+    mind: String,
+    channel: Channel<Download>,
+) -> Reply<()> {
+    let mind = Mind::by_id(&mind).ok_or("There is no such model")?;
     if session.downloading.swap(true, Ordering::SeqCst) {
         return Err("Already downloading".into());
     }
     let last = Mutex::new(std::time::Instant::now());
     let result = match reqwest::Client::builder().read_timeout(Duration::from_secs(60)).build() {
         Ok(http) => {
-            models::download_missing(&http, &core.paths, |done, total| {
+            models::download_missing(&http, &core.paths, mind, |done, total| {
                 let mut last = last.lock().unwrap();
                 if last.elapsed() > Duration::from_millis(200) || done == total {
                     *last = std::time::Instant::now();
@@ -307,6 +336,7 @@ async fn download_models(core: Shared<'_>, session: Managed<'_, Session>, channe
     };
     session.downloading.store(false, Ordering::SeqCst);
     result.map_err(say)?;
+    core.use_mind(mind).await.map_err(say)?;
     core.rescan();
     warm_up(core.inner().clone());
     Ok(())
@@ -314,7 +344,7 @@ async fn download_models(core: Shared<'_>, session: Managed<'_, Session>, channe
 
 /// Loads both models in the background so the first question is quick.
 fn warm_up(core: Arc<Core>) {
-    if models::all_present(&core.paths) {
+    if core.mind().is_present(&core.paths) {
         tauri::async_runtime::spawn(async move {
             let _ = core.engine.warm_embed().await;
             let _ = load_chat(&core).await;
@@ -399,12 +429,23 @@ pub fn run() {
                 })
                 .await;
             });
+            // The model leaves the memory after a while. It comes back as soon as the user does.
+            if let Some(window) = app.get_webview_window("main") {
+                let waker = core.clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Focused(true)) && waker.engine.chat_state() == State::Off {
+                        warm_up(waker.clone());
+                    }
+                });
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     core.engine.unload_chat_if_idle(Duration::from_secs(15 * 60)).await;
                     // Brings search by meaning back if the engine could not start earlier
-                    if matches!(core.engine.embed_state(), State::Failed | State::Off) && models::all_present(&core.paths) {
+                    if matches!(core.engine.embed_state(), State::Failed | State::Off)
+                        && core.mind().is_present(&core.paths)
+                    {
                         let _ = core.engine.warm_embed().await;
                     }
                 }
@@ -431,7 +472,8 @@ pub fn run() {
             page_picture,
             open_file,
             show_in_folder,
-            download_models
+            waiting,
+            use_mind
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

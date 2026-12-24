@@ -1,4 +1,4 @@
-use crate::models::{self, Model};
+use crate::models::{self, Mind, Model};
 use crate::paths::Paths;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
@@ -35,7 +35,9 @@ struct Running {
 /// One llama-server process that only this app can talk to.
 struct Server {
     name: &'static str,
-    model: &'static Model,
+    model: StdMutex<&'static Model>,
+    /// Guesses the next words of the model
+    helper: StdMutex<Option<&'static Model>>,
     args: &'static [&'static str],
     /// Used after the first failure. Shorter pieces of work keep a busy graphics chip from being reset.
     careful: &'static [&'static str],
@@ -52,12 +54,14 @@ impl Server {
     fn new(
         name: &'static str,
         model: &'static Model,
+        helper: Option<&'static Model>,
         args: &'static [&'static str],
         careful: &'static [&'static str],
     ) -> Self {
         Self {
             name,
-            model,
+            model: StdMutex::new(model),
+            helper: StdMutex::new(helper),
             args,
             careful,
             failures: AtomicU8::new(0),
@@ -103,7 +107,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(paths: Paths) -> Result<Self> {
+    pub fn new(paths: Paths, mind: &'static Mind) -> Result<Self> {
         #[cfg(unix)]
         for server in ["embed", "chat"] {
             leftovers::stop(&paths.data.join("logs").join(format!("{server}.pid")));
@@ -115,12 +119,14 @@ impl Engine {
             embed: Server::new(
                 "embed",
                 &models::EMBED,
+                None,
                 &["--embedding", "--pooling", "last", "-c", "8192", "-b", "2048", "-ub", "2048", "-np", "4"],
                 &[],
             ),
             chat: Server::new(
                 "chat",
-                &models::CHAT,
+                &mind.model,
+                Some(&mind.helper),
                 &["-c", "12288", "-np", "1", "--cache-ram", "0"],
                 &["-ub", "128"],
             ),
@@ -128,6 +134,18 @@ impl Engine {
             #[cfg(windows)]
             job: job::Job::new()?,
         })
+    }
+
+    /// Lets another model write from now on.
+    pub async fn use_mind(&self, mind: &'static Mind) {
+        let mut slot = self.chat.running.lock().await;
+        *self.chat.model.lock().unwrap() = &mind.model;
+        *self.chat.helper.lock().unwrap() = Some(&mind.helper);
+        self.chat.failures.store(0, Ordering::Relaxed);
+        if let Some(mut running) = slot.take() {
+            let _ = running.child.kill().await;
+        }
+        self.chat.state.store(State::Off as u8, Ordering::Relaxed);
     }
 
     pub fn embed_state(&self) -> State {
@@ -163,18 +181,16 @@ impl Engine {
         }
         server.state.store(State::Starting as u8, Ordering::Relaxed);
         let _reset = ResetIfDropped(&server.state);
-        const PROCESSOR: &[&str] = &["--device", "none"];
-        let extra = match server.failures.load(Ordering::Relaxed) {
-            0 => &[],
-            1 => server.careful,
-            _ => PROCESSOR,
-        };
-        let mut started = self.start(server, extra).await;
-        if started.is_err() && extra != PROCESSOR {
-            // Some graphics drivers cannot run the model, the processor always can
-            started = self.start(server, PROCESSOR).await;
+        let failures = server.failures.load(Ordering::Relaxed);
+        let mut started = self.start(server, failures).await;
+        // Some graphics drivers cannot run the model, the processor always can
+        for more in failures + 1..=2 {
             if started.is_ok() {
-                server.failures.store(2, Ordering::Relaxed);
+                break;
+            }
+            started = self.start(server, more).await;
+            if started.is_ok() {
+                server.failures.store(more, Ordering::Relaxed);
             }
         }
         match started {
@@ -209,11 +225,18 @@ impl Engine {
         failures < 2 && !self.closing.load(Ordering::Relaxed)
     }
 
-    async fn start(&self, server: &Server, extra: &[&str]) -> Result<Running> {
+    async fn start(&self, server: &Server, failures: u8) -> Result<Running> {
         if self.closing.load(Ordering::Relaxed) {
             bail!("The app is closing");
         }
-        let model = server.model.path(&self.paths).ok_or_else(|| anyhow!("The AI model is not downloaded yet"))?;
+        let model = *server.model.lock().unwrap();
+        let model = model.path(&self.paths).ok_or_else(|| anyhow!("The AI model is not downloaded yet"))?;
+        let extra = match failures {
+            0 => &[],
+            1 => server.careful,
+            _ => &["--device", "none"],
+        };
+        let helper = server.helper.lock().unwrap().filter(|_| failures == 0).and_then(|h| h.path(&self.paths));
         let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let mut secret = [0u8; 24];
         getrandom::fill(&mut secret).map_err(|e| anyhow!("No random source: {e}"))?;
@@ -230,6 +253,8 @@ impl Engine {
             .args(["--host", "127.0.0.1", "--port", &port.to_string(), "--no-ui", "--offline"])
             .args(server.args)
             .args(extra)
+            .args(helper.iter().flat_map(|_| ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3", "-md"]))
+            .args(helper.iter())
             // Kept out of the command line, which other programs can read
             .env("LLAMA_API_KEY", &key)
             .stdin(Stdio::null())

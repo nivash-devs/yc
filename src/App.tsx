@@ -8,6 +8,8 @@ import Message, { type Phase } from "./Message"
 import Preview from "./Preview"
 import Setup from "./Setup"
 import Sidebar, { type View } from "./Sidebar"
+import Speed from "./Speed"
+import Waiting from "./Waiting"
 
 const mac = navigator.userAgent.includes("Mac")
 const OPEN_KEY = mac ? "⌘ ⇧ Space" : "Ctrl Shift Space"
@@ -27,6 +29,7 @@ export default function App() {
   const [text, setText] = useState("")
   const [open, setOpen] = useState<Hit | null>(null)
   const [view, setView] = useState<View>("chat")
+  const [skipped, setSkipped] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   /** Goes up with every message and every change of chat, so late words cannot land in the wrong place. */
@@ -150,7 +153,14 @@ export default function App() {
   }, [chat, turns.length])
 
   if (!status) return <main className="setup">{failure && <p className="error">{failure}</p>}</main>
-  if (!status.modelsReady || status.folders.length === 0) return <Setup status={status} onChange={refresh} />
+  const empty = status.folders.length === 0 && !status.beeper.connected && !skipped
+  if (!status.modelsReady || empty) {
+    const skip = () => {
+      setSkipped(true)
+      setView("connect")
+    }
+    return <Setup status={status} onChange={refresh} onSkip={skip} />
+  }
 
   const onKey = (event: React.KeyboardEvent) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
@@ -190,6 +200,7 @@ export default function App() {
 
         {view === "memory" && <Memory learning={status.learning} onChange={refresh} onError={report} />}
         {view === "connect" && <Connect beeper={status.beeper} onChange={refresh} onError={report} />}
+        {view === "speed" && <Speed status={status} onChange={refresh} />}
         {view === "chat" && (
           <>
             <div className="chat" ref={scroller}>
@@ -213,6 +224,7 @@ export default function App() {
                     It has read your files, so “when does the rent agreement end” and “draft a mail to the landlord about
                     it” both work.
                   </p>
+                  <Waiting beeper={status.beeper} onDraft={(message) => send(message, null, [])} />
                   <div className="starters">
                     {(status.beeper.chats ? [CHAT_STARTER, ...STARTERS] : STARTERS).map((starter) => (
                       <button key={starter} onClick={() => send(starter, null, [])}>

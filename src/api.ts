@@ -18,8 +18,15 @@ export type Turn = { question: string; answer: string; sources: Hit[] }
 /** What the user said to remember, how they write, and the notes made from their files. */
 export type MemoryPart = "told" | "style" | "about"
 
+/** The model that writes. */
+export type Mind = "fast" | "smart"
+export type Waiting = { title: string; network: string; lines: string[]; time: number }
+
 export type Status = {
   modelsReady: boolean
+  mind: Mind
+  /** Bytes still to download for each model */
+  downloads: Record<Mind, number>
   searchReady: boolean
   engineFailed: boolean
   folders: Folder[]
@@ -70,10 +77,12 @@ export function ask(chat: number | null, message: string, onAnswer: (answer: Ans
   return invoke<void>("ask", { chat, message, today, channel })
 }
 
-export function downloadModels(onProgress: (done: number, total: number) => void) {
+export const waiting = () => invoke<Waiting[]>("waiting")
+
+export function useMind(mind: Mind, onProgress: (done: number, total: number) => void) {
   const channel = new Channel<{ done: number; total: number }>()
   channel.onmessage = ({ done, total }) => onProgress(done, total)
-  return invoke<void>("download_models", { channel })
+  return invoke<void>("use_mind", { mind, channel })
 }
 
 export async function pagePicture(path: string, page: number | null) {

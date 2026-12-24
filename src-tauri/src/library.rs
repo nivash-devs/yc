@@ -89,6 +89,7 @@ fn describe_one(folder: &Path, titles: &HashMap<String, String>) -> String {
         .iter()
         .map(|(kind, count)| match *kind {
             OTHER => format!("{count} {kind} ({})", others.join(", ")),
+            _ if *count == 1 => format!("1 {}", kind.trim_end_matches('s')),
             _ => format!("{count} {kind}"),
         })
         .collect();
@@ -235,7 +236,7 @@ mod tests {
         assert_eq!(describe(&later, &[root.clone()], &titles), text);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(text.starts_with("Folder \"my reels\" holds 3 files."), "{text}");
-        assert!(text.contains("1 videos") && text.contains("drafts (2)"), "{text}");
+        assert!(text.contains("1 video") && text.contains("drafts (2)"), "{text}");
         assert!(text.contains("- hook.txt (Hook ideas)") && !text.contains("june.pdf"), "{text}");
         assert!(!text.contains("junk"), "{text}");
     }

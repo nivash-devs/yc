@@ -3,6 +3,7 @@ use crate::db::{CRASHED, Db};
 use crate::engine::{Engine, State};
 use crate::extract;
 use crate::memory::Learner;
+use crate::models::Mind;
 use crate::paths::Paths;
 use anyhow::Result;
 use serde::Serialize;
@@ -20,6 +21,8 @@ pub struct Core {
     pub engine: Engine,
     pub learner: Learner,
     pub beeper: Beeper,
+    /// The model that writes
+    mind: Mutex<&'static Mind>,
     progress: Mutex<Progress>,
     /// Goes up whenever folders change, so a running pass knows it is out of date
     generation: AtomicU64,
@@ -72,9 +75,12 @@ impl Drop for AskGuard<'_> {
 
 impl Core {
     pub fn new(paths: Paths) -> Result<Arc<Self>> {
+        let db = Db::open(&paths.database())?;
+        let mind = Mind::chosen(&db.setting("mind")?, &paths);
         Ok(Arc::new(Self {
-            db: Db::open(&paths.database())?,
-            engine: Engine::new(paths.clone())?,
+            db,
+            engine: Engine::new(paths.clone(), mind)?,
+            mind: Mutex::new(mind),
             paths,
             learner: Learner::default(),
             beeper: Beeper::new()?,
@@ -87,6 +93,17 @@ impl Core {
             missing: Mutex::default(),
             asking: AtomicUsize::new(0),
         }))
+    }
+
+    pub fn mind(&self) -> &'static Mind {
+        *self.mind.lock().unwrap()
+    }
+
+    pub async fn use_mind(&self, mind: &'static Mind) -> Result<()> {
+        self.db.save_setting("mind", mind.id)?;
+        *self.mind.lock().unwrap() = mind;
+        self.engine.use_mind(mind).await;
+        Ok(())
     }
 
     pub fn progress(&self) -> Progress {

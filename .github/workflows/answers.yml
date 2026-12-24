@@ -1,0 +1,55 @@
+name: Answers
+
+# Downloads the AI and lets it answer questions about the test files, the way the app does
+on:
+  push:
+    branches: [main]
+    paths:
+      - src-tauri/**
+      - scripts/**
+      - .github/workflows/answers.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: answers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  answers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: registry-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - uses: actions/cache@v4
+        with:
+          path: testdata/.index/models
+          key: models-${{ hashFiles('src-tauri/src/models.rs') }}
+          enableCrossOsArchive: true
+      - run: npm ci
+      - run: npm run setup
+      - run: npm run build
+      - name: Make sure Windows can read pictures
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ocr = Get-WindowsCapability -Online -Name 'Language.OCR*en-US*'
+          if ($ocr.State -ne 'Installed') { $ocr | Add-WindowsCapability -Online }
+      - run: cargo run --release --example check --manifest-path src-tauri/Cargo.toml -- testdata 1/4 fast

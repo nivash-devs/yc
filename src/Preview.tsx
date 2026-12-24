@@ -52,6 +52,7 @@ export default function Preview({ hit, onClose, onError }: Props) {
       </header>
       <div className="page" key={hit.chunkId}>
         {picture && <img src={picture} alt={`${hit.name} ${hit.label}`} />}
+        {visual && !picture && !problem && <p className="waiting">Opening the page</p>}
         {(!visual || problem) && <pre>{hit.text}</pre>}
         {problem && <p className="error small">{problem}</p>}
       </div>

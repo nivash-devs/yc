@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub struct Model {
@@ -19,7 +20,42 @@ pub const EMBED: Model = Model {
     url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf",
 };
 
-pub const CHAT: Model = Model {
+/// A model that writes, with the small helper that guesses its next words. Right guesses come almost for free.
+pub struct Mind {
+    pub id: &'static str,
+    pub model: Model,
+    pub helper: Model,
+}
+
+/// Three times as fast as the other one on a normal laptop, with half the memory
+pub static FAST: Mind = Mind {
+    id: "fast",
+    model: Model {
+        file: "gemma-4-E2B-it-Q4_0.gguf",
+        size: 2_841_481_184,
+        sha256: "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52",
+        url: "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf",
+    },
+    helper: Model {
+        file: "mtp-gemma-4-E2B-it-Q4_0.gguf",
+        size: 59_235_872,
+        sha256: "718d3a44057924d5840c65a0aeedf7929366adeeda92a2006955ccabaf645ef4",
+        url: "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/mtp-gemma-4-E2B-it-Q4_0.gguf",
+    },
+};
+
+pub static SMART: Mind = Mind {
+    id: "smart",
+    model: SMART_MODEL,
+    helper: Model {
+        file: "mtp-gemma-4-E4B-it-Q4_0.gguf",
+        size: 59_678_240,
+        sha256: "d19a11e4fd5019967d9296f77f4d3e139c8903909f70c3a9cf009c9af4b9b88d",
+        url: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/mtp-gemma-4-E4B-it-Q4_0.gguf",
+    },
+};
+
+const SMART_MODEL: Model = Model {
     file: "gemma-4-E4B-it-Q4_0.gguf",
     size: 4_590_807_392,
     sha256: "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
@@ -32,26 +68,64 @@ impl Model {
     }
 }
 
-pub fn all_present(paths: &Paths) -> bool {
-    EMBED.path(paths).is_some() && CHAT.path(paths).is_some()
+impl Mind {
+    pub fn by_id(id: &str) -> Option<&'static Mind> {
+        [&FAST, &SMART].into_iter().find(|m| m.id == id)
+    }
+
+    /// The one the user picked. Someone who only has the big one from before keeps it.
+    pub fn chosen(setting: &str, paths: &Paths) -> &'static Mind {
+        let only_smart = SMART.model.path(paths).is_some() && FAST.model.path(paths).is_none();
+        Self::by_id(setting).unwrap_or(if only_smart { &SMART } else { &FAST })
+    }
+
+    /// Whether it can work. The helper is not needed for that.
+    pub fn is_present(&self, paths: &Paths) -> bool {
+        EMBED.path(paths).is_some() && self.model.path(paths).is_some()
+    }
+
+    fn missing(&self, paths: &Paths) -> Vec<&Model> {
+        [&EMBED, &self.model, &self.helper].into_iter().filter(|m| m.path(paths).is_none()).collect()
+    }
+
+    pub fn left_to_download(&self, paths: &Paths) -> u64 {
+        self.missing(paths).iter().map(|m| m.size).sum()
+    }
 }
 
 /// Downloads whatever is missing. `progress` gets (bytes done, bytes total).
-pub async fn download_missing(http: &reqwest::Client, paths: &Paths, progress: impl Fn(u64, u64)) -> Result<()> {
-    let missing: Vec<&Model> = [&EMBED, &CHAT].into_iter().filter(|m| m.path(paths).is_none()).collect();
+pub async fn download_missing(
+    http: &reqwest::Client,
+    paths: &Paths,
+    mind: &Mind,
+    progress: impl Fn(u64, u64),
+) -> Result<()> {
+    let missing = mind.missing(paths);
     let total = missing.iter().map(|m| m.size).sum();
     let dir = paths.models_download_dir();
     tokio::fs::create_dir_all(&dir).await?;
     let mut before = 0;
     for model in missing {
-        download(http, model, &dir, |done| progress(before + done, total)).await?;
+        let mut tries = 0;
+        while let Err(error) = download(http, model, &dir, |done| progress(before + done, total)).await {
+            tries += 1;
+            // A damaged file is gone by now, and loading all of it again is for the user to decide
+            if tries == 5 || !part_of(model, &dir).exists() {
+                return Err(error);
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
         before += model.size;
     }
     Ok(())
 }
 
+fn part_of(model: &Model, dir: &Path) -> PathBuf {
+    dir.join(format!("{}.part", model.file))
+}
+
 async fn download(http: &reqwest::Client, model: &Model, dir: &Path, progress: impl Fn(u64)) -> Result<()> {
-    let part = dir.join(format!("{}.part", model.file));
+    let part = part_of(model, dir);
     let mut hasher = Sha256::new();
     let mut done = 0u64;
 

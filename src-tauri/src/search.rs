@@ -70,7 +70,7 @@ impl Hits<'_> {
 }
 
 /// Passages numbered for the model.
-pub fn excerpts(hits: &[Hit]) -> String {
+pub fn excerpts(hits: &[Hit], question: &str) -> String {
     let mut text = String::new();
     for (index, hit) in hits.iter().enumerate() {
         let place = if hit.label.is_empty() { String::new() } else { format!(", {}", hit.label) };
@@ -79,9 +79,42 @@ pub fn excerpts(hits: &[Hit]) -> String {
             start => format!("(The document starts with: {})\n", harmless(start)),
         };
         let name = harmless(&hit.name);
-        text.push_str(&format!("[{}] {name}{place}\n{opening}{}\n\n", index + 1, harmless(&hit.text)));
+        let rows = harmless(&spelled_out(&hit.text, question));
+        text.push_str(&format!("[{}] {name}{place}\n{opening}{}\n{rows}\n", index + 1, harmless(&hit.text)));
     }
     text
+}
+
+/// The rows of a table that the question is about, each value with its column name. Small models miscount columns.
+fn spelled_out(table: &str, question: &str) -> String {
+    let cells = |line: &str| line.split(" | ").map(|c| c.trim().to_string()).collect::<Vec<_>>();
+    let mut lines = table.lines();
+    let header = cells(lines.next().unwrap_or_default());
+    if header.len() < 3 {
+        return String::new();
+    }
+    let known = words(&header.join(" "));
+    let asked: Vec<String> = words(question).into_iter().filter(|w| !known.contains(w)).collect();
+    let mut best = (0, Vec::new());
+    for row in lines.map(cells).filter(|row| row.len() == header.len()) {
+        let said = words(&row.join(" "));
+        let score = asked.iter().filter(|w| said.contains(w)).count();
+        if score > best.0 {
+            best = (score, Vec::new());
+        }
+        if score == best.0 {
+            best.1.push(row);
+        }
+    }
+    // Matching everywhere means the question is not about a certain row
+    if best.0 == 0 || best.1.len() > 4 {
+        return String::new();
+    }
+    let spell = |row: &Vec<String>| {
+        let pairs = header.iter().zip(row).filter(|(_, value)| !value.is_empty());
+        pairs.map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join(", ")
+    };
+    best.1.iter().map(|row| format!("Row in full: {}\n", spell(row))).collect()
 }
 
 /// The words of a text in lower case, without punctuation. "What's" becomes "whats".
@@ -155,8 +188,19 @@ mod tests {
     }
 
     #[test]
+    fn rows_a_question_is_about_are_spelled_out() {
+        let table = "Month | Rent | Electricity\nApril | 84500 | 13200\nMay | 84500 | 14875";
+        assert_eq!(
+            spelled_out(table, "How much was electricity in May?"),
+            "Row in full: Month: May, Rent: 84500, Electricity: 14875\n"
+        );
+        assert_eq!(spelled_out(table, "what is the electricity"), "");
+        assert_eq!(spelled_out("May we talk about it", "in May"), "");
+    }
+
+    #[test]
     fn words_are_split_in_any_script() {
-        assert_eq!(words("What's in @n1vash.dev reels?"), ["whats", "in", "n1vash", "dev", "reels"]);
+        assert_eq!(words("What's in @studio.nine reels?"), ["whats", "in", "studio", "nine", "reels"]);
         assert_eq!(words("बैठक नोट्स।"), ["बैठक", "नोट्स"]);
     }
 

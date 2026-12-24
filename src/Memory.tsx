@@ -59,9 +59,9 @@ export default function Memory({ learning, onChange, onError }: Props) {
   )
 }
 
-/** Roughly 20 seconds a file on a laptop without a graphics card. */
+/** Roughly 8 seconds a file on a laptop without a graphics card. */
 function duration(files: number) {
-  const minutes = Math.ceil(files / 3)
+  const minutes = Math.ceil(files / 8)
   return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} hours`
 }
 

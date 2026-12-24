@@ -74,6 +74,22 @@ struct Chat {
     network: Option<String>,
     #[serde(default)]
     last_activity: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    is_muted: Option<bool>,
+    #[serde(default)]
+    is_archived: Option<bool>,
+}
+
+/// Someone who wrote last and got no answer yet.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub title: String,
+    pub network: String,
+    /// What they wrote since the user's last message, oldest first
+    pub lines: Vec<String>,
+    pub time: i64,
 }
 
 #[derive(Deserialize)]
@@ -239,12 +255,13 @@ pub async fn read_new(core: &Core, token: &str, wanted: impl Fn() -> bool, chang
     for chat in chats.items.into_iter().take(CHATS) {
         let activity = chat.last_activity.clone().unwrap_or_default();
         let known = core.db.chat_activity(&chat.id)?;
+        let title = chat.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Someone");
+        let network = chat.network.as_deref().unwrap_or("Beeper");
+        let quiet = chat.is_muted == Some(true) || chat.is_archived == Some(true);
+        core.db.save_chat(&chat.id, title, network, chat.kind.as_deref() == Some("single"), quiet)?;
         if known.as_ref().is_some_and(|k| !k.is_empty() && *k == activity) {
             continue;
         }
-        let title = chat.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Someone");
-        let network = chat.network.as_deref().unwrap_or("Beeper");
-        core.db.save_chat(&chat.id, title, network)?;
         // Without it the first read never finished, so older messages may still be missing
         let finished = known.is_some_and(|k| !k.is_empty());
         let mut cursor: Option<String> = None;
@@ -347,13 +364,19 @@ fn conversations(lines: &[Line]) -> Vec<Section> {
 }
 
 /// The chat whose title shares the most words with the message.
-fn named(chats: &[(String, String)], said: &[String]) -> Option<String> {
+fn named(chats: &[(String, String)], message: &str) -> Option<String> {
     const COMMON: &[&str] =
         &["the", "and", "for", "you", "chat", "group", "what", "with", "from", "whatsapp", "discord", "instagram", "new"];
+    // A pasted message would name all kinds of people
+    let said = words(cut(message, 300));
+    let whole = format!(" {} ", said.join(" "));
     let mut best: Option<(usize, String)> = None;
     for (id, title) in chats {
         let names = words(title);
         let score = names.iter().filter(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str()) && said.contains(w)).count();
+        // Two people can share a first name
+        let exact = score > 0 && whole.contains(&format!(" {} ", names.join(" ")));
+        let score = if exact { score + 10 } else { score };
         // Chats come newest first, so the newest one wins a tie
         if score > best.as_ref().map_or(0, |(top, _)| *top) {
             best = Some((score, id.clone()));
@@ -373,38 +396,31 @@ fn asks_for_new(said: &[String]) -> bool {
 
 /// Everyone who wrote last and got no answer yet, if the user asks what is new. The model alone tends to miss some.
 pub fn waiting(db: &Db, message: &str) -> Result<Option<String>> {
-    let chats = db.message_chats()?;
-    let said = words(cut(message, 300));
-    if named(&chats, &said).is_some() || !asks_for_new(&said) {
+    if named(&db.message_chats()?, message).is_some() || !asks_for_new(&words(cut(message, 300))) {
         return Ok(None);
     }
     let mut list = String::new();
-    for (id, title) in chats.iter().take(8) {
-        let lines = db.since_answer(id)?;
-        if !lines.is_empty() {
-            let lines: Vec<&str> = lines.iter().map(|l| cut(l, 300)).collect();
-            list.push_str(&format!("- In the chat \"{title}\"\n  {}\n", lines.join("\n  ")));
-        }
+    for person in db.waiting_chats(8)? {
+        let lines: Vec<&str> = person.lines.iter().map(|l| cut(l, 300)).collect();
+        list.push_str(&format!("- In the chat \"{}\"\n  {}\n", person.title, lines.join("\n  ")));
     }
     Ok((!list.is_empty()).then_some(list))
 }
 
 /// What the person the user names wrote since the user last answered them.
 pub fn unanswered(db: &Db, message: &str) -> Result<Option<String>> {
-    let Some(chat) = named(&db.message_chats()?, &words(cut(message, 300))) else { return Ok(None) };
+    let Some(chat) = named(&db.message_chats()?, message) else { return Ok(None) };
     let lines = db.since_answer(&chat)?;
     Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }
 
 /// The newest passages of the chat the user names, or of the newest chats if they ask what is new.
 pub fn newest(db: &Db, message: &str) -> Result<Vec<i64>> {
-    // A pasted message would name all kinds of people
-    let said = words(cut(message, 300));
     let chats = db.message_chats()?;
-    if let Some(chat) = named(&chats, &said) {
+    if let Some(chat) = named(&chats, message) {
         return db.last_passages(&chat, 2);
     }
-    if !asks_for_new(&said) {
+    if !asks_for_new(&words(cut(message, 300))) {
         return Ok(Vec::new());
     }
     let mut passages = Vec::new();
@@ -445,11 +461,11 @@ impl Db {
             .optional()?)
     }
 
-    fn save_chat(&self, id: &str, title: &str, network: &str) -> Result<()> {
+    fn save_chat(&self, id: &str, title: &str, network: &str, direct: bool, quiet: bool) -> Result<()> {
         self.lock().execute(
-            "INSERT INTO beeper_chats (id, title, network) VALUES (?1, ?2, ?3)
-             ON CONFLICT (id) DO UPDATE SET title = ?2, network = ?3",
-            [id, title, network],
+            "INSERT INTO beeper_chats (id, title, network, direct, quiet) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET title = ?2, network = ?3, direct = ?4, quiet = ?5",
+            params![id, title, network, direct, quiet],
         )?;
         Ok(())
     }
@@ -498,6 +514,35 @@ impl Db {
         };
         let Some(last) = lines.last() else { return Ok(()) };
         self.save_file(&format!("{PREFIX}{chat}"), &name, last.time, lines.len() as i64, &Ok(conversations(&lines)))
+    }
+
+    /// Chats of the last two weeks where someone else wrote last, newest first.
+    /// Nobody expects an answer from someone who only reads along in a group, so those groups are left out.
+    pub fn waiting_chats(&self, most: usize) -> Result<Vec<Waiting>> {
+        const WEEKS: i64 = 14 * 24 * 60 * 60 * 1000;
+        let since = chrono::Utc::now().timestamp_millis() - WEEKS;
+        let chats: Vec<(String, String, String, i64)> = {
+            let db = self.lock();
+            let mut query = db.prepare_cached(
+                "SELECT c.id, c.title, c.network, f.modified FROM beeper_chats c JOIN files f ON f.path = ?1 || c.id
+                 WHERE f.modified > ?2 AND NOT c.quiet AND c.network <> 'Beeper' AND (c.direct OR EXISTS
+                     (SELECT 1 FROM beeper_messages m WHERE m.chat_id = c.id AND m.sender = 'Me' AND m.time > ?2))
+                 ORDER BY f.modified DESC",
+            )?;
+            let rows = query.query_map(params![PREFIX, since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut waiting = Vec::new();
+        for (id, title, network, time) in chats {
+            let lines = self.since_answer(&id)?;
+            if !lines.is_empty() {
+                waiting.push(Waiting { title, network, lines, time });
+            }
+            if waiting.len() >= most {
+                break;
+            }
+        }
+        Ok(waiting)
     }
 
     /// Chats with their title, newest first.

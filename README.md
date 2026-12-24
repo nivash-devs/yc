@@ -1,5 +1,7 @@
 # Local Search
 
+[Download for Windows or Mac](https://nivash-devs.github.io/yc/)
+
 A private assistant that has read your files. Ask it anything about them, or let it draft your replies and mails. Everything runs on your own computer, so nothing is uploaded and it works without internet.
 
 ## What it does
@@ -11,6 +13,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
 - Reads your WhatsApp, Discord, Instagram and other chats through [Beeper](https://www.beeper.com), if you connect it. It can only read them
 - Knows what is in your folders, videos and other files it cannot read included
+- Shows who is waiting for your answer and drafts the reply with one click, if your chats are connected
 - Notices new, changed and deleted files by itself
 
 | Shortcut | Windows | Mac |
@@ -29,7 +32,7 @@ npm install
 npm start
 ```
 
-The first start asks to download the AI models, about 5 GB. After that it works offline.
+The first start asks to download the AI models, about 3.5 GB. After that it works offline.
 
 It runs on 64-bit Windows 10 or 11 and on Macs with Apple silicon. 16 GB of memory is recommended.
 
@@ -69,4 +72,4 @@ The first command tests file reading and the index. The second one asks the ques
 
 Licences of the bundled parts are in `licenses` and in the `engine` folder that setup creates.
 
-The models are Gemma 4 E4B for writing and Qwen3 Embedding 0.6B for search by meaning.
+Gemma 4 E2B writes, with a small helper model that guesses its next words so it answers faster. Under Speed you can switch to Gemma 4 E4B, which writes a little better and needs a stronger computer. Qwen3 Embedding 0.6B does the search by meaning.

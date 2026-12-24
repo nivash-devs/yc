@@ -77,6 +77,7 @@ impl Db {
         // These cannot be rebuilt from the files, so they outlive a change of VERSION
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS reading (path TEXT PRIMARY KEY, modified INTEGER NOT NULL, tries INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS chats (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,7 +96,9 @@ impl Db {
                  id TEXT PRIMARY KEY,
                  title TEXT NOT NULL,
                  network TEXT NOT NULL,
-                 activity TEXT NOT NULL DEFAULT ''
+                 activity TEXT NOT NULL DEFAULT '',
+                 direct INTEGER NOT NULL DEFAULT 0,
+                 quiet INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS beeper_messages (
                  chat_id TEXT NOT NULL REFERENCES beeper_chats(id) ON DELETE CASCADE,
@@ -115,6 +118,15 @@ impl Db {
                  noted INTEGER NOT NULL
              );",
         )?;
+        // Chats that were read before the app asked for these
+        let columns: i64 =
+            connection.query_row("SELECT count(*) FROM pragma_table_info('beeper_chats')", [], |r| r.get(0))?;
+        if columns < 6 {
+            connection.execute_batch(
+                "ALTER TABLE beeper_chats ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE beeper_chats ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != VERSION {
             connection.execute_batch(&format!(
@@ -164,6 +176,18 @@ impl Db {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Empty if it was never set.
+    pub fn setting(&self, name: &str) -> Result<String> {
+        let db = self.lock();
+        let value = db.query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| r.get(0)).optional()?;
+        Ok(value.unwrap_or_default())
+    }
+
+    pub fn save_setting(&self, name: &str, value: &str) -> Result<()> {
+        self.lock().execute("INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)", [name, value])?;
+        Ok(())
     }
 
     pub fn folders(&self) -> Result<Vec<PathBuf>> {

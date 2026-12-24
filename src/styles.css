@@ -375,8 +375,8 @@ li:focus-within > .remove {
 
 .start {
   display: grid;
-  gap: 12px;
-  align-content: end;
+  gap: 16px;
+  align-content: center;
   min-height: 100%;
 }
 
@@ -388,6 +388,46 @@ li:focus-within > .remove {
 .start .soft,
 .panel > .soft {
   max-width: 60ch;
+}
+
+.waiting-list {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  max-width: 720px;
+}
+
+.waiting-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.minds {
+  display: grid;
+  max-width: 640px;
+  margin-top: 16px;
+}
+
+.minds li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.minds h2 {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.minds .current h2 {
+  color: var(--accent);
 }
 
 .starters {

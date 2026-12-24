@@ -4,7 +4,6 @@ use crate::chat::{self, cut};
 use crate::core::Core;
 use crate::db::Db;
 use crate::engine::State;
-use crate::models;
 use crate::search::harmless;
 use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
@@ -116,7 +115,7 @@ pub async fn learn_forever(core: &Core, changed: impl Fn()) {
             learner.stopped.store(false, Ordering::SeqCst);
         }
         let nothing = core.db.learning_counts().is_ok_and(|(_, left)| left == 0) && core.db.unnoted().is_ok_and(|n| n.is_empty());
-        if nothing || !models::all_present(&core.paths) {
+        if nothing || !core.mind().is_present(&core.paths) {
             learner.wanted.store(false, Ordering::SeqCst);
             continue;
         }
