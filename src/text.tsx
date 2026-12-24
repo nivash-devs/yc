@@ -20,16 +20,17 @@ export function citedSources(text: string, sources: number): number[] {
   return [...new Set(marks.flatMap((mark) => numbersIn(mark, sources).map((n) => n - 1)))]
 }
 
-/** Turns [1] and [1, 2] into buttons that open the matching source. */
+/** Turns [1] and [1, 2] into buttons that open the matching source, counted in the order they are named. */
 export function withCitations(text: string, sources: number, open: (index: number) => void): ReactNode[] {
+  const cited = citedSources(text, sources)
   return text.split(CITATION).map((part, i) => {
     if (i % 2 === 0) return part
     const numbers = numbersIn(part, sources)
     // Not one of our sources, so it belongs to the text itself
     if (!numbers.length) return part
     return numbers.map((n) => (
-      <button key={`${i}-${n}`} className="cite" onClick={() => open(n - 1)} aria-label={`Open source ${n}`}>
-        {n}
+      <button key={`${i}-${n}`} className="cite" onClick={() => open(n - 1)} aria-label={`Open source ${cited.indexOf(n - 1) + 1}`}>
+        {cited.indexOf(n - 1) + 1}
       </button>
     ))
   })

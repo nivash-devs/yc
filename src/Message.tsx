@@ -40,14 +40,14 @@ export default function Message({ turn, phase, error, open, onOpen }: Props) {
       )}
       {phase !== "writing" && answer && !missed && (
         <div className="under">
-          {cited.map((i) => (
+          {cited.map((i, place) => (
             <button
               key={sources[i].chunkId}
               className={open === sources[i] ? "source open" : "source"}
               onClick={() => onOpen(sources[i])}
               title={sources[i].path.startsWith("beeper:") ? sources[i].name : sources[i].path}
             >
-              <span className="number">{i + 1}</span>
+              <span className="number">{place + 1}</span>
               <span className="ellipsis">{sources[i].name}</span>
               {sources[i].label && <span className="small ellipsis">{sources[i].label}</span>}
             </button>

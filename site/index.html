@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Search, an assistant that has read your files</title>
+<meta name="description" content="Ask about your files and chats, or have replies and mails drafted for you. The AI runs on your own Windows PC or Mac. Free.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161718">
+<link rel="canonical" href="https://nivash-devs.github.io/yc/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nivash-devs.github.io/yc/">
+<meta property="og:site_name" content="Local Search">
+<meta property="og:title" content="An assistant that has read your files">
+<meta property="og:description" content="Ask about your files and chats, or have replies and mails drafted for you. It runs on your own computer.">
+<meta property="og:image" content="https://nivash-devs.github.io/yc/media/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Local Search answering a question about a rent agreement, with the page it came from open beside it">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="os.js"></script>
+<script src="main.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+
+<header class="top wrap">
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28">Local Search</a>
+  <nav aria-label="Page">
+    <a href="#what">What it does</a>
+    <a href="#stays">What stays with you</a>
+    <a class="keep" href="#install">Install</a>
+    <a href="#questions">Questions</a>
+    <a class="keep" href="https://github.com/nivash-devs/yc">Source code</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero wrap">
+    <h1>An assistant that has read your files.</h1>
+    <div class="pitch">
+      <p>Ask it when the lease ends, or tell it to write the mail to the landlord. It runs on your own computer, so your files and questions are not sent to an AI company.</p>
+      <div class="buttons">
+        <a class="button for-windows" href="https://github.com/nivash-devs/yc/releases/latest/download/Local-Search-Windows.exe">Download for Windows</a>
+        <a class="button for-mac" href="https://github.com/nivash-devs/yc/releases/latest/download/Local-Search-Mac.dmg">Download for Mac</a>
+      </div>
+      <p class="phone-note">Local Search is for computers. Open this page on a Windows PC or a Mac to install it.</p>
+      <p class="fine">Free. Your computer will warn you once. <a class="whole" href="#install">Here is why</a>.</p>
+    </div>
+  </section>
+
+  <section class="wrap" aria-label="A copy of the app you can click through">
+    <div class="window" id="demo">
+      <div class="sidebar">
+        <button class="new" type="button" data-view="start">New chat</button>
+        <ul class="chat-list">
+          <li><button type="button" data-view="lease" aria-current="true">when does the lease end and who is the landlord?</button></li>
+          <li><button type="button" data-view="mail">draft a mail to the landlord to renew it</button></li>
+          <li><button type="button" data-view="cash">what did we pay for the tube lights?</button></li>
+        </ul>
+        <div class="side-links">
+          <a href="#notes">What it knows about you</a>
+          <a href="#chats">Your chats</a>
+        </div>
+        <div class="folders" aria-hidden="true">
+          <p class="small">Folders</p>
+          <p class="folder"><span>docs</span><span class="small">14</span></p>
+          <p>14 files ready</p>
+        </div>
+      </div>
+
+      <div class="views">
+        <div class="view" id="view-start" hidden>
+          <div class="chat start">
+            <h2>Ask, or let it write for you</h2>
+            <p class="soft">It has read your files, so “when does the rent agreement end” and “draft a mail to the landlord about it” both work.</p>
+            <div class="starters">
+              <button type="button" data-view="lease">When does the rent agreement end?</button>
+              <button type="button" data-view="mail">Draft a mail to the landlord</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="view with-preview" id="view-lease">
+          <div class="chat">
+            <p class="asked">when does the lease end and who is the landlord?</p>
+            <p class="answer">The lease ends on 28 February <span class="whole">2027 <button class="cite" type="button" data-doc="p3" aria-label="Source 1, page 3">1</button>.</span> The landlord is Meera <span class="whole">Pillai <button class="cite" type="button" data-doc="p1" aria-label="Source 2, page 1">2</button>.</span></p>
+            <div class="under">
+              <button class="source" type="button" data-doc="p3" aria-pressed="true"><span class="number">1</span><span class="name">Rent_Agreement_Indiranagar.pdf</span><span class="small">Page 3</span></button>
+              <button class="source" type="button" data-doc="p1" aria-pressed="false"><span class="number">2</span><span class="name">Rent_Agreement_Indiranagar.pdf</span><span class="small">Page 1</span></button>
+            </div>
+            <p class="asked later">how much notice do we have to give?</p>
+            <p class="answer">60 days, in <span class="whole">writing <button class="cite" type="button" data-doc="p3" aria-label="Source 1, page 3">1</button>.</span></p>
+          </div>
+          <div class="preview">
+            <div class="preview-head">
+              <p><span class="name">Rent_Agreement_Indiranagar.pdf</span><span class="small" data-label>Page 3</span></p>
+              <button type="button" data-close>Close</button>
+            </div>
+            <div class="page">
+              <div class="paper" data-page="p3" data-name="Page 3">
+                <h3>Term and exit</h3>
+                <p>The lease begins on 1 April 2026 and ends on 28 February 2027.</p>
+                <p>Either side may end the lease by giving 60 days written notice. The rent rises by 7 percent on renewal.</p>
+                <p>The parties agree that this document records the whole understanding between them and replaces any earlier discussion, message or draft.</p>
+                <p>Any change must be made in writing and signed by both sides. Silence does not count as acceptance of a change.</p>
+                <p>If one clause is found invalid the remaining clauses continue to apply as written.</p>
+              </div>
+              <div class="paper" data-page="p1" data-name="Page 1" hidden>
+                <h3>Rental Agreement</h3>
+                <p>This agreement is made between Meera Pillai (Landlord) and Falcon Books LLP (Tenant) for the first floor office at 12th Main, Indiranagar, Bengaluru.</p>
+                <p>The parties agree that this document records the whole understanding between them and replaces any earlier discussion, message or draft.</p>
+                <p>Any change must be made in writing and signed by both sides. Silence does not count as acceptance of a change.</p>
+                <p>If one clause is found invalid the remaining clauses continue to apply as written.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="view" id="view-mail" hidden>
+          <div class="chat">
+            <p class="asked">draft a mail to the landlord to renew it</p>
+            <div class="answer">
+              <p>Subject: Renewing the lease at 12th Main, Indiranagar</p>
+              <p>Dear Meera Pillai,</p>
+              <p>Our lease for the first floor office ends on 28 February 2027. We would like to renew it for another year. Could you send us the terms?</p>
+              <p>Arvind N</p>
+            </div>
+            <p class="asked later">tell her we also want the lift fixed</p>
+            <div class="answer">
+              <p>Dear Meera Pillai,</p>
+              <p>Our lease for the first floor office ends on 28 February 2027 and we would like to renew it for another year. We would also like the lift to be fixed. Could you send us the terms?</p>
+              <p>Arvind N</p>
+            </div>
+          </div>
+          <div class="preview" hidden>
+            <div class="preview-head">
+              <p><span class="name">Rent_Agreement_Indiranagar.pdf</span><span class="small" data-label>Page 3</span></p>
+              <button type="button" data-close>Close</button>
+            </div>
+            <div class="page">
+              <div class="paper" data-page="p3" data-name="Page 3">
+                <h3>Term and exit</h3>
+                <p>The lease begins on 1 April 2026 and ends on 28 February 2027.</p>
+                <p>Either side may end the lease by giving 60 days written notice. The rent rises by 7 percent on renewal.</p>
+                <p>The parties agree that this document records the whole understanding between them and replaces any earlier discussion, message or draft.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="view with-preview" id="view-cash" hidden>
+          <div class="chat">
+            <p class="asked">what did we pay for the tube lights?</p>
+            <p class="answer">You paid Ravi Electricals Rs 2,275 on 17 May 2026 to replace the tube <span class="whole">lights <button class="cite" type="button" data-doc="cash" aria-label="Source 1, petty_cash.csv">1</button>.</span></p>
+            <div class="under">
+              <button class="source" type="button" data-doc="cash" aria-pressed="true"><span class="number">1</span><span class="name">petty_cash.csv</span></button>
+            </div>
+          </div>
+          <div class="preview">
+            <div class="preview-head">
+              <p><span class="name">petty_cash.csv</span></p>
+              <button type="button" data-close>Close</button>
+            </div>
+            <div class="page">
+              <div class="plain" data-page="cash">
+                <p>Date | Paid to | Reason | Amount</p>
+                <p>2026-05-02 | Ganesh Stationers | Printer paper | 1450</p>
+                <p>2026-05-09 | Sri Tea Stall | Tea for audit team | 380</p>
+                <p>2026-05-17 | Ravi Electricals | Replace tube lights | 2275</p>
+                <p>2026-05-23 | Ganesh Stationers | File covers | 610</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="composer" aria-hidden="true"><span class="field">Ask about your files, or say what to write</span><span class="send">Send</span></div>
+      </div>
+    </div>
+    <p class="caption">This is a copy of the app, so click around. The people and files in it are made up. Real screenshots are here too, of <a href="media/app-chat.png">an answer</a>, <a href="media/app-draft.png">a draft</a> and <a href="media/app-chats.png">your chats</a>.</p>
+  </section>
+
+  <section class="wrap film" id="film" aria-labelledby="film-title">
+    <h2 id="film-title" class="unseen">Launch video</h2>
+    <div class="player">
+      <video id="launch" controls playsinline preload="none" width="1920" height="1080" src="media/launch.mp4"></video>
+      <button class="play" type="button" hidden><span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>Watch the video, 30 seconds</span></button>
+    </div>
+  </section>
+
+  <section class="wrap photo" id="what">
+    <div>
+      <h2>It reads the photo of the bill too</h2>
+      <p>Point it at your folders and it goes through PDFs, scans, photos, screenshots, Word, PowerPoint, Excel, CSV, web pages, saved mails and text files. When it answers from one, it tells you which, and you can open the page right there.</p>
+    </div>
+    <div class="shot">
+      <div class="bill-photo">
+        <div class="bill">
+          <p class="bill-name">Hotel Sagar Residency</p>
+          <p>Church Street, Bengaluru</p>
+          <p>Bill no 5589</p>
+          <p>Room 2 nights: 9,200</p>
+          <p>Breakfast: 640</p>
+          <p>Total paid: Rs 9,840</p>
+          <p>Paid by UPI on 11 May 2026</p>
+        </div>
+      </div>
+      <div class="talk">
+        <p class="asked">how much was the hotel in may?</p>
+        <p class="answer">The stay at Hotel Sagar Residency cost Rs 9,840, paid by UPI on 11 May <span class="whole">2026 <span class="cite">1</span>.</span></p>
+        <div class="under"><span class="source"><span class="number">1</span><span class="name">IMG_20260511.jpg</span><span class="small">Picture</span></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap reply" id="reply">
+    <div class="reply-head">
+      <h2>Copy a message, press three keys, get the reply</h2>
+      <p>It looks up what the message asks about and writes back. You read it, change it if you like, and send it yourself. It never sends anything on its own.</p>
+    </div>
+    <div class="flow">
+      <div class="step">
+        <p class="small">The message you copied</p>
+        <p class="message">Hi Arvind, how much is the rent again and when is it due? Also, who pays for the lift? Meera</p>
+      </div>
+      <button class="keys" type="button" id="press" aria-label="Draft the reply again">
+        <span class="only-windows"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>R</kbd></span>
+        <span class="only-mac"><kbd>Cmd</kbd><kbd>Option</kbd><kbd>R</kbd></span>
+      </button>
+      <div class="step draft">
+        <p class="small">The draft</p>
+        <div class="answer" id="draft">
+          <p>Hi Meera,</p>
+          <p>The rent is Rs 84,500 and it is due by the 5th of every month. The agreement says the landlord pays for lift maintenance.</p>
+          <p>Arvind N</p>
+        </div>
+      </div>
+    </div>
+    <p class="caption">The amount was on page 2 of the rent agreement, the lift on page 4. <span class="only-windows"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Space</kbd></span><span class="only-mac"><kbd>Cmd</kbd> <kbd>Shift</kbd> <kbd>Space</kbd></span> opens the app from anywhere.</p>
+  </section>
+
+  <div class="wrap pair">
+    <section id="chats">
+      <h2>Your chats, if you want them in</h2>
+      <p>It can read WhatsApp, Discord, Instagram, Telegram and more through <a href="https://www.beeper.com">Beeper</a>, a separate app from another company. It can only read them. There is no code in it that sends.</p>
+      <div class="panel talk">
+        <p class="asked">any new messages i need to answer?</p>
+        <p class="answer">Two. Raghunath wants to move Monday’s meeting to 5 pm and asks how many of you are <span class="whole">coming <span class="cite">1</span>.</span> Tara is still waiting for the <span class="whole">logo <span class="cite">2</span>.</span></p>
+        <div class="under">
+          <span class="source"><span class="number">1</span><span class="name">Raghunath K on WhatsApp</span></span>
+          <span class="source"><span class="number">2</span><span class="name">hackathon squad on Discord</span></span>
+        </div>
+        <p class="asked later">tell raghunath 5 is fine, four of us</p>
+        <p class="answer">Hi Raghunath, 5 pm on Monday works for us. Four of us will come.</p>
+      </div>
+      <p class="caption">WhatsApp and Discord don’t officially support apps like Beeper, so there is a small risk that they restrict your account. Everything else works without it.</p>
+    </section>
+    <section id="notes">
+      <h2>It keeps notes you can edit</h2>
+      <p>It remembers the conversation, so “make it shorter” works. It also writes down what it learns about you, in plain text you can read, change and delete.</p>
+      <div class="panel notes">
+        <label for="told">You told it</label>
+        <textarea id="told" rows="2" spellcheck="false" autocomplete="off">My exam is on 4 March
+I sign off as Arvind N</textarea>
+        <label for="learned">Learned from your files</label>
+        <textarea id="learned" rows="4" spellcheck="false" autocomplete="off">Meera Pillai is the landlord of the office
+Mr Raghunath prefers calls after 4 pm
+Pooja visits the Hosur godown on 21 July
+The domain is due for renewal on 30 November</textarea>
+      </div>
+    </section>
+  </div>
+
+  <section class="stays" id="stays">
+    <div class="wrap">
+      <h2>What stays on your computer, and what doesn’t</h2>
+      <div class="sides">
+        <div>
+          <h3>Stays</h3>
+          <ul>
+            <li>Your files</li>
+            <li>Everything you ask</li>
+            <li>Every answer and draft</li>
+            <li>The notes about you</li>
+            <li>The chats it has read</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Uses the internet</h3>
+          <dl>
+            <dt>The AI download, once</dt>
+            <dd>About 3.5 GB. After that it works with the internet off.</dd>
+            <dt>Beeper, only if you connect it</dt>
+            <dd>Beeper is its own app with its own connection to your chat accounts. Local Search reads from it on your computer.</dd>
+            <dt>Whatever you send</dt>
+            <dd>You copy a draft and send it from your own mail or chat app.</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap install" id="install">
+    <div class="install-head">
+      <h2>Install it</h2>
+      <p>The app is not signed with a paid certificate yet, so Windows and macOS both stop it the first time. The warning means they don’t know who made it. If you would like to check first, the <a href="https://github.com/nivash-devs/yc">source code is on GitHub</a>.</p>
+      <p class="phone-note">Local Search is for computers. Open this page on a Windows PC or a Mac to install it.</p>
+    </div>
+    <div class="systems">
+      <div class="system">
+        <h3>Windows</h3>
+        <p class="soft">64-bit Windows 10 or 11. 16 GB of memory recommended.</p>
+        <a class="button for-windows" href="https://github.com/nivash-devs/yc/releases/latest/download/Local-Search-Windows.exe">Download for Windows</a>
+        <ol>
+          <li>Open the file you downloaded.</li>
+          <li>Windows shows a warning. Choose <b>More info</b>, then <b>Run anyway</b>.</li>
+          <li>Let it download the AI and choose a folder for it to read.</li>
+        </ol>
+      </div>
+      <div class="system">
+        <h3>Mac</h3>
+        <p class="soft">Apple silicon, macOS 13.3 or newer. 16 GB of memory recommended.</p>
+        <a class="button for-mac" href="https://github.com/nivash-devs/yc/releases/latest/download/Local-Search-Mac.dmg">Download for Mac</a>
+        <ol>
+          <li>Open the file, move Local Search to Applications and open it once. macOS will stop it.</li>
+          <li>Go to <b>System Settings</b>, <b>Privacy &amp; Security</b> and choose <b>Open Anyway</b>.</li>
+          <li>Let it download the AI and choose a folder for it to read.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap questions" id="questions">
+    <h2>Questions</h2>
+    <div>
+      <details>
+        <summary>Is it free?</summary>
+        <p>Yes. You can read the source code on GitHub as well.</p>
+      </details>
+      <details>
+        <summary>Can it be wrong?</summary>
+        <p>Yes, like any AI. That is why answers from your files come with the page they came from. Open it when it matters, and read a draft before you send it.</p>
+      </details>
+      <details>
+        <summary>Will it run on my laptop?</summary>
+        <p>It needs 64-bit Windows 10 or 11, or a Mac with Apple silicon on macOS 13.3 or newer. 16 GB of memory is recommended. The AI runs on your own computer, so how fast it answers depends on that computer. Macs with an Intel chip are not supported.</p>
+      </details>
+      <details>
+        <summary>Does it work without internet?</summary>
+        <p>Yes, once the AI has been downloaded. New chat messages still need the internet, because Beeper has to fetch them.</p>
+      </details>
+      <details>
+        <summary>Can it send messages for me?</summary>
+        <p>No. It writes, you send.</p>
+      </details>
+      <details>
+        <summary>Is it safe to connect WhatsApp or Discord?</summary>
+        <p>There is a small risk. They don’t officially support apps like Beeper and could restrict an account that uses one. If you can’t afford to lose the account, leave the chats out and use Local Search for your files.</p>
+      </details>
+      <details>
+        <summary>Is there a phone version?</summary>
+        <p>No, only Windows and Mac.</p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="24" height="24">Local Search</a>
+  <nav aria-label="Footer">
+    <a href="#install">Install</a>
+    <a href="https://github.com/nivash-devs/yc">Source code</a>
+    <a href="https://github.com/nivash-devs/yc/issues">Report a problem</a>
+  </nav>
+</footer>
+</body>
+</html>

@@ -24,6 +24,7 @@ const LONGEST_ANSWER: u32 = 800;
 const WRITE: &str = "(If this asks for a text to send, write only that text.
 It goes from the user to the other person, so \"I\" is the user and \"you\" is the other person, also for facts from the files.
 Mails and letters get a greeting and the sign-off the user uses. Answer everything the other person asked.
+Put in every detail of what the user says above, like how long, how much and by when.
 Only the user knows when they will do something or what they agree to. If they did not say it, leave a gap like [date] or [number] there.
 Write one version, with nothing before or after it. No [1] marks.)";
 
@@ -253,8 +254,9 @@ fn rewrite(core: &Core, last: &Turn, message: &str) -> Result<Prepared> {
         ""
     };
     let content = format!(
-        "This is the text so far:\n\n{}\n\nThe user says: {message}\n\n\
-         (Write the changed text and nothing else. {goal} Keep names, numbers and dates right. Add no new facts.{gaps})",
+        "The user wanted this: {}\n\nThis is the text so far:\n\n{}\n\nThe user says: {message}\n\n\
+         (Write the changed text and nothing else. {goal} Keep names, numbers, dates and everything the user wanted in it. Add no new facts.{gaps})",
+        search::harmless(cut(&last.question, 500)),
         search::harmless(&text)
     );
     let messages = json!([{ "role": "system", "content": system(core)? }, { "role": "user", "content": content }]);
