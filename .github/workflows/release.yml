@@ -15,7 +15,7 @@ jobs:
           - os: windows-latest
             file: Local-Search-Windows.exe
             made: src-tauri/target/release/bundle/nsis/*.exe
-          - os: macos-latest
+          - os: macos-15
             file: Local-Search-Mac.dmg
             made: src-tauri/target/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}

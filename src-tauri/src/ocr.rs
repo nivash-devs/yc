@@ -19,8 +19,8 @@ pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
 
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .context("Windows has no text recognition language installed")?;
+    let engine =
+        OcrEngine::TryCreateFromUserProfileLanguages().context("Windows has no text recognition language installed")?;
     let image = fit(image, OcrEngine::MaxImageDimension()?);
     let mut pixels = image.to_rgba8();
     for pixel in pixels.pixels_mut() {
@@ -67,8 +67,52 @@ pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
     Ok(pieces)
 }
 
+/// macOS reads text in any direction, but its places only make rows and columns once the page is upright.
 #[cfg(target_os = "macos")]
 pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
+    let (pieces, turn) = recognize(image)?;
+    let upright = match turn {
+        Turn::None => return Ok(pieces),
+        Turn::Right => image.rotate90(),
+        Turn::Around => image.rotate180(),
+        Turn::Left => image.rotate270(),
+    };
+    Ok(recognize(&upright)?.0)
+}
+
+/// What brings a page upright, clockwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum Turn {
+    None,
+    Right,
+    Around,
+    Left,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Turn {
+    /// For text that runs this way, with `down` growing downwards.
+    fn of(across: f64, down: f64) -> Self {
+        match (across.abs() >= down.abs(), across >= 0.0, down >= 0.0) {
+            (true, true, _) => Turn::None,
+            (true, false, _) => Turn::Around,
+            (false, _, true) => Turn::Left,
+            (false, _, false) => Turn::Right,
+        }
+    }
+
+    /// What most of the letters say, given each line's direction and length.
+    fn most(lines: &[(Turn, usize)]) -> Self {
+        let letters = |turn: Turn| lines.iter().filter(|(t, _)| *t == turn).map(|(_, n)| n).sum::<usize>();
+        let all = [Turn::None, Turn::Right, Turn::Around, Turn::Left];
+        let best = all.into_iter().max_by_key(|t| (letters(*t), *t == Turn::None)).unwrap_or(Turn::None);
+        if letters(best) > 2 * letters(Turn::None) { best } else { Turn::None }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn recognize(image: &DynamicImage) -> Result<(Vec<Piece>, Turn)> {
     use objc2::AnyThread;
     use objc2::rc::autoreleasepool;
     use objc2_foundation::{NSArray, NSData, NSDictionary};
@@ -89,12 +133,19 @@ pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
             .performRequests_error(&NSArray::from_slice(&[as_request]))
             .map_err(|e| anyhow::anyhow!("macOS could not read the picture. {}", e.localizedDescription()))?;
         let mut pieces = Vec::new();
+        let mut turns = Vec::new();
         if let Some(lines) = request.results() {
             for line in lines.iter() {
                 if let Some(best) = line.topCandidates(1).firstObject() {
                     // Places come as parts of the picture, counted from its lower left corner
                     let place = unsafe { line.boundingBox() };
                     let (width, height) = (image.width() as f64, image.height() as f64);
+                    // The corners follow the text, so its top edge points where it runs
+                    let (start, end) = unsafe { (line.topLeft(), line.topRight()) };
+                    let letters = best.string().length();
+                    if letters > 2 {
+                        turns.push((Turn::of((end.x - start.x) * width, (start.y - end.y) * height), letters));
+                    }
                     pieces.push(Piece {
                         text: best.string().to_string(),
                         left: (place.origin.x * width) as f32,
@@ -105,7 +156,7 @@ pub fn read(image: &DynamicImage) -> Result<Vec<Piece>> {
                 }
             }
         }
-        Ok(pieces)
+        Ok((pieces, Turn::most(&turns)))
     })
 }
 
@@ -126,5 +177,22 @@ fn fit(image: &DynamicImage, max: u32) -> std::borrow::Cow<'_, DynamicImage> {
         Cow::Owned(image.resize(w, h, image::imageops::FilterType::CatmullRom))
     } else {
         Cow::Borrowed(image)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_are_turned_the_right_way() {
+        assert_eq!(Turn::of(10.0, 1.0), Turn::None);
+        assert_eq!(Turn::of(-10.0, 1.0), Turn::Around);
+        // Text that runs down the page was turned to the right
+        assert_eq!(Turn::of(1.0, 10.0), Turn::Left);
+        assert_eq!(Turn::of(1.0, -10.0), Turn::Right);
+        assert_eq!(Turn::most(&[(Turn::Left, 40), (Turn::None, 5)]), Turn::Left);
+        assert_eq!(Turn::most(&[(Turn::Left, 5), (Turn::None, 40)]), Turn::None);
+        assert_eq!(Turn::most(&[]), Turn::None);
     }
 }
