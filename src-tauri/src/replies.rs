@@ -2,6 +2,8 @@
 //! if they will come on Monday. Those questions are answered with a gap, by grammar and not by the model,
 //! which would happily agree to anything.
 
+use crate::search::codes;
+
 /// What a message asks for, taken apart.
 #[derive(Debug, Default, PartialEq)]
 pub struct Open {
@@ -76,20 +78,21 @@ impl Open {
     pub fn drop_unknown(&mut self, excerpts: &str) {
         let Some(facts) = &self.facts else { return };
         let excerpts = excerpts.to_lowercase();
-        let missing = |sentence: &str| {
-            sentence
-                .split_whitespace()
-                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-                .find(|w| is_code(w) && !excerpts.contains(&w.to_lowercase()))
-                .map(str::to_string)
-        };
         let mut kept = Vec::new();
+        let mut unknown = Vec::new();
         for sentence in sentences(facts) {
-            match missing(sentence).filter(|_| asks(sentence)) {
-                Some(code) => self.gaps.insert(0, format!("For {code} it is [not in your files].")),
-                None => kept.push(sentence),
+            let (known, missing): (Vec<&str>, Vec<&str>) =
+                codes(sentence).partition(|c| excerpts.contains(&c.to_lowercase()));
+            if missing.is_empty() || !asks(sentence) {
+                kept.push(sentence.to_string());
+                continue;
+            }
+            unknown.extend(missing.iter().map(|code| format!("For {code} it is [not found].")));
+            if !known.is_empty() {
+                kept.push(without(sentence, &missing));
             }
         }
+        self.gaps.splice(0..0, unknown);
         self.facts = (self.gaps.is_empty() || kept.iter().any(|k| asks(k))).then(|| kept.join(" "));
     }
 
@@ -136,10 +139,25 @@ fn sentences(line: &str) -> Vec<&str> {
     found
 }
 
-/// Like FB-1042, a part that names exactly one thing.
-fn is_code(word: &str) -> bool {
-    let digits = word.chars().filter(char::is_ascii_digit).count();
-    digits >= 3 && word.chars().any(char::is_alphabetic) && !word.contains([':', ','])
+/// "The total of FB-1 and FB-2?" without FB-2 is "The total of FB-1?"
+fn without(sentence: &str, gone: &[&str]) -> String {
+    let joins = |w: &str| ["and", "or", "&"].contains(&w);
+    let mut kept: Vec<String> = Vec::new();
+    for word in sentence.split_whitespace() {
+        if !gone.iter().any(|g| word.contains(g)) {
+            // Nothing is left for the "and" to join
+            if !(joins(word) && kept.last().is_some_and(|k| joins(k) || k == "of" || k == "on" || k == "for")) {
+                kept.push(word.to_string());
+            }
+        } else if word.ends_with('?') {
+            kept.pop_if(|k| joins(k));
+            if let Some(last) = kept.last_mut() {
+                last.push('?');
+            }
+        }
+    }
+    kept.pop_if(|k| joins(k));
+    kept.join(" ")
 }
 
 fn is_name(text: &str) -> bool {
@@ -465,8 +483,19 @@ mod tests {
         open.drop_unknown("Tax Invoice FB-1042, total 29,500");
         assert!(open.facts.is_some());
         open.drop_unknown("Tax Invoice FB-1041, total 84,960");
-        assert_eq!(open.finish(""), "Hi, for FB-1042 it is [not in your files]. We will be [number] people on Monday.");
+        assert_eq!(open.finish(""), "Hi, for FB-1042 it is [not found]. We will be [number] people on Monday.");
         assert_eq!(open.facts, None);
+
+        for (asked, left) in [
+            ("whats the total of FB-1041 and FB-7777?", "whats the total of FB-1041?"),
+            ("whats the total of FB-7777 and FB-1041?", "whats the total of FB-1041?"),
+            ("total of FB-7777, FB-1041 and FB-8888?", "total of FB-1041?"),
+        ] {
+            let mut open = Open::new(asked, false);
+            open.drop_unknown("Tax Invoice FB-1041, total 84,960");
+            assert_eq!(open.facts.as_deref(), Some(left));
+            assert!(open.gaps[0].starts_with("For FB-7777 it is [not found]"));
+        }
     }
 
     #[test]

@@ -27,6 +27,12 @@ pub async fn find(core: &Core, question: &str) -> Result<Vec<Hit>> {
     let ranked = blend(&meaning, &words);
 
     let mut hits = Hits { core, list: Vec::new() };
+    // An invoice number names one thing. Passages that only sound similar are about another one.
+    for code in codes(question).take(3) {
+        for id in core.db.by_words(&format!("\"{code}\""), 2)? {
+            hits.add(id, PER_FILE)?;
+        }
+    }
     for id in &ranked {
         if hits.list.len() < SURE {
             hits.add(*id, PER_FILE)?;
@@ -50,6 +56,14 @@ pub async fn find(core: &Core, question: &str) -> Result<Vec<Hit>> {
         }
     }
     Ok(hits.list)
+}
+
+/// Words like FB-1042, which name exactly one thing.
+pub fn codes(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| {
+        let digits = w.chars().filter(char::is_ascii_digit).count();
+        digits >= 3 && w.chars().any(char::is_alphabetic) && !w.contains(['"', ':', ','])
+    })
 }
 
 struct Hits<'a> {
@@ -134,7 +148,11 @@ pub fn harmless(text: &str) -> String {
         let start = line.trim_start();
         let digits = start.strip_prefix('[').map_or("", |rest| rest.split(']').next().unwrap_or(""));
         let numbered = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
-        if numbered || start.to_lowercase().starts_with("the user says:") { format!("> {line}") } else { line.to_string() }
+        if numbered || start.to_lowercase().starts_with("the user says:") {
+            format!("> {line}")
+        } else {
+            line.to_string()
+        }
     });
     lines.collect::<Vec<_>>().join("\n")
 }
@@ -183,6 +201,12 @@ mod tests {
         assert_eq!(word_query("what is it").unwrap(), "\"what\" OR \"is\" OR \"it\"");
         assert_eq!(word_query("say \"NEAR(\" OR *").unwrap(), "\"say\" OR \"NEAR\"");
         assert_eq!(word_query(" ?! "), None);
+    }
+
+    #[test]
+    fn codes_are_told_from_other_words() {
+        let found: Vec<&str> = codes("total on (FB-1042), GSTIN 29ABCDE1234F1Z5 and 5pm on 28 March 2026?").collect();
+        assert_eq!(found, ["FB-1042", "29ABCDE1234F1Z5"]);
     }
 
     #[test]

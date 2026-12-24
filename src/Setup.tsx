@@ -27,7 +27,8 @@ export default function Setup({ status, onChange, onSkip }: Props) {
               </button>
             )}
             <p className="small">
-              One download of {gigabytes(status.downloads[status.mind])}. After that it works without internet.
+              {!loading && `One download of ${gigabytes(status.downloads[status.mind])}. `}
+              After that it works without internet.
             </p>
             {loading && <Folders status={status} pick={pick} />}
           </>

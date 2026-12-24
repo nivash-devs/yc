@@ -1,6 +1,6 @@
 [package]
 name = "local-search"
-version = "0.1.0"
+version = "0.1.1"
 description = "Offline search over your own files"
 authors = ["nivash-devs"]
 edition = "2024"
