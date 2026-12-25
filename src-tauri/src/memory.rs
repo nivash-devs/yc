@@ -28,6 +28,9 @@ const REST_DURING: Duration = Duration::from_secs(60);
 const LEARNED: &str = "l.path = f.path AND (l.modified = f.modified
     OR (f.path LIKE 'beeper:%' AND l.modified > f.modified - 604800000))";
 
+/// Most photos have none, so there is nothing to learn from them
+const HAS_TEXT: &str = "EXISTS (SELECT 1 FROM chunks WHERE file_id = f.id)";
+
 const FILE_RULES: &str = "You sort one person's files so their private assistant gets to know them. You see a part of one file or chat. In a chat, Me is the user.
 - summary: one or two sentences on what the file is and the lasting facts in it, like people, projects, plans, dates and decisions. Name who each fact is about. Write \"the user\" only when it is clear that the file is about them.
 - title: 3 to 6 words.
@@ -250,7 +253,7 @@ impl Db {
         Ok(self.lock().query_row(
             &format!(
                 "SELECT count(l.path), count(*) - count(l.path) FROM files f LEFT JOIN learned l ON {LEARNED}
-                 WHERE f.error IS NULL"
+                 WHERE f.error IS NULL AND {HAS_TEXT}"
             ),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -266,7 +269,7 @@ impl Db {
                         (SELECT id, text FROM chunks WHERE file_id = f.id
                          ORDER BY CASE WHEN f.path LIKE 'beeper:%' THEN -id ELSE id END LIMIT 3) ORDER BY id))
              FROM files f LEFT JOIN learned l ON {LEARNED}
-             WHERE f.error IS NULL AND l.path IS NULL ORDER BY f.modified DESC, f.id LIMIT 1"
+             WHERE f.error IS NULL AND {HAS_TEXT} AND l.path IS NULL ORDER BY f.modified DESC, f.id LIMIT 1"
         ))?;
         Ok(query
             .query_row([], |r| {

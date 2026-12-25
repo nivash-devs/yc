@@ -108,7 +108,7 @@ fn long_text_is_split_without_losing_anything() {
 #[test]
 fn page_pictures_are_jpegs() {
     for (name, page) in [("Rent_Agreement_Indiranagar.pdf", Some(3)), ("IMG_20260511.jpg", None)] {
-        let picture = page_picture(&root().join("testdata/files").join(name), page, &pdfium()).unwrap();
+        let picture = page_picture(&root().join("testdata/files").join(name), page, 2000, &pdfium()).unwrap();
         assert!(picture.starts_with(&[0xff, 0xd8]) && picture.len() > 10_000);
     }
 }

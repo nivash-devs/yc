@@ -9,6 +9,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Reads PDFs, scans, photos, screenshots, Word, PowerPoint, Excel, CSV, web pages, saved mails, exported WhatsApp chats and text files
 - Keeps real conversations, so you can say "make it shorter" or "and what about March"
 - Answers with its sources and shows the real page, so you can check it
+- Shows your pictures right in the chat. It finds them by the text in them, their name, folder or date
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
 - Reads your WhatsApp, Discord, Instagram and other chats through [Beeper](https://www.beeper.com), if you connect it. It can only read them

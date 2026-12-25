@@ -1,9 +1,9 @@
 use crate::beeper;
-use crate::extract::Section;
+use crate::extract::{Kind, Section, kind_of};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
@@ -42,6 +42,18 @@ pub struct Hit {
     /// How the document starts, empty when this passage is the start
     #[serde(skip)]
     pub opening: String,
+    /// A picture the user asked to see
+    #[serde(default)]
+    pub shown: bool,
+}
+
+/// A picture file, with its first passage if there is text in it.
+pub struct Picture {
+    pub file_id: i64,
+    pub name: String,
+    pub path: String,
+    pub modified: i64,
+    pub chunk_id: Option<i64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -73,7 +85,8 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
         let connection = Connection::open(path)?;
-        connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        connection
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         // These cannot be rebuilt from the files, so they outlive a change of VERSION
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY);
@@ -161,6 +174,13 @@ impl Db {
                  COMMIT;"
             ))?;
         }
+        // Older versions counted a photo without text as a problem
+        for ending in ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] {
+            connection.execute(
+                "UPDATE files SET error = NULL WHERE error = ?1 AND path LIKE '%.' || ?2",
+                [crate::core::NO_TEXT, ending],
+            )?;
+        }
         let mut vectors: HashMap<i64, Vec<(i64, Vec<f32>)>> = HashMap::new();
         {
             let mut query =
@@ -239,7 +259,9 @@ impl Db {
     pub fn begin_reading(&self, path: &str, modified: i64) -> Result<i64> {
         let db = self.lock();
         let before: Option<i64> = db
-            .query_row("SELECT tries FROM reading WHERE path = ?1 AND modified = ?2", params![path, modified], |r| r.get(0))
+            .query_row("SELECT tries FROM reading WHERE path = ?1 AND modified = ?2", params![path, modified], |r| {
+                r.get(0)
+            })
             .optional()?;
         let before = before.unwrap_or(0);
         db.execute("INSERT OR REPLACE INTO reading VALUES (?1, ?2, ?3)", params![path, modified, before + 1])?;
@@ -255,8 +277,10 @@ impl Db {
     /// Real files only. Chats are not on the disk, so they would look deleted.
     pub fn stamps(&self) -> Result<HashMap<String, Stamp>> {
         let db = self.lock();
-        let mut query = db.prepare("SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1
-             FROM files WHERE path NOT LIKE ?2 || '%'")?;
+        let mut query = db.prepare(
+            "SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1
+             FROM files WHERE path NOT LIKE ?2 || '%'",
+        )?;
         let rows = query.query_map([CRASHED, beeper::PREFIX], |r| {
             Ok((r.get(0)?, Stamp { id: r.get(1)?, modified: r.get(2)?, size: r.get(3)?, failed: r.get(4)? }))
         })?;
@@ -285,14 +309,13 @@ impl Db {
     ) -> Result<()> {
         let opening = content.as_ref().map(|s| crate::extract::opening(Path::new(path), s)).unwrap_or_default();
         let mut db = self.lock();
-        let old: Option<i64> =
-            db.query_row("SELECT id FROM files WHERE path = ?1", [path], |r| r.get(0)).optional()?;
+        let old: Option<i64> = db.query_row("SELECT id FROM files WHERE path = ?1", [path], |r| r.get(0)).optional()?;
         let change = db.transaction()?;
         // Passages that did not change keep their embedding, a chat grows with every message
         let mut kept: HashMap<(String, String), Vec<u8>> = HashMap::new();
         if let Some(id) = old {
-            let mut query =
-                change.prepare("SELECT label, text, embedding FROM chunks WHERE file_id = ?1 AND embedding IS NOT NULL")?;
+            let mut query = change
+                .prepare("SELECT label, text, embedding FROM chunks WHERE file_id = ?1 AND embedding IS NOT NULL")?;
             let rows = query.query_map([id], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?;
             kept = rows.collect::<rusqlite::Result<_>>()?;
         }
@@ -309,8 +332,8 @@ impl Db {
             |r| r.get(0),
         )?;
         if let Ok(sections) = content {
-            let mut chunk =
-                change.prepare("INSERT INTO chunks (file_id, page, label, text, embedding) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            let mut chunk = change
+                .prepare("INSERT INTO chunks (file_id, page, label, text, embedding) VALUES (?1, ?2, ?3, ?4, ?5)")?;
             let mut words = change.prepare("INSERT INTO chunks_fts (rowid, name, text) VALUES (?1, ?2, ?3)")?;
             for section in sections {
                 let embedding = kept.get(&(section.label.clone(), section.text.clone()));
@@ -377,6 +400,51 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every picture that can be shown.
+    pub fn pictures(&self) -> Result<Vec<Picture>> {
+        let db = self.lock();
+        let mut query = db.prepare_cached(
+            "SELECT id, name, path, modified, (SELECT min(id) FROM chunks WHERE file_id = files.id)
+             FROM files WHERE error IS NULL",
+        )?;
+        let rows = query.query_map([], |r| {
+            Ok(Picture {
+                file_id: r.get(0)?,
+                name: r.get(1)?,
+                path: r.get(2)?,
+                modified: r.get(3)?,
+                chunk_id: r.get(4)?,
+            })
+        })?;
+        let mut all = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        all.retain(|p| kind_of(Path::new(&p.path)) == Some(Kind::Image));
+        Ok(all)
+    }
+
+    /// The files that have a word in their name or text.
+    pub fn files_with(&self, word: &str) -> Result<HashSet<i64>> {
+        let db = self.lock();
+        let mut query = db.prepare_cached(
+            "SELECT DISTINCT file_id FROM chunks WHERE id IN (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1)",
+        )?;
+        let rows = query.query_map([format!("\"{}\"", word.replace('"', ""))], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Those of the given files that are closest in meaning, best first.
+    pub fn closest_files(&self, files: &HashSet<i64>, query: &[f32], minimum: f32) -> Vec<i64> {
+        let vectors = self.vectors.read().unwrap();
+        let mut scored: Vec<(f32, i64)> = files
+            .iter()
+            .filter_map(|id| {
+                let best = vectors.get(id)?.iter().map(|(_, v)| similarity(v, query)).max_by(f32::total_cmp)?;
+                (best >= minimum).then_some((best, *id))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        scored.into_iter().map(|(_, id)| id).collect()
+    }
+
     pub fn has_file(&self, path: &str) -> Result<bool> {
         Ok(self.lock().query_row("SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)", [path], |r| r.get(0))?)
     }
@@ -428,6 +496,7 @@ impl Db {
                     text: r.get(6)?,
                     modified: r.get(7)?,
                     opening: r.get(8)?,
+                    shown: false,
                 })
             })
             .optional()?)

@@ -9,6 +9,8 @@ export type Hit = {
   label: string
   text: string
   modified: number
+  /** A picture the user asked to see. Missing in older chats. */
+  shown?: boolean
 }
 
 export type Folder = { path: string; files: number; missing: boolean }
@@ -85,7 +87,7 @@ export function useMind(mind: Mind, onProgress: (done: number, total: number) =>
   return invoke<void>("use_mind", { mind, channel })
 }
 
-export async function pagePicture(path: string, page: number | null) {
-  const bytes = await invoke<ArrayBuffer>("page_picture", { path, page })
+export async function pagePicture(path: string, page: number | null, small = false) {
+  const bytes = await invoke<ArrayBuffer>("page_picture", { path, page, small })
   return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
 }

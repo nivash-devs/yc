@@ -373,6 +373,60 @@ li:focus-within > .remove {
   padding: 4px;
 }
 
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.picture {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.picture img {
+  display: block;
+  height: 140px;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+
+.pictures.one img {
+  height: auto;
+  max-height: 320px;
+}
+
+.picture:hover img,
+.picture.open img {
+  outline-color: var(--accent);
+}
+
+/* As wide as its picture, however long the name is */
+.picture .small {
+  width: 0;
+  min-width: 100%;
+}
+
+.picture-wait {
+  width: 210px;
+  height: 140px;
+  border-radius: 8px;
+  background: var(--tint);
+}
+
+.more {
+  margin-top: 10px;
+}
+
 .start {
   display: grid;
   gap: 16px;

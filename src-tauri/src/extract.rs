@@ -459,24 +459,36 @@ fn render(page: &PdfPage, width: i32) -> Result<DynamicImage> {
     Ok(page.render_with_config(&config)?.as_image()?)
 }
 
-/// A picture of the page or image a passage came from.
-pub fn page_picture(path: &Path, page: Option<u32>, library: &Path) -> Result<Vec<u8>> {
+/// A picture of the page or image a passage came from, at most `longest` on its longer side.
+pub fn page_picture(path: &Path, page: Option<u32>, longest: u32, library: &Path) -> Result<Vec<u8>> {
     let image = match real_kind(path)? {
         Kind::Pdf => {
             let document = open_pdf(path, library)?;
             let index = page.unwrap_or(1).saturating_sub(1);
             let page = document.pages().get(index as _).map_err(|_| anyhow!("That page is gone"))?;
-            render(&page, 1400)?
+            render(&page, longest.min(1400) as i32)?
         }
         Kind::Image => {
             let image = open_image(path)?;
-            if image.width().max(image.height()) > 2000 { image.thumbnail(2000, 2000) } else { image }
+            if image.width().max(image.height()) > longest { image.thumbnail(longest, longest) } else { image }
         }
         _ => bail!("This file has no picture"),
     };
     let mut out = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgb8(image.to_rgb8()).write_to(&mut out, image::ImageFormat::Jpeg)?;
+    DynamicImage::ImageRgb8(on_white(image)).write_to(&mut out, image::ImageFormat::Jpeg)?;
     Ok(out.into_inner())
+}
+
+/// JPEG has no see-through parts. Dropping them would turn most logos black.
+fn on_white(image: DynamicImage) -> image::RgbImage {
+    if !image.color().has_alpha() {
+        return image.into_rgb8();
+    }
+    let image = image.into_rgba8();
+    image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0.map(u32::from);
+        image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a)) / 255) as u8))
+    })
 }
 
 // ---------- Page layout ----------

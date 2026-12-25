@@ -1,5 +1,6 @@
 import { useState } from "react"
 import type { Hit, Turn } from "./api"
+import Pictures from "./Pictures"
 import { citedSources, withCitations, withoutCitations, withoutMadeUp } from "./text"
 
 export type Phase = "searching" | "loading" | "reading" | "writing" | "done" | "error"
@@ -10,14 +11,35 @@ const WAITING: Partial<Record<Phase, string>> = {
   reading: "Reading",
 }
 
-type Props = { turn: Turn; phase: Phase; error?: string; open: Hit | null; onOpen: (hit: Hit) => void }
+const IS_PICTURE = /\.(png|jpe?g|webp|bmp|tiff?)$/i
 
-export default function Message({ turn, phase, error, open, onOpen }: Props) {
+/** The pictures an answer is about. */
+const picturesOf = ({ answer, sources }: Turn) => [
+  ...sources.filter((s) => s.shown),
+  ...citedSources(withoutMadeUp(answer), sources.length).map((i) => sources[i]).filter((s) => IS_PICTURE.test(s.path)),
+]
+
+type Props = {
+  turn: Turn
+  /** The turn above, whose pictures are still on the screen */
+  before?: Turn
+  phase: Phase
+  error?: string
+  open: Hit | null
+  onOpen: (hit: Hit) => void
+  onGrow: () => void
+}
+
+export default function Message({ turn, before, phase, error, open, onOpen, onGrow }: Props) {
   const [copied, setCopied] = useState(false)
   const { sources } = turn
   const answer = withoutMadeUp(turn.answer)
   const cited = citedSources(answer, sources.length)
   const missed = phase === "done" && !cited.length && /couldn't find that/i.test(answer)
+
+  const shown = sources.filter((s) => s.shown)
+  const seen = before ? picturesOf(before).map((s) => s.path) : []
+  const pictures = shown.length ? shown : picturesOf(turn).filter((s) => !seen.includes(s.path))
 
   const copy = async () => {
     await navigator.clipboard.writeText(withoutCitations(answer))
@@ -38,7 +60,10 @@ export default function Message({ turn, phase, error, open, onOpen }: Props) {
           {error}
         </p>
       )}
-      {phase !== "writing" && answer && !missed && (
+      {phase !== "writing" && answer && pictures.length > 0 && (
+        <Pictures hits={pictures} named={shown.length > 0} open={open} onOpen={onOpen} onGrow={onGrow} />
+      )}
+      {phase !== "writing" && answer && !missed && !shown.length && (
         <div className="under">
           {cited.map((i, place) => (
             <button

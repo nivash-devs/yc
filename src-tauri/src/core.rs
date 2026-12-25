@@ -228,9 +228,11 @@ impl Core {
                 Err(CRASHED.to_string())
             } else {
                 let pdfium = self.paths.pdfium();
+                let is_picture = extract::kind_of(&path) == Some(extract::Kind::Image);
                 let path = path.clone();
                 match tokio::task::spawn_blocking(move || extract::passages(&path, &pdfium)).await {
-                    Ok(Ok(sections)) if sections.is_empty() => Err("No readable text in it".to_string()),
+                    // Photos rarely have text in them and can still be shown
+                    Ok(Ok(sections)) if sections.is_empty() && !is_picture => Err(NO_TEXT.to_string()),
                     Ok(result) => result.map_err(|e| e.to_string()),
                     Err(_) => Err("The file is damaged".to_string()),
                 }
@@ -295,6 +297,9 @@ impl Core {
         }
     }
 }
+
+/// Stored for a file that opened fine but has nothing to read.
+pub const NO_TEXT: &str = "No readable text in it";
 
 fn scan(folders: &[PathBuf]) -> Scan {
     let mut scan = Scan::default();

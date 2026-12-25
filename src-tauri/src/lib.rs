@@ -9,6 +9,7 @@ pub mod memory;
 pub mod models;
 mod ocr;
 pub mod paths;
+mod pictures;
 mod replies;
 pub mod search;
 
@@ -37,10 +38,11 @@ fn say(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-#[derive(Default)]
 struct Session {
     question: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     downloading: AtomicBool,
+    /// How many pictures are opened at the same time
+    opening: tokio::sync::Semaphore,
 }
 
 #[derive(Serialize)]
@@ -199,7 +201,7 @@ async fn write_answer(
     let prepared = chat::prepare(core, history, message, today).await?;
     writing.sources = prepared.sources.clone();
     channel.send(Answer::Sources { sources: prepared.sources.clone() })?;
-    if core.engine.chat_state() != State::Ready {
+    if !prepared.is_ready() && core.engine.chat_state() != State::Ready {
         channel.send(Answer::Loading)?;
         // On its own task, so a newer question does not cancel the loading
         let loader = core.clone();
@@ -232,10 +234,20 @@ fn stop(session: &Session) {
 
 /// The page or picture behind a passage, as a JPEG.
 #[tauri::command]
-async fn page_picture(core: Shared<'_>, path: String, page: Option<u32>) -> Reply<Response> {
+async fn page_picture(
+    core: Shared<'_>,
+    session: Managed<'_, Session>,
+    path: String,
+    page: Option<u32>,
+    small: bool,
+) -> Reply<Response> {
     let path = indexed_path(&core, path)?;
     let library = core.paths.pdfium();
-    let picture = tokio::task::spawn_blocking(move || extract::page_picture(path.as_ref(), page, &library)).await;
+    let longest = if small { 900 } else { 2000 };
+    // A dozen big photos at once would freeze a small laptop
+    let _turn = session.opening.acquire().await.map_err(say)?;
+    let picture =
+        tokio::task::spawn_blocking(move || extract::page_picture(path.as_ref(), page, longest, &library)).await;
     Ok(Response::new(picture.map_err(say)?.map_err(say)?))
 }
 
@@ -396,7 +408,11 @@ pub fn run() {
                 })
                 .build(),
         )
-        .manage(Session::default())
+        .manage(Session {
+            question: Mutex::default(),
+            downloading: AtomicBool::default(),
+            opening: tokio::sync::Semaphore::new(2),
+        })
         .setup(|app| {
             let data = match std::env::var_os("LOCAL_SEARCH_DATA") {
                 Some(path) => path.into(),

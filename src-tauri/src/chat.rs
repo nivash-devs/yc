@@ -3,6 +3,7 @@ use crate::beeper;
 use crate::core::Core;
 use crate::db::{Db, Hit};
 use crate::library;
+use crate::pictures;
 use crate::replies::Open;
 use crate::search::{self, words};
 use anyhow::Result;
@@ -74,9 +75,15 @@ pub struct Prepared {
     asked: Option<String>,
     /// For a reply the user gave no direction for
     open: Option<Open>,
+    /// An answer that needs no writing
+    ready: Option<String>,
 }
 
 impl Prepared {
+    pub fn is_ready(&self) -> bool {
+        self.ready.is_some()
+    }
+
     pub fn is_open_reply(&self) -> bool {
         self.open.is_some()
     }
@@ -99,12 +106,25 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let message = cut(message.trim(), LONGEST_MESSAGE);
     // It may come from someone else than the message before it
     let history = if is_pasted(message) { &[] } else { history };
+    let last = history.last().map(cited).unwrap_or_default();
+    if let Some((text, sources)) = pictures::answer(core, &last, message).await? {
+        return Ok(Prepared { sources, messages: Value::Null, asked: None, open: None, ready: Some(text) });
+    }
     if let Some(last) = history.last().filter(|t| changes_text(message) && !t.answer.trim().is_empty()) {
         return rewrite(core, last, message);
     }
     let folders = core.db.folder_list(&core.missing_folders())?;
     let writing = is_writing(message);
     let follows = history.last().filter(|_| follows_up(message));
+    // "What is written on it" is about the pictures on the screen, a search would only bring other things
+    let on_screen: Vec<Hit> = match follows {
+        Some(last) if !writing => last.sources.iter().filter(|s| s.shown).take(READ).cloned().collect(),
+        _ => Vec::new(),
+    };
+    if !on_screen.is_empty() && on_screen.iter().all(|s| s.text.is_empty()) {
+        let text = "I can't see any text there, and I can't tell yet what a photo shows.".to_string();
+        return Ok(Prepared { sources: Vec::new(), messages: Value::Null, asked: None, open: None, ready: Some(text) });
+    }
 
     let mut context = format!("Today is {today}.\nFolders the user added:\n{}\n\n", library::overview(&folders));
     let networks = core.db.networks()?;
@@ -131,7 +151,9 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let mut unanswered = String::new();
     let undirected = writing && !says_what_to_answer(message);
     let mut open = (undirected && is_pasted(message)).then(|| Open::new(&message[9..], false));
-    if !is_small_talk(message) {
+    if !on_screen.is_empty() {
+        sources = on_screen.into_iter().filter(|s| !s.text.is_empty()).map(|s| Hit { shown: false, ..s }).collect();
+    } else if !is_small_talk(message) {
         // "Draft a mail about that" only means something together with the message before it
         let question = match follows {
             Some(last) => format!("{}\n{message}", cut(&last.question, 500)),
@@ -175,7 +197,7 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
             sources.retain(|s| !s.path.starts_with("beeper:") || Some(&s.path) == chat.as_ref());
         }
         if let Some(last) = follows {
-            for source in cited(last).into_iter().take(CARRIED) {
+            for source in cited(last).into_iter().filter(|s| !s.text.is_empty()).take(CARRIED) {
                 if !sources.iter().any(|s| s.text == source.text) {
                     sources.push(source);
                 }
@@ -205,7 +227,7 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     messages
         .push(json!({ "role": "user", "content": format!("{context}The user says: {message}{unanswered}{reminder}") }));
     let asked = (!writing && !about_folders).then(|| message.to_string());
-    Ok(Prepared { sources, messages: messages.into(), asked, open: None })
+    Ok(Prepared { sources, messages: messages.into(), asked, open: None, ready: None })
 }
 
 fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -> Result<Prepared> {
@@ -213,7 +235,7 @@ fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -
     open.drop_unknown(&known.join("\n"));
     let Some(facts) = &open.facts else {
         // Nothing for the model to look up, so nothing to wait for
-        return Ok(Prepared { sources: Vec::new(), messages: Value::Null, asked: None, open: Some(open) });
+        return Ok(Prepared { sources: Vec::new(), messages: Value::Null, asked: None, open: Some(open), ready: None });
     };
     // The message itself is not a source for its answer
     sources.retain(|s| !s.path.starts_with("beeper:") || !s.text.contains(facts.as_str()));
@@ -230,7 +252,7 @@ fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -
         open.greeting()
     );
     let messages = json!([{ "role": "system", "content": rules }, { "role": "user", "content": content }]);
-    Ok(Prepared { sources, messages, asked: None, open: Some(open) })
+    Ok(Prepared { sources, messages, asked: None, open: Some(open), ready: None })
 }
 
 const TONES: &[&str] =
@@ -260,10 +282,14 @@ fn rewrite(core: &Core, last: &Turn, message: &str) -> Result<Prepared> {
         search::harmless(&text)
     );
     let messages = json!([{ "role": "system", "content": system(core)? }, { "role": "user", "content": content }]);
-    Ok(Prepared { sources: Vec::new(), messages, asked: None, open: None })
+    Ok(Prepared { sources: Vec::new(), messages, asked: None, open: None, ready: None })
 }
 
 pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&str)) -> Result<()> {
+    if let Some(text) = &prepared.ready {
+        on_text(text);
+        return Ok(());
+    }
     let mut answer = String::new();
     if let Some(open) = &prepared.open {
         if open.facts.is_some() {
@@ -359,9 +385,10 @@ fn recent(history: &[Turn]) -> Vec<Turn> {
     kept
 }
 
-/// The sources an answer named.
+/// The sources an answer named, or the pictures it showed.
 fn cited(turn: &Turn) -> Vec<Hit> {
-    named_sources(&turn.answer, &turn.sources).cloned().collect()
+    let shown = turn.sources.iter().filter(|s| s.shown);
+    named_sources(&turn.answer, &turn.sources).chain(shown).cloned().collect()
 }
 
 pub fn named_sources<'a>(answer: &str, sources: &'a [Hit]) -> impl Iterator<Item = &'a Hit> {
@@ -600,6 +627,7 @@ mod tests {
             text: text.into(),
             modified: 0,
             opening: String::new(),
+            shown: false,
         };
         let sources = [
             hit("lease.pdf", "The rent is due on the 5th. The landlord is Meera Pillai."),

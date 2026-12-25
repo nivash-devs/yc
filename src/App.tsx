@@ -32,6 +32,7 @@ export default function App() {
   const [skipped, setSkipped] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(true)
   /** Goes up with every message and every change of chat, so late words cannot land in the wrong place. */
   const current = useRef(0)
 
@@ -143,13 +144,14 @@ export default function App() {
 
   // Follow the answer while it is written, unless the user scrolled up to read
   const last: Turn | undefined = turns[turns.length - 1]
-  useEffect(() => {
+  const follow = () => {
     const box = scroller.current
-    if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight
-  }, [last?.answer, phase])
+    if (box && atEnd.current) box.scrollTop = box.scrollHeight
+  }
+  useEffect(follow, [last?.answer, phase])
   useEffect(() => {
-    const box = scroller.current
-    if (box) box.scrollTop = box.scrollHeight
+    atEnd.current = true
+    follow()
   }, [chat, turns.length])
 
   if (!status) return <main className="setup">{failure && <p className="error">{failure}</p>}</main>
@@ -203,17 +205,25 @@ export default function App() {
         {view === "speed" && <Speed status={status} onChange={refresh} />}
         {view === "chat" && (
           <>
-            <div className="chat" ref={scroller}>
+            <div
+              className="chat"
+              ref={scroller}
+              onScroll={({ currentTarget: box }) => {
+                atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 160
+              }}
+            >
               {turns.map((turn, i) => {
                 const newest = i === turns.length - 1
                 return (
                   <Message
                     key={i}
                     turn={turn}
+                    before={turns[i - 1]}
                     phase={newest ? phase : "done"}
                     error={newest ? error : undefined}
                     open={open}
                     onOpen={setOpen}
+                    onGrow={follow}
                   />
                 )
               })}
