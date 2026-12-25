@@ -9,6 +9,7 @@
   --accent: light-dark(#0b6b4f, #55c79c);
   --tint: light-dark(#e6f2ed, #1d3029);
   --danger: light-dark(#a62b1f, #f08a7d);
+  --headline: "Newsreader Variable", Georgia, serif;
   font: 14px/1.5 "Geist Variable", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
@@ -429,14 +430,54 @@ li:focus-within > .remove {
 
 .start {
   display: grid;
-  gap: 16px;
+  gap: 18px;
   align-content: center;
   min-height: 100%;
 }
 
-.start h1 {
-  font-size: 26px;
-  letter-spacing: -0.02em;
+.start h1,
+.setup h1,
+.panel h1 {
+  font-family: var(--headline);
+  font-size: 44px;
+  font-weight: 420;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.start > .soft {
+  margin-top: -8px;
+  font-size: 15px;
+}
+
+.start > .soft .quiet {
+  margin-left: 8px;
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.start .composer {
+  padding: 0;
+  margin-top: 10px;
+}
+
+.magic-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-top: 6px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+.magic-tip h2 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .start .soft,
@@ -492,9 +533,13 @@ li:focus-within > .remove {
 
 kbd {
   font: inherit;
-  padding: 1px 6px;
+  padding: 1px 7px 2px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--ink);
+  white-space: nowrap;
 }
 
 .composer {
@@ -537,9 +582,171 @@ input:focus {
 /* Memory */
 
 .panel h1 {
-  margin-bottom: 6px;
-  font-size: 22px;
-  letter-spacing: -0.02em;
+  margin-bottom: 8px;
+  font-size: 34px;
+}
+
+.name {
+  display: grid;
+  gap: 8px;
+  width: min(300px, 100%);
+}
+
+.name label {
+  font-weight: 500;
+}
+
+.panel .name {
+  margin-top: 22px;
+}
+
+/* Magic Reply */
+
+.lesson,
+.example {
+  display: grid;
+  gap: 6px;
+  max-width: 560px;
+  margin: 24px 0 0;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--tint);
+}
+
+.lesson-from {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--soft);
+}
+
+.lesson-message,
+.example-reply {
+  width: fit-content;
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 4px 14px 14px 14px;
+  background: var(--raised);
+  user-select: text;
+}
+
+.lesson textarea {
+  min-height: 92px;
+  margin-top: 10px;
+  font-size: 15px;
+}
+
+.lesson-hint {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 28px;
+  margin-top: 4px;
+}
+
+.tips {
+  display: grid;
+  gap: 8px;
+  max-width: 60ch;
+  margin: 22px 0 0;
+  padding-left: 18px;
+  list-style: disc;
+  color: var(--soft);
+}
+
+.switches {
+  display: grid;
+  gap: 12px;
+  margin-top: 26px;
+}
+
+.panel .switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.switch input {
+  appearance: none;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 11px;
+  background: var(--line);
+  cursor: pointer;
+  transition: background 0.15s ease-out;
+}
+
+.switch input::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease-out;
+}
+
+.switch input:checked {
+  background: var(--accent);
+}
+
+.switch input:checked::before {
+  transform: translateX(16px);
+}
+
+.see-through,
+.see-through body {
+  background: transparent;
+}
+
+.pill-place {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 0 10px;
+}
+
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 9px 16px 9px 14px;
+  border: 1px solid #3a3f43;
+  border-radius: 22px;
+  background: #17191b;
+  color: #f1f3f4;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.pill-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #55c79c;
+}
+
+.reading .pill-mark,
+.waking .pill-mark,
+.writing .pill-mark {
+  animation: breathe 1s ease-in-out infinite;
+}
+
+.problem .pill-mark {
+  background: #f0b27d;
+}
+
+.pill-source {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  color: #a3abb2;
 }
 
 .panel section {
@@ -664,17 +871,35 @@ input:focus {
   padding: 32px;
 }
 
-.setup > div {
-  display: grid;
-  justify-items: start;
-  gap: 16px;
-  width: min(440px, 100%);
+.setup:has(.example) {
+  grid-template-columns: minmax(0, 440px) minmax(0, 420px);
+  justify-content: center;
+  gap: 72px;
 }
 
-.setup h1 {
-  font-size: 30px;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
+.setup-steps {
+  display: grid;
+  justify-items: start;
+  gap: 18px;
+  width: 100%;
+}
+
+.example {
+  width: 100%;
+  margin: 0;
+  padding: 28px;
+}
+
+.example-reply {
+  justify-self: end;
+  margin-top: 10px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent);
+  color: var(--paper);
+}
+
+.example figcaption {
+  justify-self: end;
 }
 
 .setup .primary {
@@ -730,6 +955,12 @@ input:focus {
 }
 
 @media (max-width: 960px) {
+  .setup:has(.example) {
+    grid-template-columns: minmax(0, 440px);
+    gap: 32px;
+    align-content: center;
+  }
+
   .app,
   .app.with-preview {
     grid-template-columns: 180px minmax(0, 1fr);

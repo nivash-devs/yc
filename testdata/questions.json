@@ -241,5 +241,148 @@
   "file": null,
   "page": null,
   "answer": []
+ },
+ {
+  "question": "How much did Kaveri Textiles get charged for GST filing?",
+  "file": "Invoice_FB-1041.pdf",
+  "page": null,
+  "answer": [
+   "12,000|12000"
+  ]
+ },
+ {
+  "question": "How much will the office rent go up if we renew?",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": null,
+  "answer": [
+   "7"
+  ]
+ },
+ {
+  "question": "Who has to pay for painting the office?",
+  "file": "Rent_Agreement_Indiranagar.pdf",
+  "page": null,
+  "answer": [
+   "tenant|Falcon Books"
+  ]
+ },
+ {
+  "question": "What is Imran Sheikh's PF?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "6660|6,660"
+  ]
+ },
+ {
+  "question": "When was the Falcon Books partnership formed?",
+  "file": "Partnership_Deed_Falcon_Books.pdf",
+  "page": null,
+  "answer": [
+   "14 June 2024|June 14, 2024"
+  ]
+ },
+ {
+  "question": "How much notice must a partner give before retiring?",
+  "file": "Partnership_Deed_Falcon_Books.pdf",
+  "page": null,
+  "answer": [
+   "six months|6 months"
+  ]
+ },
+ {
+  "question": "When is the domain renewal due and who is the registrar?",
+  "file": "meeting notes.md",
+  "page": null,
+  "answer": [
+   "30 November|November 30",
+   "GoDaddy"
+  ]
+ },
+ {
+  "question": "How many clients do we want to reach by March 2027?",
+  "file": "partner meeting.pptx",
+  "page": null,
+  "answer": [
+   "200"
+  ]
+ },
+ {
+  "question": "What did we buy from Ganesh Stationers on 23 May?",
+  "file": "petty_cash.csv",
+  "page": null,
+  "answer": [
+   "file covers"
+  ]
+ },
+ {
+  "question": "What is the bill number of the hotel?",
+  "file": "IMG_20260511.jpg",
+  "page": null,
+  "answer": [
+   "5589"
+  ]
+ },
+ {
+  "question": "What is the annual fee of Client 135 Traders?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "83500|83,500"
+  ]
+ },
+ {
+  "question": "Who do I call when the office wifi is down?",
+  "file": "Screenshot 2026-06-02.png",
+  "page": null,
+  "answer": [
+   "Nethra"
+  ]
+ },
+ {
+  "question": "How much did we spend on travel in July?",
+  "file": "office_2026.xlsx",
+  "page": null,
+  "answer": [
+   "2750|2,750"
+  ]
+ },
+ {
+  "question": "What is Meera Pillai's email address?",
+  "file": null,
+  "page": null,
+  "answer": []
+ },
+ {
+  "question": "How much was Kaveri charged for GST filing?",
+  "file": "Invoice_FB-1041.pdf",
+  "page": 1,
+  "answer": [
+   "12,000|12000"
+  ]
+ },
+ {
+  "question": "How much GST did we add to invoice FB-1041?",
+  "file": "Invoice_FB-1041.pdf",
+  "page": 1,
+  "answer": [
+   "12,960|12960"
+  ]
+ },
+ {
+  "question": "What did Bluepeak pay for payroll processing before tax?",
+  "file": "Invoice_FB-1042.pdf",
+  "page": 1,
+  "answer": [
+   "25,000|25000"
+  ]
+ },
+ {
+  "question": "What was the statutory audit fee for Kaveri?",
+  "file": "Invoice_FB-1041.pdf",
+  "page": 1,
+  "answer": [
+   "60,000|60000"
+  ]
  }
 ]

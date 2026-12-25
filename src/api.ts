@@ -11,6 +11,8 @@ export type Hit = {
   modified: number
   /** A picture the user asked to see. Missing in older chats. */
   shown?: boolean
+  /** A draft took a fact from here */
+  used?: boolean
 }
 
 export type Folder = { path: string; files: number; missing: boolean }
@@ -31,6 +33,11 @@ export type Status = {
   downloads: Record<Mind, number>
   searchReady: boolean
   engineFailed: boolean
+  /** What the user wants to be called, or empty */
+  name: string
+  /** If Magic Reply is on, or null where it does not exist yet */
+  magic: boolean | null
+  atLogin: boolean
   folders: Folder[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
   progress: { reading: string | null; done: number; total: number; onlineOnly: number; blocked: number; error: string | null }
@@ -66,6 +73,9 @@ export const turns = (chat: number) => invoke<Turn[]>("turns", { chat })
 export const deleteChat = (chat: number) => invoke<void>("delete_chat", { chat })
 export const memory = (part: MemoryPart) => invoke<string>("memory", { part })
 export const saveMemory = (part: MemoryPart, text: string) => invoke<void>("save_memory", { part, text })
+export const saveName = (name: string) => invoke<void>("save_name", { name })
+export const setMagic = (on: boolean) => invoke<void>("set_magic", { on })
+export const setAtLogin = (on: boolean) => invoke<void>("set_at_login", { on })
 export const learn = (start: boolean) => invoke<void>("learn", { start })
 
 export const connectBeeper = (token: string) => invoke<void>("connect_beeper", { token })

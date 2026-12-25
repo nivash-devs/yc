@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react"
 import * as api from "./api"
 import type { MemoryPart, Status } from "./api"
+import Name from "./Name"
 import { Bar } from "./Sidebar"
 
-type Props = { learning: Status["learning"]; onChange: () => void; onError: (error: unknown) => void }
+type Props = { status: Status; onChange: () => void; onError: (error: unknown) => void }
 
-export default function Memory({ learning, onChange, onError }: Props) {
-  const { running, current, done, left, error } = learning
+export default function Memory({ status, onChange, onError }: Props) {
+  const { running, current, done, left, error } = status.learning
   const learn = (start: boolean) => api.learn(start).then(onChange, onError)
 
   return (
@@ -16,6 +17,7 @@ export default function Memory({ learning, onChange, onError }: Props) {
         This stays on your computer. It is used in every chat, and you can change or delete any of it.
       </p>
 
+      <Name name={status.name} label="Your name" onChange={onChange} onError={onError} />
       <Part
         part="told"
         title="You told it"
@@ -45,8 +47,8 @@ export default function Memory({ learning, onChange, onError }: Props) {
         ) : left > 0 ? (
           <>
             <p className="soft">
-              {left.toLocaleString()} {left === 1 ? "file" : "files"} to get to know, about {duration(left)}. It does this
-              by itself while the computer is plugged in and you are away.
+              {left.toLocaleString()} {left === 1 ? "file" : "files"} to get to know. It does this by itself while the
+              computer is plugged in and you are away.
             </p>
             <button onClick={() => learn(true)}>Do it now</button>
           </>
@@ -57,12 +59,6 @@ export default function Memory({ learning, onChange, onError }: Props) {
       </div>
     </div>
   )
-}
-
-/** Roughly 8 seconds a file on a laptop without a graphics card. */
-function duration(files: number) {
-  const minutes = Math.ceil(files / 8)
-  return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} hours`
 }
 
 type PartProps = { part: MemoryPart; title: string; hint: string; onError: (error: unknown) => void }

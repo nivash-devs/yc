@@ -1,0 +1,456 @@
+//! Everything Magic Reply needs from Windows: the shortcut, the text around the box, and typing into it.
+use super::taps::Taps;
+use anyhow::{Context, Result, bail};
+use image::{DynamicImage, RgbaImage};
+use std::cell::RefCell;
+use std::sync::Once;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    AccessibleObjectFromWindow, CUIAutomation, IAccessible, IUIAutomation, IUIAutomationCacheRequest,
+    IUIAutomationCondition, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
+    TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
+    VK_V,
+};
+use windows::Win32::UI::Input::{
+    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD,
+    RegisterRawInputDevices,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowRect, HWND_MESSAGE,
+    MSG, OBJID_CLIENT, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WNDCLASSW,
+};
+use windows::core::{Interface, w};
+
+/// Enough for a long mail. More would only make the AI slower.
+const ENOUGH: usize = 2400;
+const ENOUGH_BELOW: usize = 900;
+/// Huge pages can take ages to walk through
+const PATIENCE: Duration = Duration::from_millis(2500);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Area {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl From<RECT> for Area {
+    fn from(r: RECT) -> Self {
+        Self { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    }
+}
+
+/// The box the user is typing in.
+pub struct Place {
+    window: HWND,
+    element: IUIAutomationElement,
+    pub area: Area,
+    /// Text the user selected in it, as notes for the reply
+    pub selected: String,
+    /// What stands around it, in reading order
+    pub around: String,
+}
+
+// Objects of the multithreaded apartment may be used from any thread
+unsafe impl Send for Place {}
+
+pub enum Key {
+    Asked,
+    Other,
+}
+
+type OnKey<'a> = Box<dyn FnMut(Key) + 'a>;
+
+thread_local! {
+    static WATCH: RefCell<Option<(Taps, OnKey<'static>)>> = const { RefCell::new(None) };
+}
+
+/// Runs until the app ends. Windows tells it about keys without letting it slow down or change them.
+pub fn watch_keys(on_key: impl FnMut(Key) + 'static) {
+    WATCH.with(|w| *w.borrow_mut() = Some((Taps::default(), Box::new(on_key))));
+    unsafe {
+        let class = w!("LocalSearchKeys");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: class, ..Default::default() });
+        let (none, style) = (WINDOW_EX_STYLE::default(), WINDOW_STYLE::default());
+        let Ok(window) = CreateWindowExW(none, class, class, style, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)
+        else {
+            return;
+        };
+        let keyboards = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: window };
+        if RegisterRawInputDevices(&[keyboards], size_of::<RAWINPUTDEVICE>() as u32).is_err() {
+            return;
+        }
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_INPUT
+        && let Some((is_right_ctrl, is_down)) = unsafe { key_of(HRAWINPUT(l.0 as _)) }
+    {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        WATCH.with(|watch| {
+            let mut watch = watch.borrow_mut();
+            let Some((taps, on_key)) = watch.as_mut() else { return };
+            if !is_right_ctrl {
+                taps.other();
+                if is_down {
+                    on_key(Key::Other);
+                }
+            } else if taps.key(is_down, at) {
+                on_key(Key::Asked);
+            }
+        });
+    }
+    unsafe { DefWindowProcW(window, message, w, l) }
+}
+
+/// If it is the right Ctrl key, and if it went down. Nothing else about a key leaves this function.
+unsafe fn key_of(handle: HRAWINPUT) -> Option<(bool, bool)> {
+    let mut input = RAWINPUT::default();
+    let mut size = size_of::<RAWINPUT>() as u32;
+    let header = size_of::<RAWINPUTHEADER>() as u32;
+    let read = unsafe { GetRawInputData(handle, RID_INPUT, Some(&mut input as *mut _ as _), &mut size, header) };
+    if read == u32::MAX || input.header.dwType != RIM_TYPEKEYBOARD.0 {
+        return None;
+    }
+    let key = unsafe { input.data.keyboard };
+    // 255 stands for half of a key that comes in two parts
+    if key.VKey == 255 {
+        return None;
+    }
+    let is_right_ctrl = key.VKey == VK_CONTROL.0 && key.Flags as u32 & RI_KEY_E0 != 0;
+    Some((is_right_ctrl, key.Flags as u32 & RI_KEY_BREAK == 0))
+}
+
+fn automation() -> Result<IUIAutomation> {
+    static READY: Once = Once::new();
+    unsafe {
+        READY.call_once(|| {
+            let _ = CoIncrementMTAUsage();
+        });
+        Ok(CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?)
+    }
+}
+
+/// The window in front, for a note when there is no box.
+pub fn front_area() -> Area {
+    let mut area = RECT::default();
+    let _ = unsafe { GetWindowRect(GetForegroundWindow(), &mut area) };
+    // Low in its middle
+    let low = area.bottom - (area.bottom - area.top) / 5;
+    Area { top: low, bottom: low, ..area.into() }
+}
+
+pub fn look() -> Result<Place> {
+    let automation = automation()?;
+    let window = unsafe { GetForegroundWindow() };
+    // Browsers only describe their pages once someone asks, so the first try can come too early
+    let start = Instant::now();
+    let element = loop {
+        let focused = unsafe { automation.GetFocusedElement() };
+        if let Ok(element) = focused {
+            if unsafe { element.CurrentIsPassword() }.is_ok_and(|p| p.as_bool()) {
+                bail!("This looks like a password box, so I stay out of it");
+            }
+            if can_write(&element) {
+                break element;
+            }
+            wake(&automation, window, &element);
+        }
+        if start.elapsed() > Duration::from_millis(3500) {
+            bail!("Click into the box where the reply should go, then try again");
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    place(&automation, window, element)
+}
+
+fn place(automation: &IUIAutomation, window: HWND, element: IUIAutomationElement) -> Result<Place> {
+    let area: Area = unsafe { element.CurrentBoundingRectangle() }.unwrap_or_default().into();
+    let selected = selection(&element).unwrap_or_default();
+    let mut around = text_around(automation, &element).unwrap_or_default();
+    if around.trim().chars().count() < 20 {
+        // Some apps draw their own text, so read it off the screen like a person would
+        around = text_on_screen(window, area).unwrap_or_default();
+    }
+    Ok(Place { window, element, area, selected, around })
+}
+
+/// The last box in a window, without it being in front.
+#[cfg(test)]
+pub fn look_at(title: &str) -> Result<Place> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let automation = automation()?;
+    let title = windows::core::HSTRING::from(title);
+    let start = Instant::now();
+    unsafe {
+        let window = FindWindowW(None, &title)?;
+        let top = automation.ElementFromHandle(window)?;
+        loop {
+            let every = automation.CreateTrueCondition()?;
+            let all = top.FindAll(TreeScope_Subtree, &every)?;
+            let boxes = (0..all.Length()?).rev().filter_map(|i| all.GetElement(i).ok());
+            if let Some(element) = boxes
+                .into_iter()
+                .find(|e| can_write(e) && e.CurrentControlType().is_ok_and(|kind| kind == UIA_EditControlTypeId))
+            {
+                return place(&automation, window, element);
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                bail!("no box in there");
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+/// Browsers start to describe a page when someone reads it like a screen reader does. Asking what has the focus
+/// is not always enough for that.
+fn wake(automation: &IUIAutomation, window: HWND, element: &IUIAutomationElement) {
+    unsafe {
+        let _ = element.CurrentName();
+        let _ = text_pattern(element);
+        // The old way in, which every browser and Electron app still answers
+        let mut old: Option<IAccessible> = None;
+        if AccessibleObjectFromWindow(window, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut old as *mut _ as _).is_ok()
+            && let Some(old) = old
+        {
+            let _ = old.get_accName(&VARIANT::from(0));
+            let _ = old.accFocus();
+        }
+        let Ok(top) = automation.ElementFromHandle(window) else { return };
+        let page = VARIANT::from(UIA_DocumentControlTypeId.0);
+        if let Ok(is_page) = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &page)
+            && let Ok(page) = top.FindFirst(TreeScope_Subtree, &is_page)
+        {
+            let _ = page.CurrentName();
+            let _ = text_pattern(&page).map(|text| text.DocumentRange());
+        }
+    }
+}
+
+fn can_write(element: &IUIAutomationElement) -> bool {
+    unsafe {
+        if let Ok(value) = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            return value.CurrentIsReadOnly().is_ok_and(|r| !r.as_bool());
+        }
+        let kind = element.CurrentControlType().unwrap_or_default();
+        kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId && text_pattern(element).is_some()
+    }
+}
+
+fn text_pattern(element: &IUIAutomationElement) -> Option<IUIAutomationTextPattern> {
+    unsafe { element.GetCurrentPatternAs(UIA_TextPatternId).ok() }
+}
+
+fn selection(element: &IUIAutomationElement) -> Option<String> {
+    unsafe {
+        let parts = text_pattern(element)?.GetSelection().ok()?;
+        if parts.Length().ok()? == 0 {
+            return None;
+        }
+        Some(parts.GetElement(0).ok()?.GetText(4000).ok()?.display().to_string())
+    }
+}
+
+/// Starts at the box and goes outwards, so what is closest to it comes first.
+fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Result<String> {
+    let start = Instant::now();
+    let (mut above, mut below) = (String::new(), String::new());
+    unsafe {
+        let walker = automation.ControlViewWalker()?;
+        let is_text =
+            automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0))?;
+        let is_seen = automation.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
+        let wanted = automation.CreateAndCondition(&is_text, &is_seen)?;
+        let names = automation.CreateCacheRequest()?;
+        names.AddProperty(UIA_NamePropertyId)?;
+
+        let mut inner = element.clone();
+        for _ in 0..40 {
+            for (text, enough, up) in [(&mut above, ENOUGH, true), (&mut below, ENOUGH_BELOW, false)] {
+                let mut beside = inner.clone();
+                while text.len() < enough && start.elapsed() < PATIENCE {
+                    let next = if up {
+                        walker.GetPreviousSiblingElement(&beside)
+                    } else {
+                        walker.GetNextSiblingElement(&beside)
+                    };
+                    let Ok(next) = next else { break };
+                    let part = texts(&next, &wanted, &names).unwrap_or_default();
+                    if up {
+                        text.insert_str(0, &part)
+                    } else {
+                        text.push_str(&part)
+                    }
+                    beside = next;
+                }
+            }
+            let Ok(outer) = walker.GetParentElement(&inner) else { break };
+            // Around the page are only the tabs and buttons of the browser
+            if outer.CurrentControlType().is_ok_and(|kind| kind == UIA_DocumentControlTypeId)
+                || start.elapsed() > PATIENCE
+            {
+                break;
+            }
+            inner = outer;
+        }
+    }
+    Ok(join(&above, &below))
+}
+
+/// The newest text is next to the box, so what is too much goes from the far ends.
+fn join(above: &str, below: &str) -> String {
+    let skip = above.chars().count().saturating_sub(ENOUGH);
+    let above: String = above.chars().skip(skip).collect();
+    let below: String = below.chars().take(ENOUGH_BELOW).collect();
+    let mut text = format!("Above the reply box:\n{}\n", above.trim());
+    if above.trim().is_empty() {
+        text.clear();
+    }
+    if !below.trim().is_empty() {
+        text.push_str(&format!("\nBelow the reply box:\n{}\n", below.trim()));
+    }
+    text
+}
+
+unsafe fn texts(
+    element: &IUIAutomationElement,
+    wanted: &IUIAutomationCondition,
+    names: &IUIAutomationCacheRequest,
+) -> Result<String> {
+    let mut text = String::new();
+    unsafe {
+        let found = element.FindAllBuildCache(TreeScope_Subtree, wanted, names)?;
+        for i in 0..found.Length()? {
+            let name = found.GetElement(i)?.CachedName()?.display().to_string();
+            if !name.trim().is_empty() {
+                text.push_str(name.trim());
+                text.push('\n');
+            }
+        }
+    }
+    Ok(text)
+}
+
+fn text_on_screen(window: HWND, place: Area) -> Result<String> {
+    let mut area = RECT::default();
+    unsafe { GetWindowRect(window, &mut area)? };
+    // Messages stand above the box. A box at the top has them below.
+    let above = place.top - area.top > (area.bottom - area.top) / 3;
+    if above {
+        area.bottom = place.top;
+    } else if place.bottom > area.top {
+        area.top = place.bottom;
+    }
+    let mut pieces = crate::ocr::read(&picture(area)?)?;
+    pieces.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.left.total_cmp(&b.left)));
+    let lines: Vec<String> = pieces.into_iter().map(|p| p.text).collect();
+    let text = lines.join("\n");
+    Ok(if above { join(&text, "") } else { join("", &text) })
+}
+
+fn picture(area: RECT) -> Result<DynamicImage> {
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    if width < 40 || height < 40 {
+        bail!("There is nothing to see");
+    }
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    unsafe {
+        let screen = GetDC(None);
+        let copy = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let old = SelectObject(copy, bitmap.into());
+        let copied = BitBlt(copy, 0, 0, width, height, Some(screen), area.left, area.top, SRCCOPY);
+        SelectObject(copy, old);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative means the first row is the top one
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rows = GetDIBits(copy, bitmap, 0, height as u32, Some(pixels.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(copy);
+        ReleaseDC(None, screen);
+        copied?;
+        if rows == 0 {
+            bail!("The screen could not be read");
+        }
+    }
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    let image = RgbaImage::from_raw(width as u32, height as u32, pixels).context("The screen could not be read")?;
+    Ok(DynamicImage::ImageRgba8(image))
+}
+
+/// Pastes what was copied, but only if the user is still in the same box. False if they moved on.
+pub fn paste_into(place: &Place) -> bool {
+    let is_same = || unsafe {
+        let automation = automation().ok()?;
+        let focused = automation.GetFocusedElement().ok()?;
+        let same = automation.CompareElements(&place.element, &focused).ok()?.as_bool();
+        Some(same && GetForegroundWindow() == place.window)
+    };
+    if is_same() != Some(true) {
+        return false;
+    }
+    let press = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
+    };
+    let down = KEYBD_EVENT_FLAGS::default();
+    let keys =
+        [press(VK_CONTROL, down), press(VK_V, down), press(VK_V, KEYEVENTF_KEYUP), press(VK_CONTROL, KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Says what it finds in the window in front, without any of its text.
+    #[test]
+    #[ignore = "needs a window in front"]
+    fn the_window_in_front_is_read() {
+        let start = Instant::now();
+        for woken in [false, true] {
+            if woken {
+                if let Ok(element) = unsafe { automation().unwrap().GetFocusedElement() } {
+                    println!("first {:?} {}", unsafe { element.CurrentControlType() }, can_write(&element));
+                }
+            }
+            match look() {
+                Ok(place) => {
+                    println!("{:.1?} box {:?}, {} letters around", start.elapsed(), place.area, place.around.len())
+                }
+                Err(error) => println!("{:.1?} {error}", start.elapsed()),
+            }
+        }
+    }
+}

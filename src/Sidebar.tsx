@@ -3,7 +3,7 @@ import * as api from "./api"
 import type { Chat, Problem, Status } from "./api"
 import { fileName } from "./text"
 
-export type View = "chat" | "memory" | "connect" | "speed"
+export type View = "chat" | "magic" | "memory" | "connect" | "speed"
 
 type Props = {
   status: Status
@@ -48,6 +48,11 @@ export default function Sidebar(props: Props) {
       </ul>
 
       <nav>
+        {status.magic !== null && (
+          <Tab view="magic" current={view} onView={onView}>
+            Magic Reply
+          </Tab>
+        )}
         <Tab view="memory" current={view} onView={onView}>
           What it knows about you
         </Tab>
@@ -147,7 +152,7 @@ function Progress({ status }: { status: Status }) {
     return (
       <div className="progress">
         <p>
-          Reading {progress.done + 1} of {progress.total}
+          Read {progress.done} of {progress.total}
         </p>
         <Bar value={progress.done / progress.total} />
         <p className="small ellipsis">{progress.reading}</p>

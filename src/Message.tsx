@@ -34,7 +34,9 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
   const [copied, setCopied] = useState(false)
   const { sources } = turn
   const answer = withoutMadeUp(turn.answer)
-  const cited = citedSources(answer, sources.length)
+  const named = citedSources(answer, sources.length)
+  // Drafts carry no numbers, but what they say can still be checked
+  const cited = named.length ? named : sources.flatMap((s, i) => (s.used ? [i] : []))
   const missed = phase === "done" && !cited.length && /couldn't find that/i.test(answer)
 
   const shown = sources.filter((s) => s.shown)
@@ -72,7 +74,7 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
               onClick={() => onOpen(sources[i])}
               title={sources[i].path.startsWith("beeper:") ? sources[i].name : sources[i].path}
             >
-              <span className="number">{place + 1}</span>
+              {named.length > 0 && <span className="number">{place + 1}</span>}
               <span className="ellipsis">{sources[i].name}</span>
               {sources[i].label && <span className="small ellipsis">{sources[i].label}</span>}
             </button>

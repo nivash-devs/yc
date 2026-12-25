@@ -68,6 +68,7 @@ pub struct Turn {
 }
 
 /// A message with everything the model needs to answer it.
+#[derive(Default)]
 pub struct Prepared {
     pub sources: Vec<Hit>,
     messages: Value,
@@ -77,6 +78,8 @@ pub struct Prepared {
     open: Option<Open>,
     /// An answer that needs no writing
     ready: Option<String>,
+    /// What the user said, if the answer is a text to send
+    draft: Option<String>,
 }
 
 impl Prepared {
@@ -87,11 +90,35 @@ impl Prepared {
     pub fn is_open_reply(&self) -> bool {
         self.open.is_some()
     }
+
+    /// The sources a draft took its facts from, so they can be checked before it is sent.
+    fn used(&self, draft: &str) -> Vec<usize> {
+        let Some(message) = &self.draft else { return Vec::new() };
+        let figures = draft.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+        let mut open: Vec<&str> = figures
+            .filter(|f| f.len() > 1 && f.contains(|c: char| c.is_ascii_digit()) && !message.contains(f))
+            .collect();
+        let holds = |place: usize, figure: &str| has_figure(&self.sources[place].text, figure);
+        let mut found = Vec::new();
+        // The one with most of the figures first. A lone "28" stands in many files.
+        while !open.is_empty() {
+            let count = |place: usize| open.iter().filter(|f| holds(place, f)).count();
+            let best = (0..self.sources.len()).rev().max_by_key(|place| count(*place));
+            let Some(best) = best.filter(|place| count(*place) > 0) else { break };
+            open.retain(|f| !holds(best, f));
+            found.push(best);
+        }
+        if found.is_empty() { origins(message, draft, &self.sources) } else { found }
+    }
 }
 
 /// The unchanging start of every conversation. The model reads it once and remembers it.
 pub fn system(core: &Core) -> Result<String> {
     let mut text = RULES.to_string();
+    let user = core.db.setting("name")?;
+    if !user.is_empty() {
+        text.push_str(&format!("\n\nThe user's name is {}.", search::harmless(&user)));
+    }
     for (name, title) in [("told", "Things the user told you to remember"), ("about", "Your notes about the user")] {
         let note = core.db.memory(name)?;
         if !note.trim().is_empty() {
@@ -108,7 +135,7 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let history = if is_pasted(message) { &[] } else { history };
     let last = history.last().map(cited).unwrap_or_default();
     if let Some((text, sources)) = pictures::answer(core, &last, message).await? {
-        return Ok(Prepared { sources, messages: Value::Null, asked: None, open: None, ready: Some(text) });
+        return Ok(Prepared { sources, ready: Some(text), ..Prepared::default() });
     }
     if let Some(last) = history.last().filter(|t| changes_text(message) && !t.answer.trim().is_empty()) {
         return rewrite(core, last, message);
@@ -123,7 +150,7 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     };
     if !on_screen.is_empty() && on_screen.iter().all(|s| s.text.is_empty()) {
         let text = "I can't see any text there, and I can't tell yet what a photo shows.".to_string();
-        return Ok(Prepared { sources: Vec::new(), messages: Value::Null, asked: None, open: None, ready: Some(text) });
+        return Ok(Prepared { ready: Some(text), ..Prepared::default() });
     }
 
     let mut context = format!("Today is {today}.\nFolders the user added:\n{}\n\n", library::overview(&folders));
@@ -223,11 +250,14 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
         messages.push(json!({ "role": "user", "content": turn.question }));
         messages.push(json!({ "role": "assistant", "content": without_citations(&turn.answer) }));
     }
+    let line = search::exact_line(&sources, message);
     let reminder = if writing { format!("\n\n{WRITE}") } else { String::new() };
-    messages
-        .push(json!({ "role": "user", "content": format!("{context}The user says: {message}{unanswered}{reminder}") }));
+    messages.push(
+        json!({ "role": "user", "content": format!("{context}The user says: {message}{line}{unanswered}{reminder}") }),
+    );
     let asked = (!writing && !about_folders).then(|| message.to_string());
-    Ok(Prepared { sources, messages: messages.into(), asked, open: None, ready: None })
+    let draft = writing.then(|| message.to_string());
+    Ok(Prepared { sources, messages: messages.into(), asked, draft, ..Prepared::default() })
 }
 
 fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -> Result<Prepared> {
@@ -235,7 +265,7 @@ fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -
     open.drop_unknown(&known.join("\n"));
     let Some(facts) = &open.facts else {
         // Nothing for the model to look up, so nothing to wait for
-        return Ok(Prepared { sources: Vec::new(), messages: Value::Null, asked: None, open: Some(open), ready: None });
+        return Ok(Prepared { open: Some(open), ..Prepared::default() });
     };
     // The message itself is not a source for its answer
     sources.retain(|s| !s.path.starts_with("beeper:") || !s.text.contains(facts.as_str()));
@@ -248,11 +278,12 @@ fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -
     let content = format!(
         "Today is {today}.\n\nExcerpts:\n\n{excerpts}\n\nMessage to the user:\n{}\n\n\
          Write the user's reply. Start it with \"{}\" and answer every question.",
-        search::harmless(facts),
+        format!("{}{}", search::harmless(facts), search::exact_line(&sources, facts)),
         open.greeting()
     );
     let messages = json!([{ "role": "system", "content": rules }, { "role": "user", "content": content }]);
-    Ok(Prepared { sources, messages, asked: None, open: Some(open), ready: None })
+    let draft = Some(facts.clone());
+    Ok(Prepared { sources, messages, open: Some(open), draft, ..Prepared::default() })
 }
 
 const TONES: &[&str] =
@@ -282,13 +313,14 @@ fn rewrite(core: &Core, last: &Turn, message: &str) -> Result<Prepared> {
         search::harmless(&text)
     );
     let messages = json!([{ "role": "system", "content": system(core)? }, { "role": "user", "content": content }]);
-    Ok(Prepared { sources: Vec::new(), messages, asked: None, open: None, ready: None })
+    Ok(Prepared { messages, ..Prepared::default() })
 }
 
-pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&str)) -> Result<()> {
+/// Writes the answer. For a draft it returns which sources its facts came from.
+pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&str)) -> Result<Vec<usize>> {
     if let Some(text) = &prepared.ready {
         on_text(text);
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut answer = String::new();
     if let Some(open) = &prepared.open {
@@ -296,7 +328,7 @@ pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&st
             core.engine.generate(&prepared.messages, LONGEST_ANSWER, None, |text: &str| answer.push_str(text)).await?;
         }
         on_text(&open.finish(&without_citations(&answer)));
-        return Ok(());
+        return Ok(prepared.used(&answer));
     }
     let write = |text: &str| {
         answer.push_str(text);
@@ -311,7 +343,7 @@ pub async fn reply(core: &Core, prepared: &Prepared, mut on_text: impl FnMut(&st
             on_text(&format!(" [{}]", source + 1));
         }
     }
-    Ok(())
+    Ok(prepared.used(&answer))
 }
 
 /// The source that holds what an answer says, if one clearly does. An answer about several chats gets one for each.
@@ -398,7 +430,7 @@ pub fn named_sources<'a>(answer: &str, sources: &'a [Hit]) -> impl Iterator<Item
 }
 
 /// Old numbers would be mistaken for the numbers of the new excerpts.
-fn without_citations(text: &str) -> String {
+pub fn without_citations(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut end = 0;
     for (range, _) in citations(text) {
@@ -424,7 +456,7 @@ fn citations(text: &str) -> Vec<(std::ops::Range<usize>, Vec<usize>)> {
     found
 }
 
-fn is_writing(message: &str) -> bool {
+pub fn is_writing(message: &str) -> bool {
     const ORDERS: &[&str] = &[
         "draft", "write", "reply", "respond", "email", "mail", "message", "caption", "post", "letter", "rewrite",
         "text", "compose", "script",
@@ -465,6 +497,14 @@ fn changes_text(message: &str) -> bool {
     said.len() <= 8 && !asks && !message.contains('\n') && said.iter().any(|w| HOW.contains(&w.as_str()))
 }
 
+/// If the figure stands in the text as a whole, not as a part of a longer one.
+fn has_figure(text: &str, figure: &str) -> bool {
+    text.match_indices(figure).any(|(start, _)| {
+        let (before, after) = (&text[..start], &text[start + figure.len()..]);
+        !before.ends_with(char::is_alphanumeric) && !after.starts_with(char::is_alphanumeric)
+    })
+}
+
 /// Made by the shortcut for replying to copied text.
 fn is_pasted(message: &str) -> bool {
     message.get(..9).is_some_and(|start| start.eq_ignore_ascii_case("reply to:"))
@@ -483,11 +523,13 @@ fn says_what_to_answer(message: &str) -> bool {
     !order || message.contains([':', ',', '"', '\n']) || said.iter().any(|w| content.contains(&w.as_str()))
 }
 
-/// The first three questions of a message that asks more than one.
+/// The first three questions of a message that asks more than one, or says other things around it.
 fn separate_questions(message: &str) -> Vec<&str> {
     let parts = message.split_inclusive(['?', '\n', '.', '!']).map(str::trim);
     let asked: Vec<&str> = parts.filter(|p| p.ends_with('?') && words(p).len() > 2).map(|p| cut(p, 300)).collect();
-    if asked.len() < 2 { Vec::new() } else { asked.into_iter().take(3).collect() }
+    let all = asked.iter().map(|q| words(q).len()).sum::<usize>();
+    let alone = asked.len() == 1 && words(message).len() < all + 3;
+    if alone { Vec::new() } else { asked.into_iter().take(3).collect() }
 }
 
 fn follows_up(message: &str) -> bool {
@@ -628,6 +670,7 @@ mod tests {
             modified: 0,
             opening: String::new(),
             shown: false,
+            used: false,
         };
         let sources = [
             hit("lease.pdf", "The rent is due on the 5th. The landlord is Meera Pillai."),
@@ -644,6 +687,16 @@ mod tests {
         ];
         let both = "Raghunath asks if the team can come on Monday at 5 pm. Tara is waiting for the logo.";
         assert_eq!(origins("any new messages", both, &chats), [0, 1]);
+    }
+
+    #[test]
+    fn a_draft_names_the_file_with_its_figures() {
+        let hit = |text: &str| Hit { text: text.into(), ..Hit::default() };
+        let sources =
+            vec![hit("Rent 84,500 due 28 March"), hit("Tea 280"), hit("Ends on 28 February 2027. 60 days notice")];
+        let prepared = Prepared { sources, draft: Some("when does it end".into()), ..Prepared::default() };
+        assert_eq!(prepared.used("It ends on 28 February 2027 with 60 days notice."), [2]);
+        assert_eq!(prepared.used("The rent is 84,500 and it ends in 2027."), [0, 2]);
     }
 
     #[test]

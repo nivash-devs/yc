@@ -10,6 +10,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Keeps real conversations, so you can say "make it shorter" or "and what about March"
 - Answers with its sources and shows the real page, so you can check it
 - Shows your pictures right in the chat. It finds them by the text in them, their name, folder or date
+- Magic Reply on Windows. Click into the reply box in WhatsApp, Gmail or another app and tap the right Ctrl twice. It reads the message on the screen and writes the reply right there, with the facts from your files
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
 - Reads your WhatsApp, Discord, Instagram and other chats through [Beeper](https://www.beeper.com), if you connect it. It can only read them
@@ -20,6 +21,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 | Shortcut | Windows | Mac |
 |---|---|---|
 | Open it from anywhere | `Ctrl Shift Space` | `Cmd Shift Space` |
+| Write a reply where the cursor is | right `Ctrl` twice | not yet |
 | Draft a reply to the message you copied | `Ctrl Alt R` | `Cmd Option R` |
 
 It never sends anything by itself.
@@ -65,6 +67,7 @@ The first command tests file reading and the index. The second one asks the ques
 | Keeping the index fresh | `src-tauri/src/core.rs` |
 | Search | `src-tauri/src/search.rs` |
 | Conversations and drafting | `src-tauri/src/chat.rs` |
+| Magic Reply | `src-tauri/src/magic` |
 | Chats from Beeper, read only | `src-tauri/src/beeper.rs` |
 | Notes about the user | `src-tauri/src/memory.rs` |
 | Questions about folders | `src-tauri/src/library.rs` |

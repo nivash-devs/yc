@@ -86,6 +86,9 @@ impl Hits<'_> {
 /// Passages numbered for the model.
 pub fn excerpts(hits: &[Hit], question: &str) -> String {
     let mut text = String::new();
+    // "GST filing" on one invoice is no reason to point at "GST 18%" on another
+    let lines: Vec<_> = hits.iter().map(|hit| matching_lines(&hit.text, question)).collect();
+    let closest = lines.iter().map(|(score, _)| *score).max().unwrap_or(0);
     for (index, hit) in hits.iter().enumerate() {
         let place = if hit.label.is_empty() { String::new() } else { format!(", {}", hit.label) };
         let opening = match hit.opening.as_str() {
@@ -93,7 +96,11 @@ pub fn excerpts(hits: &[Hit], question: &str) -> String {
             start => format!("(The document starts with: {})\n", harmless(start)),
         };
         let name = harmless(&hit.name);
-        let rows = harmless(&spelled_out(&hit.text, question));
+        let mut rows = spelled_out(&hit.text, question);
+        if rows.is_empty() && lines[index].0 == closest {
+            rows = lines[index].1.iter().map(|line| format!("Row in full: {line}\n")).collect();
+        }
+        let rows = harmless(&rows);
         text.push_str(&format!("[{}] {name}{place}\n{opening}{}\n{rows}\n", index + 1, harmless(&hit.text)));
     }
     text
@@ -127,6 +134,46 @@ fn spelled_out(table: &str, question: &str) -> String {
         pairs.map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join(", ")
     };
     best.1.iter().map(|row| format!("Row in full: {}\n", spell(row))).collect()
+}
+
+/// The one line in all the excerpts whose whole name is in the question, to stand right beside it.
+/// Between the excerpts alone small models still take a lookalike.
+pub fn exact_line(hits: &[Hit], question: &str) -> String {
+    let asked = words(question);
+    let lines: Vec<_> = hits.iter().map(|hit| matching_lines(&hit.text, question)).collect();
+    let closest = lines.iter().map(|(score, _)| *score).max().unwrap_or(0);
+    let best = lines.iter().enumerate().filter(|(_, (score, _))| *score == closest);
+    let mut best = best.flat_map(|(index, (_, lines))| lines.iter().map(move |line| (index, line)));
+    match (best.next(), best.next()) {
+        (Some((index, line)), None) => match line.split_once(": ") {
+            Some((name, value)) if words(name).iter().all(|w| asked.contains(w)) => {
+                harmless(&format!("\n(In [{}] the line \"{name}\" says {value})", index + 1))
+            }
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Lines like "GST filing | 12,000" that fit a question best, and how well they fit. Bills are full of
+/// lookalikes such as "GST 18% | 12,960", and small models take the wrong one.
+fn matching_lines(table: &str, question: &str) -> (usize, Vec<String>) {
+    let mut asked = words(question);
+    asked.retain(|w| !FILLER.contains(&w.as_str()));
+    let mut best = (0, Vec::new());
+    for line in table.lines() {
+        let Some((name, value)) = line.split_once(" | ").filter(|(_, value)| !value.contains(" | ")) else { continue };
+        let said = words(name);
+        let score = asked.iter().filter(|w| said.contains(w)).count();
+        if score > best.0 {
+            best = (score, Vec::new());
+        }
+        if score == best.0 && score > 0 {
+            best.1.push(format!("{}: {}", name.trim(), value.trim()));
+        }
+    }
+    // Matching everywhere means the question is not about a certain line
+    if best.1.len() > 4 { (0, Vec::new()) } else { best }
 }
 
 /// The words of a text in lower case, without punctuation. "What's" becomes "whats".
@@ -170,14 +217,16 @@ fn blend(meaning: &[i64], words: &[i64]) -> Vec<i64> {
     ranked.into_iter().map(|(id, _)| id).collect()
 }
 
+/// Words that say nothing about what a question is about
+const FILLER: &[&str] = &[
+    "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "can", "did", "do", "does", "find", "for", "from",
+    "get", "give", "had", "has", "have", "how", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "our",
+    "show", "tell", "that", "the", "their", "there", "this", "to", "was", "we", "were", "what", "what's", "when",
+    "where", "which", "who", "whose", "why", "will", "with", "you", "your",
+];
+
 /// Turns a question into a safe full text query of its meaningful words.
 fn word_query(question: &str) -> Option<String> {
-    const FILLER: &[&str] = &[
-        "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "can", "did", "do", "does", "find", "for",
-        "from", "get", "give", "had", "has", "have", "how", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or",
-        "our", "show", "tell", "that", "the", "their", "there", "this", "to", "was", "we", "were", "what", "what's",
-        "when", "where", "which", "who", "whose", "why", "will", "with", "you", "your",
-    ];
     let words: Vec<String> = question
         .split_whitespace()
         .map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()).replace('"', ""))
@@ -218,6 +267,25 @@ mod tests {
         );
         assert_eq!(spelled_out(table, "what is the electricity"), "");
         assert_eq!(spelled_out("May we talk about it", "in May"), "");
+    }
+
+    #[test]
+    fn lookalike_lines_of_a_bill_are_told_apart() {
+        let bill = "Tax Invoice\nService | Amount (Rs)\nStatutory audit | 60,000\nGST filing | 12,000\nGST 18% | 12,960\nTotal | 84,960";
+        let found = |question| matching_lines(bill, question).1;
+        assert_eq!(found("How much was Kaveri charged for GST filing?"), ["GST filing: 12,000"]);
+        assert_eq!(found("what was the total"), ["Total: 84,960"]);
+        assert_eq!(found("how much GST was on it"), ["GST filing: 12,000", "GST 18%: 12,960"]);
+        assert!(found("who is the landlord").is_empty());
+        let hit = |text: &str| Hit { text: text.into(), ..Hit::default() };
+        let other = "Service | Amount (Rs)\nIncome tax return | 18,000\nGST 18% | 3,240";
+        let text = excerpts(&[hit(other), hit(bill)], "charge for GST filing");
+        assert_eq!(text.matches("Row in full").count(), 1);
+        assert!(text.contains("Row in full: GST filing: 12,000"));
+        let line = |question| exact_line(&[hit(other), hit(bill)], question);
+        assert_eq!(line("charge for GST filing"), "\n(In [2] the line \"GST filing\" says 12,000)");
+        // Two bills have these, and only the user knows which one is meant
+        assert_eq!(line("how much GST"), "");
     }
 
     #[test]

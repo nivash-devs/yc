@@ -161,6 +161,7 @@ fn hit(core: &Core, picture: Picture) -> Result<Hit> {
             modified: picture.modified,
             opening: String::new(),
             shown: true,
+            used: false,
         },
     })
 }

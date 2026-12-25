@@ -2,6 +2,7 @@ import { useState } from "react"
 import * as api from "./api"
 import type { Status } from "./api"
 import { fileName } from "./text"
+import Name from "./Name"
 import { DownloadBar, gigabytes, useDownload } from "./Speed"
 
 type Props = { status: Status; onChange: () => void; onSkip: () => void }
@@ -9,33 +10,37 @@ type Props = { status: Status; onChange: () => void; onSkip: () => void }
 export default function Setup({ status, onChange, onSkip }: Props) {
   const { loading, error, start } = useDownload(onChange)
   const [problem, setProblem] = useState<string | null>(null)
-  const pick = () => api.addFolder().then(onChange, (e) => setProblem(String(e)))
+  const fail = (e: unknown) => setProblem(String(e))
+  const pick = () => api.addFolder().then(onChange, fail)
 
   return (
     <main className="setup">
-      <div>
-        <h1>An assistant that knows your stuff</h1>
-        <p>It reads your files on this computer, answers questions about them and drafts what you need to write. Your files are not uploaded.</p>
+      <div className="setup-steps">
+        <h1>It reads your files, then writes your replies</h1>
+        <p className="soft">All of it happens on this computer. Your files are not uploaded.</p>
+
+        <Name name={status.name} label="What should it call you?" onChange={onChange} onError={fail} />
 
         {!status.modelsReady ? (
-          <>
-            {loading ? (
+          loading ? (
+            <>
               <DownloadBar loading={loading} />
-            ) : (
+              <Folders status={status} pick={pick} />
+            </>
+          ) : (
+            <>
               <button className="primary" onClick={() => start(status.mind)}>
                 Download the AI
               </button>
-            )}
-            <p className="small">
-              {!loading && `One download of ${gigabytes(status.downloads[status.mind])}. `}
-              After that it works without internet.
-            </p>
-            {loading && <Folders status={status} pick={pick} />}
-          </>
+              <p className="small">
+                {gigabytes(status.downloads[status.mind])}, only once. After that it works without internet.
+              </p>
+            </>
+          )
         ) : (
           <>
             <button className="primary" onClick={pick}>
-              Pick a folder
+              Pick a folder to read
             </button>
             <button className="quiet" onClick={onSkip}>
               Start with my chats instead
@@ -48,7 +53,23 @@ export default function Setup({ status, onChange, onSkip }: Props) {
           </p>
         )}
       </div>
+
+      <Example />
     </main>
+  )
+}
+
+/** What it is for, at a glance. */
+function Example() {
+  return (
+    <figure className="example" aria-label="Someone asks when the lease ends, and the reply has the date from the agreement">
+      <p className="lesson-from">Meera</p>
+      <p className="lesson-message">Hi, quick one. When does the office lease end, and how much notice do we have to give?</p>
+      <p className="example-reply">
+        Hi Meera, it ends on 28 February 2027, and we have to give 60 days' notice in writing.
+      </p>
+      <figcaption className="small">From Rent_Agreement.pdf, page 3</figcaption>
+    </figure>
   )
 }
 
@@ -58,7 +79,7 @@ function Folders({ status, pick }: { status: Status; pick: () => void }) {
   if (folders.length === 0) {
     return (
       <>
-        <button onClick={pick}>Pick a folder</button>
+        <button onClick={pick}>Pick a folder to read</button>
         <p className="small">It starts reading while this downloads.</p>
       </>
     )
@@ -66,7 +87,7 @@ function Folders({ status, pick }: { status: Status; pick: () => void }) {
   return (
     <>
       <p className="soft">
-        {progress.reading ? `Reading ${progress.done + 1} of ${progress.total} files` : `${status.counts.files} files read`}
+        {progress.reading ? `Read ${progress.done} of ${progress.total} files` : `${status.counts.files} files read`}
         {" in "}
         {folders.map((folder) => fileName(folder.path)).join(", ")}
       </p>

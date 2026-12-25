@@ -5,6 +5,8 @@ pub mod db;
 pub mod engine;
 pub mod extract;
 pub mod library;
+#[cfg(windows)]
+mod magic;
 pub mod memory;
 pub mod models;
 mod ocr;
@@ -26,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State as Managed};
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -60,6 +63,12 @@ struct Status {
     beeper: Connection,
     search_ready: bool,
     engine_failed: bool,
+    /// What the user wants to be called
+    name: String,
+    /// If Magic Reply is on. Nothing where it does not exist yet.
+    magic: Option<bool>,
+    /// Starts by itself when the computer does
+    at_login: bool,
 }
 
 #[derive(Serialize)]
@@ -72,13 +81,21 @@ struct Downloads {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Answer {
     /// The message is saved. New chats get their id here.
-    Started { chat: i64 },
-    Sources { sources: Vec<Hit> },
+    Started {
+        chat: i64,
+    },
+    Sources {
+        sources: Vec<Hit>,
+    },
     /// The big model has to load first, which takes a moment
     Loading,
-    Text { text: String },
+    Text {
+        text: String,
+    },
     Done,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Serialize, Clone)]
@@ -88,7 +105,7 @@ struct Download {
 }
 
 #[tauri::command]
-async fn status(core: Shared<'_>) -> Reply<Status> {
+async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
     Ok(Status {
         models_ready: core.mind().is_present(&core.paths),
         mind: core.mind().id,
@@ -103,6 +120,12 @@ async fn status(core: Shared<'_>) -> Reply<Status> {
         beeper: core.beeper.state(&core.db).map_err(say)?,
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
+        name: core.db.setting("name").map_err(say)?,
+        #[cfg(windows)]
+        magic: Some(magic::is_on(&core)),
+        #[cfg(not(windows))]
+        magic: None,
+        at_login: app.autolaunch().is_enabled().unwrap_or(false),
     })
 }
 
@@ -207,11 +230,17 @@ async fn write_answer(
         let loader = core.clone();
         tauri::async_runtime::spawn(async move { load_chat(&loader).await }).await??;
     }
-    chat::reply(core, &prepared, |text| {
+    let used = chat::reply(core, &prepared, |text| {
         writing.text.push_str(text);
         let _ = channel.send(Answer::Text { text: text.to_string() });
     })
     .await?;
+    if !used.is_empty() {
+        for place in used {
+            writing.sources[place].used = true;
+        }
+        channel.send(Answer::Sources { sources: writing.sources.clone() })?;
+    }
     if prepared.is_open_reply() {
         // It ran on instructions of its own, so the usual ones are read again before the next question
         let core = core.clone();
@@ -301,8 +330,28 @@ async fn save_memory(core: Shared<'_>, part: String, text: String) -> Reply<()> 
 }
 
 #[tauri::command]
+async fn save_name(core: Shared<'_>, name: String) -> Reply<()> {
+    core.db.save_setting("name", chat::cut(name.trim(), 60)).map_err(say)
+}
+
+#[tauri::command]
+async fn set_magic(core: Shared<'_>, on: bool) -> Reply<()> {
+    core.db.save_setting("magic", if on { "on" } else { "off" }).map_err(say)
+}
+
+#[tauri::command]
+async fn set_at_login(app: AppHandle, on: bool) -> Reply<()> {
+    let starter = app.autolaunch();
+    if on { starter.enable() } else { starter.disable() }.map_err(say)
+}
+
+#[tauri::command]
 async fn learn(core: Shared<'_>, start: bool) -> Reply<()> {
-    if start { core.learner.start() } else { core.learner.stop() }
+    if start {
+        core.learner.start()
+    } else {
+        core.learner.stop()
+    }
     Ok(())
 }
 
@@ -393,12 +442,40 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// Passed when the computer starts the app and not the user.
+const QUIETLY: &str = "--quietly";
+
+/// The icon near the clock. Magic Reply works while the window is closed, so this is the way out.
+#[cfg(windows)]
+fn add_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let mut tray = TrayIconBuilder::new()
+        .tooltip("Local Search")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| if event.id() == "quit" { app.exit(0) } else { show_window(app) })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_autostart::Builder::new().args([QUIETLY]).build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -426,7 +503,20 @@ pub fn run() {
             let _ = app.global_shortcut().register(Shortcut::new(Some(main_key | Modifiers::SHIFT), Code::Space));
             let _ = app.global_shortcut().register(Shortcut::new(Some(main_key | Modifiers::ALT), Code::KeyR));
 
-            warm_up(core.clone());
+            let quietly = std::env::args().any(|a| a == QUIETLY);
+            if !quietly {
+                warm_up(core.clone());
+                if let Some(window) = app.get_webview_window("main") {
+                    window.show()?;
+                }
+            }
+            #[cfg(windows)]
+            {
+                app.manage(magic::Magic::default());
+                add_tray(app)?;
+                // Everything else works without it
+                let _ = magic::listen(app.handle());
+            }
             let handle = app.handle().clone();
             let indexer = core.clone();
             tauri::async_runtime::spawn(async move {
@@ -455,10 +545,22 @@ pub fn run() {
             // The model leaves the memory after a while. It comes back as soon as the user does.
             if let Some(window) = app.get_webview_window("main") {
                 let waker = core.clone();
-                window.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Focused(true)) && waker.engine.chat_state() == State::Off {
+                #[cfg(windows)]
+                let app = app.handle().clone();
+                window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Focused(true) if waker.engine.chat_state() == State::Off => {
                         warm_up(waker.clone());
                     }
+                    #[cfg(windows)]
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if magic::is_on(&waker) {
+                            api.prevent_close();
+                            magic::stay(&app);
+                        } else {
+                            app.exit(0);
+                        }
+                    }
+                    _ => {}
                 });
             }
             tauri::async_runtime::spawn(async move {
@@ -496,7 +598,10 @@ pub fn run() {
             open_file,
             show_in_folder,
             waiting,
-            use_mind
+            use_mind,
+            save_name,
+            set_magic,
+            set_at_login
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

@@ -78,8 +78,8 @@
       <div class="views">
         <div class="view" id="view-start" hidden>
           <div class="chat start">
-            <h2>Ask, or let it write for you</h2>
-            <p class="soft">It has read your files, so “when does the rent agreement end” and “draft a mail to the landlord about it” both work.</p>
+            <h2>Good morning, Arvind</h2>
+            <p class="soft">It has read 14 files. All of it stays on this computer.</p>
             <div class="starters">
               <button type="button" data-view="lease">When does the rent agreement end?</button>
               <button type="button" data-view="mail">Draft a mail to the landlord</button>
@@ -220,20 +220,20 @@
 
   <section class="wrap reply" id="reply">
     <div class="reply-head">
-      <h2>Copy a message, press three keys, get the reply</h2>
-      <p>It looks up what the message asks about and writes back. You read it, change it if you like, and send it yourself. It never sends anything on its own.</p>
+      <h2><span class="only-windows">Tap twice, and the reply is in the box</span><span class="only-mac">Copy a message, press three keys, get the reply</span></h2>
+      <p><span class="only-windows">Click into the reply box in WhatsApp, Gmail or another app and tap the right Ctrl key twice. It reads the message on your screen, looks up what it asks about and writes the reply where your cursor is.</span><span class="only-mac">It looks up what the message asks about and writes back.</span> You read it, change it if you like, and send it yourself. It never sends anything on its own.</p>
     </div>
     <div class="flow">
       <div class="step">
-        <p class="small">The message you copied</p>
+        <p class="small"><span class="only-windows">The message on your screen</span><span class="only-mac">The message you copied</span></p>
         <p class="message">Hi Arvind, how much is the rent again and when is it due? Also, who pays for the lift? Meera</p>
       </div>
       <button class="keys" type="button" id="press" aria-label="Draft the reply again">
-        <span class="only-windows"><kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>R</kbd></span>
+        <span class="only-windows"><kbd>Ctrl</kbd><kbd>Ctrl</kbd></span>
         <span class="only-mac"><kbd>Cmd</kbd><kbd>Option</kbd><kbd>R</kbd></span>
       </button>
       <div class="step draft">
-        <p class="small">The draft</p>
+        <p class="small"><span class="only-windows">What it writes</span><span class="only-mac">The draft</span></p>
         <div class="answer" id="draft">
           <p>Hi Meera,</p>
           <p>The rent is Rs 84,500 and it is due by the 5th of every month. The agreement says the landlord pays for lift maintenance.</p>

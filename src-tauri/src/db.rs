@@ -28,7 +28,7 @@ pub struct Stamp {
     pub failed: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub chunk_id: i64,
@@ -45,6 +45,9 @@ pub struct Hit {
     /// A picture the user asked to see
     #[serde(default)]
     pub shown: bool,
+    /// A draft took a fact from here. Drafts have no [1] marks that could say so.
+    #[serde(default)]
+    pub used: bool,
 }
 
 /// A picture file, with its first passage if there is text in it.
@@ -497,6 +500,7 @@ impl Db {
                     modified: r.get(7)?,
                     opening: r.get(8)?,
                     shown: false,
+                    used: false,
                 })
             })
             .optional()?)
