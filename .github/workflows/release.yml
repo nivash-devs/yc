@@ -13,10 +13,10 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            file: Local-Search-Windows.exe
+            file: Ardent-Windows.exe
             made: src-tauri/target/release/bundle/nsis/*.exe
           - os: macos-15
-            file: Local-Search-Mac.dmg
+            file: Ardent-Mac.dmg
             made: src-tauri/target/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
     defaults:
@@ -63,4 +63,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" files/* --title "Local Search ${GITHUB_REF_NAME#v}" --notes-file RELEASE.md
+          gh release create "$GITHUB_REF_NAME" files/* --title "Ardent ${GITHUB_REF_NAME#v}" --notes-file RELEASE.md

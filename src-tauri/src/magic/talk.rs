@@ -1,6 +1,7 @@
 //! A chat app shows what the user wrote on the right and what the others wrote on the left. That tells who said what,
 //! which no app says in words.
 use super::screen::is_clock;
+use crate::messages::{ME, Message};
 
 /// A piece of text and where it stands, from the left edge of the screen.
 #[derive(Clone, Debug, Default)]
@@ -12,9 +13,11 @@ pub struct Line {
     pub over: i32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said {
     pub is_user: bool,
+    /// The writer, where more than one other person writes
+    pub who: Option<String>,
     pub text: String,
 }
 
@@ -54,7 +57,7 @@ pub fn messages(lines: &[Line], (left, right): (i32, i32)) -> Vec<Said> {
     let said = found.into_iter().filter_map(|(from, to, text)| {
         let (before, after) = (from - left, right - to);
         let is_user = before > room && before * 2 > after * 3;
-        (is_user || after > room && after * 2 > before * 3).then_some(Said { is_user, text })
+        (is_user || after > room && after * 2 > before * 3).then_some(Said { is_user, text, who: None })
     });
     let mut said: Vec<Said> = said.collect();
     // A mail has times too, but its text goes from one side to the other
@@ -66,6 +69,17 @@ pub fn messages(lines: &[Line], (left, right): (i32, i32)) -> Vec<Said> {
         said.remove(0);
     }
     said.split_off(said.len().saturating_sub(NEWEST))
+}
+
+/// The messages a chat app names itself, which is better than guessing by the side they stand on.
+pub fn from_app(is_direct: bool, messages: Vec<Message>) -> Vec<Said> {
+    let newest = messages.len().saturating_sub(NEWEST);
+    let said = messages.into_iter().skip(newest).map(|m| {
+        let is_user = m.sender == ME;
+        let first = m.sender.split_whitespace().next().map(str::to_string);
+        Said { is_user, who: first.filter(|_| !is_user && !is_direct), text: m.text }
+    });
+    said.collect()
 }
 
 /// Numbers and marks that stand next to the name of someone who is not saved.
@@ -81,7 +95,11 @@ pub fn unanswered(said: &[Said]) -> &[Said] {
 
 /// The way the model gets to see it.
 pub fn written_out(said: &[Said]) -> String {
-    let lines = said.iter().map(|s| format!("{}: {}", if s.is_user { "You" } else { "Them" }, shortened(&s.text)));
+    let line = |s: &Said| {
+        let who = s.who.as_ref().map(|w| format!("{w} ")).unwrap_or_default();
+        format!("{}: {who}{}", if s.is_user { "You" } else { "Them" }, shortened(&s.text))
+    };
+    let lines = said.iter().map(line);
     lines.collect::<Vec<_>>().join("\n")
 }
 

@@ -2,23 +2,23 @@
 # Installs the finished app like a user would, starts it and removes it again. Args: the installer
 set -euo pipefail
 installer="$1"
-export LOCAL_SEARCH_DATA="$(mktemp -d)"
+export ARDENT_DATA="$(mktemp -d)"
 
 if [[ "$(uname)" == Darwin ]]; then
   disk="$(mktemp -d)"
   hdiutil attach "$installer" -nobrowse -mountpoint "$disk"
-  rm -rf "/Applications/Local Search.app"
-  cp -R "$disk/Local Search.app" /Applications/
+  rm -rf "/Applications/Ardent.app"
+  cp -R "$disk/Ardent.app" /Applications/
   hdiutil detach "$disk"
-  codesign --verify --deep --strict --verbose=2 "/Applications/Local Search.app"
-  engine="/Applications/Local Search.app/Contents/Resources/engine/llama/llama-server"
-  app="/Applications/Local Search.app/Contents/MacOS/local-search"
+  codesign --verify --deep --strict --verbose=2 "/Applications/Ardent.app"
+  engine="/Applications/Ardent.app/Contents/Resources/engine/llama/llama-server"
+  app="/Applications/Ardent.app/Contents/MacOS/ardent"
 else
-  LOCAL_SEARCH_DATA="$(cygpath -w "$LOCAL_SEARCH_DATA")"
+  ARDENT_DATA="$(cygpath -w "$ARDENT_DATA")"
   MSYS_NO_PATHCONV=1 "$installer" /S
-  place="$(cygpath "$LOCALAPPDATA")/Local Search"
+  place="$(cygpath "$LOCALAPPDATA")/Ardent"
   engine="$place/engine/llama/llama-server.exe"
-  app="$place/local-search.exe"
+  app="$place/ardent.exe"
 fi
 
 "$engine" --version
@@ -26,13 +26,13 @@ fi
 running=$!
 sleep 20
 kill -0 "$running" || { echo "The app closed by itself"; exit 1; }
-ls "$LOCAL_SEARCH_DATA"
-test -f "$LOCAL_SEARCH_DATA/index.db"
+ls "$ARDENT_DATA"
+test -f "$ARDENT_DATA/index.db"
 kill "$running"
 wait "$running" || true
 
 if [[ "$(uname)" == Darwin ]]; then
-  rm -rf "/Applications/Local Search.app"
+  rm -rf "/Applications/Ardent.app"
 else
   sleep 2
   MSYS_NO_PATHCONV=1 "$place/uninstall.exe" /S

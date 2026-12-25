@@ -1,5 +1,5 @@
 //! Conversations. Every message gets what the user's files, folders and memory say about it.
-use crate::beeper;
+use crate::messages;
 use crate::core::Core;
 use crate::db::{Db, Hit};
 use crate::library;
@@ -193,15 +193,15 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
             None => message.to_string(),
         };
         // Someone's newest messages matter most when the user wants to answer them
-        for passage in beeper::newest(&core.db, &question)? {
+        for passage in messages::newest(&core.db, &question)? {
             sources.extend(core.db.hit(passage)?);
         }
-        if writing && let Some(asked) = beeper::unanswered(&core.db, &question)? {
+        if writing && let Some(asked) = messages::unanswered(&core.db, &question)? {
             if undirected && open.is_none() {
                 open = Some(Open::new(&asked, true));
             }
             unanswered = format!("\n\nThe message to answer:\n{}", search::harmless(&asked));
-        } else if !writing && let Some(list) = beeper::waiting(&core.db, &question)? {
+        } else if !writing && let Some(list) = messages::waiting(&core.db, &question)? {
             unanswered = format!(
                 "\n\nThese people wrote last and have no answer yet. Name every one of them with everything they asked.\n{}",
                 search::harmless(&list)
@@ -226,8 +226,8 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
         }
         // A reply must not tell one person what another one wrote
         if undirected {
-            let chat = beeper::named_chat(&core.db, &question)?;
-            sources.retain(|s| !s.path.starts_with("beeper:") || Some(&s.path) == chat.as_ref());
+            let chat = messages::named_chat(&core.db, &question)?;
+            sources.retain(|s| !s.path.starts_with(messages::PREFIX) || Some(&s.path) == chat.as_ref());
         }
         if let Some(last) = follows {
             for source in cited(last).into_iter().filter(|s| !s.text.is_empty()).take(CARRIED) {
@@ -286,7 +286,7 @@ fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -
         return Ok(Prepared { messages: reaction(&open, facts), open: Some(open), ..Prepared::default() });
     }
     // The message itself is not a source for its answer
-    sources.retain(|s| !s.path.starts_with("beeper:") || !s.text.contains(facts.as_str()));
+    sources.retain(|s| !s.path.starts_with(messages::PREFIX) || !s.text.contains(facts.as_str()));
     let mut rules = OPEN_REPLY.to_string();
     let told = core.db.memory("told")?;
     if !told.trim().is_empty() {
@@ -407,7 +407,7 @@ fn origins(asked: &str, answer: &str, sources: &[Hit]) -> Vec<usize> {
         let mut best = (0, 0);
         for (i, text) in texts.iter().enumerate() {
             let new_chat =
-                sources[i].path.starts_with("beeper:") && found.iter().all(|f| sources[*f].path != sources[i].path);
+                sources[i].path.starts_with(messages::PREFIX) && found.iter().all(|f| sources[*f].path != sources[i].path);
             let score = facts.iter().filter(|w| text.contains(w)).map(weight).sum();
             if score > best.0 && (found.is_empty() || new_chat) {
                 best = (score, i);
@@ -702,7 +702,7 @@ mod tests {
             chunk_id: 0,
             file_id: 0,
             name: name.into(),
-            path: if name.contains('.') { name.into() } else { format!("beeper:{name}") },
+            path: if name.contains('.') { name.into() } else { format!("chat:{name}") },
             page: None,
             label: String::new(),
             text: text.into(),

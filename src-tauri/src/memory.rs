@@ -26,7 +26,7 @@ const REST_DURING: Duration = Duration::from_secs(60);
 
 /// Whether a file was learned. A chat changes all the time, so once a week is enough for it.
 const LEARNED: &str = "l.path = f.path AND (l.modified = f.modified
-    OR (f.path LIKE 'beeper:%' AND l.modified > f.modified - 604800000))";
+    OR (f.path LIKE 'chat:%' AND l.modified > f.modified - 604800000))";
 
 /// Most photos have none, so there is nothing to learn from them
 const HAS_TEXT: &str = "EXISTS (SELECT 1 FROM chunks WHERE file_id = f.id)";
@@ -267,7 +267,7 @@ impl Db {
             "SELECT f.path, f.name, f.modified,
                     (SELECT group_concat(text, char(10)) FROM (SELECT text FROM
                         (SELECT id, text FROM chunks WHERE file_id = f.id
-                         ORDER BY CASE WHEN f.path LIKE 'beeper:%' THEN -id ELSE id END LIMIT 3) ORDER BY id))
+                         ORDER BY CASE WHEN f.path LIKE 'chat:%' THEN -id ELSE id END LIMIT 3) ORDER BY id))
              FROM files f LEFT JOIN learned l ON {LEARNED}
              WHERE f.error IS NULL AND {HAS_TEXT} AND l.path IS NULL ORDER BY f.modified DESC, f.id LIMIT 1"
         ))?;
@@ -377,6 +377,7 @@ mod rest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock::Key;
     use std::path::Path;
 
     fn learned(db: &Db, path: &str, useful: bool) {
@@ -386,7 +387,7 @@ mod tests {
 
     #[test]
     fn facts_are_remembered_once() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
+        let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
         db.remember("my exam is on 4 March").unwrap();
         db.remember("My exam is on 4 March").unwrap();
         db.remember("I hate hashtags").unwrap();
@@ -395,7 +396,7 @@ mod tests {
 
     #[test]
     fn removing_a_folder_forgets_what_it_taught() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
+        let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
         learned(&db, "a/one", true);
         learned(&db, "a/scrap", false);
         learned(&db, "b/two", true);
@@ -414,7 +415,7 @@ mod tests {
 
     #[test]
     fn chats_keep_their_answers() {
-        let db = Db::open(Path::new(":memory:")).unwrap();
+        let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
         let (chat, first) = db.add_turn(None, "When does\nthe lease end?").unwrap();
         db.save_answer(first, "In February [1].", &[]).unwrap();
         db.add_turn(Some(chat), "and the rent?").unwrap();

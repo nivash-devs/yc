@@ -218,6 +218,7 @@ const POLITE: &[&str] = &[
     "i need you to",
     "jarvis",
     "local search",
+    "ardent",
     "quickly",
     "now",
 ];

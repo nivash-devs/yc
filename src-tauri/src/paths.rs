@@ -1,3 +1,4 @@
+use crate::lock::Key;
 use std::path::{Path, PathBuf};
 
 /// Where the app keeps its data and finds its bundled engine.
@@ -5,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub struct Paths {
     pub data: PathBuf,
     pub engine: PathBuf,
+    pub key: Key,
     model_dirs: Vec<PathBuf>,
 }
 
@@ -17,13 +19,15 @@ impl Paths {
             model_dirs.push(project.join("models"));
         }
         let engine = bundled.unwrap_or_else(|| project.join("engine"));
-        Self { data, engine, model_dirs }
+        let key = Key::of(&data);
+        Self { data, engine, key, model_dirs }
     }
 
-    /// For tests that must not start the AI.
+    /// For tests that must not start the AI or fill the password store.
     pub fn without_models(data: PathBuf) -> Self {
         let mut paths = Self::new(data, None);
         paths.model_dirs.truncate(1);
+        paths.key = Key::for_tests();
         paths
     }
 

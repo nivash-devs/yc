@@ -7,8 +7,7 @@ const HAS_PICTURE = /\.(pdf|png|jpe?g|webp|bmp|tiff?)$/i
 type Props = { hit: Hit; onClose: () => void; onError: (error: unknown) => void }
 
 export default function Preview({ hit, onClose, onError }: Props) {
-  // Chats are not files, so there is nothing to open
-  const file = !hit.path.startsWith("beeper:")
+  const file = !api.isChat(hit.path)
   const visual = file && HAS_PICTURE.test(hit.name)
   const [picture, setPicture] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)

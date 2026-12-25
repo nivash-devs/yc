@@ -1,0 +1,284 @@
+import { useCallback, useEffect, useState } from "react"
+import * as api from "./api"
+import type { AppState, Known, Pick, Reading } from "./api"
+import { Bar } from "./Sidebar"
+
+type Props = { reading: Reading; onChange: () => void; onError: (error: unknown) => void }
+
+const some = (count: number, thing: string) => `${count.toLocaleString()} ${thing}${count === 1 ? "" : "s"}`
+
+/** "Read my WhatsApp" and the like, with a switch for each app. */
+export default function Apps({ reading, onChange, onError }: Props) {
+  const [apps, setApps] = useState<AppState[]>([])
+  const [known, setKnown] = useState<Known[]>([])
+  const [picking, setPicking] = useState<{ app: AppState; chats: Pick[] } | null>(null)
+
+  const load = useCallback(
+    () =>
+      Promise.all([api.apps(), api.knownChats()]).then(([nextApps, nextKnown]) => {
+        setApps(nextApps)
+        setKnown(nextKnown)
+      }, onError),
+    [onError],
+  )
+  useEffect(() => {
+    load()
+    const timer = window.setInterval(load, 4000)
+    return () => window.clearInterval(timer)
+  }, [load, reading.state])
+
+  const act = (work: Promise<unknown>) => work.then(load, onError).then(onChange)
+  const busy = ["looking", "reading", "paused"].includes(reading.state)
+
+  const read = async (app: AppState) => {
+    // Only a chat app that goes through its chats by itself has something to pick
+    if (!app.opens || app.isMail || app.fromFiles) return act(api.readApp(app.name, [], []))
+    try {
+      const chats = await api.appChats(app.name)
+      setPicking({ app, chats })
+    } catch (error) {
+      onError(error)
+    }
+  }
+
+  return (
+    <div className="panel">
+      <h1>Your chats and mail</h1>
+      <p className="soft">
+        Open an app, press the button, and it reads your messages from the window. It never sends anything, and what it
+        reads is stored locked on this computer.
+      </p>
+
+      <Now reading={reading} onStop={() => act(api.stopReading())} />
+
+      {picking ? (
+        <Picker
+          app={picking.app}
+          chats={picking.chats}
+          onCancel={() => setPicking(null)}
+          onRead={(chats, never) => {
+            setPicking(null)
+            act(api.readApp(picking.app.name, chats, never))
+          }}
+        />
+      ) : (
+        <ul className="apps">
+          {apps.map((app) => (
+            <li key={app.name}>
+              <div>
+                <h2>{app.name}</h2>
+                <p className="soft">{about(app)}</p>
+              </div>
+              {app.read > 0 && (
+                <label className="switch small">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={app.on}
+                    onChange={(event) => act(api.switchApp(app.name, event.target.checked))}
+                  />
+                  Keep up to date
+                </label>
+              )}
+              <button disabled={busy || !(app.isOpen || app.fromFiles)} onClick={() => read(app)}>
+                {app.read > 0 ? "Read again" : `Read my ${app.name}`}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!picking && known.length > 0 && <Stored known={known} act={act} />}
+    </div>
+  )
+}
+
+function about(app: AppState) {
+  const has =
+    app.messages > 0 ? `${some(app.messages, "message")} from ${some(app.chats, app.isMail ? "mail" : "chat")}` : ""
+  if (has) return has
+  if (app.fromFiles) return "Read straight from this computer"
+  if (!app.isOpen) return app.site ? "Open the app or its website first" : "Open the app first"
+  return app.opens ? "Open and ready" : "It saves the chats you open and scroll through yourself"
+}
+
+/** What it is doing at the moment. */
+function Now({ reading, onStop }: { reading: Reading; onStop: () => void }) {
+  const { app, state, done, total, messages, text } = reading
+  if (!state) return null
+  if (state === "failed") {
+    return (
+      <p className="error reading" role="alert">
+        {text}
+      </p>
+    )
+  }
+  if (state === "done") {
+    return (
+      <p className="reading" role="status">
+        {app} is read. {messages > 0 ? some(messages, "new message") : "Nothing new"}
+      </p>
+    )
+  }
+  return (
+    <section className="reading" role="status">
+      <div>
+        <p>
+          {state === "looking" && `Looking through your chats in ${app}`}
+          {state === "reading" &&
+            (total > 0 ? `${done} of ${some(total, "chat")} in ${app}` : `${some(done, "mail")} in ${app}`)}
+          {state === "paused" && `Paused at ${done} of ${some(total, "chat")}`}
+        </p>
+        {total > 0 && <Bar value={done / total} />}
+        <p className="small ellipsis">
+          {state === "paused"
+            ? "It goes on once you leave the mouse alone for 15 seconds"
+            : text || "Leave the mouse alone while it reads"}
+        </p>
+      </div>
+      {state !== "looking" && <button onClick={onStop}>Stop</button>}
+    </section>
+  )
+}
+
+type PickerProps = {
+  app: AppState
+  chats: Pick[]
+  onRead: (chats: string[], never: string[]) => void
+  onCancel: () => void
+}
+
+/** Unread chats start without a tick, because opening one marks it as read. */
+function Picker({ app, chats, onRead, onCancel }: PickerProps) {
+  const [picked, setPicked] = useState(() => new Set(chats.filter((c) => !c.unread && !c.never).map((c) => c.title)))
+  const [never, setNever] = useState(() => new Set(chats.filter((c) => c.never).map((c) => c.title)))
+  const open = chats.filter((c) => !never.has(c.title))
+  const flip = (set: Set<string>, title: string) => {
+    const next = new Set(set)
+    if (!next.delete(title)) next.add(title)
+    return next
+  }
+  const all = open.length > 0 && open.every((c) => picked.has(c.title))
+  const count = open.filter((c) => picked.has(c.title)).length
+
+  return (
+    <section className="picker">
+      <header>
+        <label className="tick">
+          <input
+            type="checkbox"
+            checked={all}
+            onChange={() => setPicked(new Set(all ? [] : open.map((c) => c.title)))}
+          />
+          All {some(open.length, "chat")}
+        </label>
+        <button onClick={onCancel}>Cancel</button>
+        <button
+          className="primary"
+          disabled={count === 0}
+          onClick={() =>
+            onRead(
+              open.filter((c) => picked.has(c.title)).map((c) => c.title),
+              [...never],
+            )
+          }
+        >
+          Read {some(count, "chat")}
+        </button>
+      </header>
+      <ul>
+        {chats.map((chat) => {
+          const left = never.has(chat.title)
+          return (
+            <li key={chat.title}>
+              <label className={left ? "tick soft" : "tick"}>
+                <input
+                  type="checkbox"
+                  disabled={left}
+                  checked={!left && picked.has(chat.title)}
+                  onChange={() => setPicked(flip(picked, chat.title))}
+                />
+                <span className="ellipsis">{chat.title}</span>
+              </label>
+              {chat.unread && !left && <span className="small">Unread, reading it marks it as read</span>}
+              <button className="quiet" onClick={() => setNever(flip(never, chat.title))}>
+                {left ? "Allow" : "Never read"}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      <p className="small">
+        {app.name} comes to the front and the mouse moves by itself. Touch the mouse and it stops at once.
+      </p>
+    </section>
+  )
+}
+
+type StoredProps = { known: Known[]; act: (work: Promise<unknown>) => void }
+
+/** Everything that is stored, so it can be forgotten again. */
+function Stored({ known, act }: StoredProps) {
+  const [open, setOpen] = useState(false)
+  const [sure, setSure] = useState("")
+  const [find, setFind] = useState("")
+  const apps = [...new Set(known.map((k) => k.app))]
+  const shown = known.filter((k) => k.title.toLowerCase().includes(find.trim().toLowerCase()))
+
+  if (!open) {
+    return (
+      <button className="more" onClick={() => setOpen(true)}>
+        See or forget what is stored
+      </button>
+    )
+  }
+  return (
+    <section className="stored">
+      <h2>Stored on this computer</h2>
+      <div className="row">
+        {apps.map((app) => (
+          <button
+            key={app}
+            onClick={() => {
+              if (sure !== app) return setSure(app)
+              setSure("")
+              act(api.forgetApp(app))
+            }}
+          >
+            {sure === app ? `Click again to forget ${app}` : `Forget ${app}`}
+          </button>
+        ))}
+      </div>
+      <input
+        value={find}
+        placeholder="Find a chat"
+        aria-label="Find a chat"
+        onChange={(e) => setFind(e.target.value)}
+      />
+      <ul>
+        {shown.slice(0, 200).map((chat) => (
+          <li key={chat.id}>
+            <p className="ellipsis">
+              {chat.title}{" "}
+              <span className="small">{`${chat.app}, ${chat.never ? "never read" : some(chat.messages, "message")}`}</span>
+            </p>
+            {chat.never ? (
+              <button className="quiet" onClick={() => act(api.allowChat(chat.id))}>
+                Allow again
+              </button>
+            ) : (
+              <>
+                <button className="quiet" onClick={() => act(api.forgetChat(chat.id, false))}>
+                  Forget
+                </button>
+                <button className="quiet" onClick={() => act(api.forgetChat(chat.id, true))}>
+                  Forget and never read
+                </button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}

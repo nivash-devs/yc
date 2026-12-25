@@ -1,4 +1,5 @@
 import { useState } from "react"
+import * as api from "./api"
 import type { Hit, Turn } from "./api"
 import Pictures from "./Pictures"
 import { citedSources, withCitations, withoutCitations, withoutMadeUp } from "./text"
@@ -72,7 +73,7 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
               key={sources[i].chunkId}
               className={open === sources[i] ? "source open" : "source"}
               onClick={() => onOpen(sources[i])}
-              title={sources[i].path.startsWith("beeper:") ? sources[i].name : sources[i].path}
+              title={api.isChat(sources[i].path) ? sources[i].name : sources[i].path}
             >
               {named.length > 0 && <span className="number">{place + 1}</span>}
               <span className="ellipsis">{sources[i].name}</span>

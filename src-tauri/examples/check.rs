@@ -4,7 +4,7 @@
 //!
 //! The folder holds `files` and `questions.json`. The index is kept between runs.
 //! A part like 1/3 runs every third question. Use `search` in its place to score only the search, which is quick.
-use local_search_lib::{chat, core::Core, models, models::Mind, paths::Paths};
+use ardent_lib::{chat, core::Core, models, models::Mind, paths::Paths};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Instant;

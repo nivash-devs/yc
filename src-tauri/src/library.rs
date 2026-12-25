@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn the_named_folder_is_described() {
-        let root = std::env::temp_dir().join(format!("local-search-library-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ardent-library-{}", std::process::id()));
         let reels = root.join("my reels");
         std::fs::create_dir_all(reels.join("drafts")).unwrap();
         std::fs::create_dir_all(root.join("bills")).unwrap();
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn junk_is_explained_and_not_mixed_with_real_files() {
-        let root = std::env::temp_dir().join(format!("local-search-junk-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ardent-junk-{}", std::process::id()));
         for folder in ["app/node_modules/files/deep", "target", "work"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }

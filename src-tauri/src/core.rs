@@ -1,4 +1,4 @@
-use crate::beeper::Beeper;
+use crate::apps::reader::Reader;
 use crate::db::{CRASHED, Db};
 use crate::engine::{Engine, State};
 use crate::extract;
@@ -20,7 +20,7 @@ pub struct Core {
     pub db: Db,
     pub engine: Engine,
     pub learner: Learner,
-    pub beeper: Beeper,
+    pub reader: Reader,
     /// The model that writes
     mind: Mutex<&'static Mind>,
     progress: Mutex<Progress>,
@@ -75,7 +75,7 @@ impl Drop for AskGuard<'_> {
 
 impl Core {
     pub fn new(paths: Paths) -> Result<Arc<Self>> {
-        let db = Db::open(&paths.database())?;
+        let db = Db::open(&paths.database(), &paths.key)?;
         db.restore_chats()?;
         let mind = Mind::chosen(&db.setting("mind")?, &paths);
         Ok(Arc::new(Self {
@@ -84,7 +84,7 @@ impl Core {
             mind: Mutex::new(mind),
             paths,
             learner: Learner::default(),
-            beeper: Beeper::new()?,
+            reader: Reader::default(),
             progress: Mutex::default(),
             generation: AtomicU64::new(0),
             wake: Notify::new(),

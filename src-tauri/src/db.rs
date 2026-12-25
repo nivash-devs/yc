@@ -1,5 +1,6 @@
-use crate::beeper;
 use crate::extract::{Kind, Section, kind_of};
+use crate::lock::Key;
+use crate::messages;
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -83,11 +84,11 @@ pub struct Counts {
 }
 
 impl Db {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, key: &Key) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let connection = Connection::open(path)?;
+        let connection = crate::lock::open(path, key)?;
         connection
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         // These cannot be rebuilt from the files, so they outlive a change of VERSION
@@ -108,22 +109,26 @@ impl Db {
                  sources TEXT NOT NULL DEFAULT '[]'
              );
              CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id);
-             CREATE TABLE IF NOT EXISTS beeper_chats (
+             CREATE TABLE IF NOT EXISTS talks (
                  id TEXT PRIMARY KEY,
                  title TEXT NOT NULL,
-                 network TEXT NOT NULL,
-                 activity TEXT NOT NULL DEFAULT '',
+                 app TEXT NOT NULL,
                  direct INTEGER NOT NULL DEFAULT 0,
-                 quiet INTEGER NOT NULL DEFAULT 0
+                 quiet INTEGER NOT NULL DEFAULT 0,
+                 never INTEGER NOT NULL DEFAULT 0,
+                 seen INTEGER NOT NULL DEFAULT 0,
+                 face TEXT
              );
-             CREATE TABLE IF NOT EXISTS beeper_messages (
-                 chat_id TEXT NOT NULL REFERENCES beeper_chats(id) ON DELETE CASCADE,
+             CREATE TABLE IF NOT EXISTS messages (
+                 chat_id TEXT NOT NULL REFERENCES talks(id) ON DELETE CASCADE,
                  id TEXT NOT NULL,
                  time INTEGER NOT NULL,
                  sender TEXT NOT NULL,
                  text TEXT NOT NULL,
+                 picture TEXT,
                  PRIMARY KEY (chat_id, id)
              ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS messages_time ON messages(chat_id, time);
              CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, text TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS learned (
                  path TEXT PRIMARY KEY,
@@ -134,15 +139,6 @@ impl Db {
                  noted INTEGER NOT NULL
              );",
         )?;
-        // Chats that were read before the app asked for these
-        let columns: i64 =
-            connection.query_row("SELECT count(*) FROM pragma_table_info('beeper_chats')", [], |r| r.get(0))?;
-        if columns < 6 {
-            connection.execute_batch(
-                "ALTER TABLE beeper_chats ADD COLUMN direct INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE beeper_chats ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;",
-            )?;
-        }
         let version: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != VERSION {
             connection.execute_batch(&format!(
@@ -177,6 +173,7 @@ impl Db {
                  COMMIT;"
             ))?;
         }
+        crate::messages::take_over(&connection)?;
         // Older versions counted a photo without text as a problem
         for ending in ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] {
             connection.execute(
@@ -249,12 +246,39 @@ impl Db {
         self.lock().execute("DELETE FROM folders WHERE path = ?1", [path])?;
         let folders = self.folders()?;
         let covered = |file: &str| folders.iter().any(|folder| Path::new(file).starts_with(folder));
-        self.forget(|path| path.starts_with(beeper::PREFIX) || covered(path))?;
+        self.forget(|path| path.starts_with(messages::PREFIX) || covered(path))?;
         for (file, stamp) in self.stamps()? {
             if !covered(&file) {
                 self.remove_file(stamp.id)?;
             }
         }
+        Ok(())
+    }
+
+    /// Leaves nothing behind but the settings.
+    pub fn forget_everything(&self) -> Result<()> {
+        let db = self.lock();
+        db.execute_batch(
+            "PRAGMA secure_delete = ON;
+             BEGIN;
+             DELETE FROM chunks_fts;
+             DELETE FROM files;
+             DELETE FROM folders;
+             DELETE FROM reading;
+             DELETE FROM turns;
+             DELETE FROM chats;
+             DELETE FROM messages;
+             DELETE FROM talks;
+             DELETE FROM memory;
+             DELETE FROM learned;
+             DELETE FROM settings WHERE name IN ('name', 'reads');
+             COMMIT;
+             VACUUM;
+             PRAGMA wal_checkpoint(TRUNCATE);
+             PRAGMA secure_delete = OFF;",
+        )?;
+        drop(db);
+        self.vectors.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 
@@ -284,7 +308,7 @@ impl Db {
             "SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1
              FROM files WHERE path NOT LIKE ?2 || '%'",
         )?;
-        let rows = query.query_map([CRASHED, beeper::PREFIX], |r| {
+        let rows = query.query_map([CRASHED, messages::PREFIX], |r| {
             Ok((r.get(0)?, Stamp { id: r.get(1)?, modified: r.get(2)?, size: r.get(3)?, failed: r.get(4)? }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -390,7 +414,7 @@ impl Db {
                     (SELECT count(*) FROM files WHERE error IS NOT NULL),
                     (SELECT count(*) FROM chunks),
                     (SELECT count(*) FROM chunks) - (SELECT count(*) FROM chunks WHERE embedding IS NULL)",
-            [beeper::PREFIX],
+            [messages::PREFIX],
             |r| Ok(Counts { files: r.get(0)?, problems: r.get(1)?, chunks: r.get(2)?, embedded: r.get(3)? }),
         )?)
     }

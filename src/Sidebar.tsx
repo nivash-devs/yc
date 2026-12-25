@@ -3,7 +3,7 @@ import * as api from "./api"
 import type { Chat, Problem, Status } from "./api"
 import { fileName } from "./text"
 
-export type View = "chat" | "magic" | "memory" | "connect" | "speed"
+export type View = "chat" | "magic" | "memory" | "apps" | "speed"
 
 type Props = {
   status: Status
@@ -56,9 +56,8 @@ export default function Sidebar(props: Props) {
         <Tab view="memory" current={view} onView={onView}>
           What it knows about you
         </Tab>
-        <Tab view="connect" current={view} onView={onView}>
-          {status.beeper.connected ? "Your chats" : "Connect your chats"}
-          {status.beeper.connected && status.beeper.error && <span className="error"> needs a look</span>}
+        <Tab view="apps" current={view} onView={onView}>
+          {status.people > 0 ? "Your chats" : "Read my chats"}
         </Tab>
         <Tab view="speed" current={view} onView={onView}>
           Speed

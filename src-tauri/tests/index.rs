@@ -1,6 +1,7 @@
 //! Follows files through being added, changed and removed. Needs no AI models.
-use local_search_lib::db::Db;
-use local_search_lib::extract::Section;
+use ardent_lib::db::Db;
+use ardent_lib::extract::Section;
+use ardent_lib::lock::Key;
 
 fn section(text: &str) -> Section {
     Section { page: Some(1), label: "Page 1".into(), text: text.into() }
@@ -8,10 +9,10 @@ fn section(text: &str) -> Section {
 
 #[test]
 fn files_can_be_added_changed_and_removed() {
-    let folder = std::env::temp_dir().join(format!("local-search-index-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ardent-index-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let path = folder.join("index.db");
-    let db = Db::open(&path).unwrap();
+    let db = Db::open(&path, &Key::for_tests()).unwrap();
 
     db.save_file("/a/rent_deed.pdf", "rent_deed.pdf", 1, 10, &Ok(vec![section("monthly salaries"), section("other")])).unwrap();
     db.save_file("/a/bad.pdf", "bad.pdf", 1, 10, &Err("damaged".into())).unwrap();
@@ -27,7 +28,7 @@ fn files_can_be_added_changed_and_removed() {
 
     // Everything survives a restart
     drop(db);
-    let db = Db::open(&path).unwrap();
+    let db = Db::open(&path, &Key::for_tests()).unwrap();
     assert_eq!(db.by_meaning(&[0.9, 0.1], 5, 0.3), vec![waiting[0].0]);
     let counts = db.counts().unwrap();
     assert_eq!((counts.files, counts.problems, counts.chunks, counts.embedded), (1, 1, 2, 2));

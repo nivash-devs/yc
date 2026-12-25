@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
 import type { Chat, Hit, Status, Turn } from "./api"
-import Connect from "./Connect"
+import Apps from "./Apps"
 import Magic from "./Magic"
 import Memory from "./Memory"
 import Message, { type Phase } from "./Message"
@@ -35,11 +35,11 @@ function unread({ progress, counts }: Status) {
 
 /** Never claims more than what was really read. */
 function known(status: Status) {
-  const { counts, folders, beeper } = status
-  if (folders.length === 0 && !beeper.chats) return "Add a folder on the left and it can answer from your files."
+  const { counts, folders, people } = status
+  if (folders.length === 0 && !people) return "Add a folder on the left and it can answer from your files."
   const missing = unread(status)
   if (missing) return missing
-  const read = [counts.files && some(counts.files, "file"), beeper.chats && some(beeper.chats, "chat")].filter(Boolean)
+  const read = [counts.files && some(counts.files, "file"), people && some(people, "chat")].filter(Boolean)
   return read.length ? `It has read ${read.join(" and ")}. All of it stays on this computer.` : "There was nothing to read in your folders yet."
 }
 
@@ -184,7 +184,7 @@ export default function App() {
 
   const needsSetup =
     status !== null &&
-    (!status.modelsReady || (status.folders.length === 0 && !status.beeper.connected && !skipped))
+    (!status.modelsReady || (status.folders.length === 0 && !status.people && !skipped))
   const hasMagic = status?.magic === true
   useEffect(() => {
     if (needsSetup) setUp.current = true
@@ -199,7 +199,7 @@ export default function App() {
   if (needsSetup) {
     const skip = () => {
       setSkipped(true)
-      setView("connect")
+      setView("apps")
     }
     return <Setup status={status} onChange={refresh} onSkip={skip} />
   }
@@ -273,7 +273,7 @@ export default function App() {
 
         {view === "memory" && <Memory status={status} onChange={refresh} onError={report} />}
         {view === "magic" && <Magic status={status} onChange={refresh} onError={report} />}
-        {view === "connect" && <Connect beeper={status.beeper} onChange={refresh} onError={report} />}
+        {view === "apps" && <Apps reading={status.reading} onChange={refresh} onError={report} />}
         {view === "speed" && <Speed status={status} onChange={refresh} />}
         {view === "chat" && (
           <>
@@ -315,13 +315,13 @@ export default function App() {
                   </p>
                   {composer}
                   <div className="starters">
-                    {(status.beeper.chats ? [CHAT_STARTER, ...STARTERS] : STARTERS).map((starter) => (
+                    {(status.people ? [CHAT_STARTER, ...STARTERS] : STARTERS).map((starter) => (
                       <button key={starter} onClick={() => send(starter, null, [])}>
                         {starter}
                       </button>
                     ))}
                   </div>
-                  <Waiting beeper={status.beeper} onDraft={(message) => send(message, null, [])} />
+                  <Waiting people={status.people} messages={status.counts.chunks} onDraft={(message) => send(message, null, [])} />
                   {status.magic ? (
                     <div className="magic-tip">
                       <div>

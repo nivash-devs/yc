@@ -1,5 +1,5 @@
 //! Chats and mails as cards for the drawer, each with one sentence about it.
-use crate::beeper::Recent;
+use crate::messages::Recent;
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Default, Debug, PartialEq)]

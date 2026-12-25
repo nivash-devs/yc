@@ -1,0 +1,3 @@
+[env]
+# The database is locked with the crypto of the system, see src-tauri/src/lock.rs
+LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=ardent_crypto"

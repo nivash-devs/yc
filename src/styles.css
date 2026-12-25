@@ -501,6 +501,108 @@ li:focus-within > .remove {
   border-bottom: 1px solid var(--line);
 }
 
+/* Read my ___ */
+
+.apps,
+.picker,
+.stored,
+.reading {
+  max-width: 720px;
+  margin-top: 20px;
+}
+
+.apps li,
+.picker li,
+.stored li {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.apps li > div,
+.picker .tick,
+.stored li > p {
+  flex: 1;
+  min-width: 0;
+}
+
+.apps h2 {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.apps li > button {
+  min-width: 152px;
+}
+
+.reading {
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+section.reading {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+section.reading > div {
+  display: grid;
+  flex: 1;
+  gap: 7px;
+  min-width: 0;
+}
+
+.picker header {
+  position: sticky;
+  top: -24px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+
+.picker li {
+  padding: 8px 0;
+}
+
+.tick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.tick input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.picker > .small {
+  margin-top: 12px;
+}
+
+.stored {
+  display: grid;
+  gap: 12px;
+}
+
+.stored .row {
+  justify-content: flex-start;
+}
+
+.panel > .more {
+  margin-top: 20px;
+}
+
 .minds {
   display: grid;
   max-width: 640px;

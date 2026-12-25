@@ -30,12 +30,7 @@ export default function Memory({ status, onChange, onError }: Props) {
         hint="Paste a few messages you really sent. Drafts will sound like you."
         onError={onError}
       />
-      <Part
-        part="about"
-        title="Learned from your files"
-        hint="Empty until it has read your files."
-        onError={onError}
-      />
+      <Part part="about" title="Learned from your files" hint="Empty until it has read your files." onError={onError} />
 
       <div className="learn">
         {running ? (
@@ -57,6 +52,34 @@ export default function Memory({ status, onChange, onError }: Props) {
         )}
         {error && <p className="error small">{error}</p>}
       </div>
+
+      <Everything onChange={onChange} onError={onError} />
+    </div>
+  )
+}
+
+/** Two clicks, because it can not be undone. */
+function Everything({ onChange, onError }: Omit<Props, "status">) {
+  const [sure, setSure] = useState(false)
+  const forget = () => {
+    if (!sure) return setSure(true)
+    api.forgetEverything().then(() => {
+      setSure(false)
+      onChange()
+    }, onError)
+  }
+  return (
+    <div className="learn">
+      <p className="soft">
+        Delete all it has read, every chat with it and everything it knows about you. Your own files stay where they
+        are. This can't be undone.
+      </p>
+      <button onClick={forget}>{sure ? "Click again to delete everything" : "Delete everything"}</button>
+      {sure && (
+        <button className="quiet" onClick={() => setSure(false)}>
+          Keep it
+        </button>
+      )}
     </div>
   )
 }

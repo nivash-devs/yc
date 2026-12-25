@@ -1,6 +1,6 @@
 //! What is new in the user's chats and mails, and answers in a chat.
 use super::talk::{self, Said};
-use crate::beeper::Recent;
+use crate::messages::Recent;
 use crate::chat::cut;
 use crate::search::harmless;
 use serde_json::{Value, json};
@@ -46,7 +46,7 @@ const FIND_EXAMPLES: [(&str, &str); 2] = [
 pub fn find(recent: &[Recent], question: &str) -> Value {
     let now = chrono::Local::now();
     let chats = recent.iter().enumerate().map(|(i, chat)| {
-        let line = |l: &crate::beeper::Said| {
+        let line = |l: &crate::messages::Said| {
             format!("{} {}: {}", when(l.time, now), l.who, cut(&l.text.replace('\n', " "), 260))
         };
         format!("Chat {}, {}\n{}", i + 1, chat.title, chat.lines.iter().map(line).collect::<Vec<_>>().join("\n"))

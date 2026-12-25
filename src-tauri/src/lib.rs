@@ -1,13 +1,15 @@
-pub mod beeper;
+pub mod apps;
 pub mod chat;
 pub mod core;
 pub mod db;
 pub mod engine;
 pub mod extract;
 pub mod library;
+pub mod lock;
 #[cfg(windows)]
 mod magic;
 pub mod memory;
+pub mod messages;
 pub mod models;
 mod ocr;
 pub mod paths;
@@ -15,7 +17,8 @@ mod pictures;
 mod replies;
 pub mod search;
 
-use crate::beeper::{Connection, Waiting};
+use crate::apps::reader::{self, AppState, Pick};
+use crate::messages::{Known, Waiting};
 use crate::chat::{Chat, Turn};
 use crate::core::{Core, Progress};
 use crate::db::{Counts, Folder, Hit, Problem};
@@ -60,7 +63,10 @@ struct Status {
     counts: Counts,
     progress: Progress,
     learning: Learning,
-    beeper: Connection,
+    /// What is being read from an app right now
+    reading: reader::Progress,
+    /// How many chats are known
+    people: i64,
     search_ready: bool,
     engine_failed: bool,
     /// What the user wants to be called
@@ -117,7 +123,8 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
         counts: core.db.counts().map_err(say)?,
         progress: core.progress(),
         learning: core.learner.progress(&core.db).map_err(say)?,
-        beeper: core.beeper.state(&core.db).map_err(say)?,
+        reading: core.reader.progress(),
+        people: core.db.app_counts().map_err(say)?.iter().map(|c| c.chats).sum(),
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
         name: core.db.setting("name").map_err(say)?,
@@ -355,25 +362,75 @@ async fn learn(core: Shared<'_>, start: bool) -> Reply<()> {
     Ok(())
 }
 
+/// The chat and mail apps with their switches.
 #[tauri::command]
-async fn connect_beeper(core: Shared<'_>, token: String) -> Reply<()> {
-    beeper::connect(&core, &token).await.map_err(say)
+async fn apps(core: Shared<'_>) -> Reply<Vec<AppState>> {
+    let core = core.inner().clone();
+    tokio::task::spawn_blocking(move || reader::apps(&core)).await.map_err(say)?.map_err(say)
+}
+
+/// The chats of an app, for the user to tick the ones to read.
+#[tauri::command]
+async fn app_chats(core: Shared<'_>, app: String) -> Reply<Vec<Pick>> {
+    reader::picks(&core, &app).await.map_err(say)
 }
 
 #[tauri::command]
-async fn disconnect_beeper(core: Shared<'_>) -> Reply<()> {
-    beeper::disconnect(&core).await.map_err(say)
+async fn read_app(core: Shared<'_>, app: String, chats: Vec<String>, never: Vec<String>) -> Reply<()> {
+    for title in never {
+        core.db.never_read(&app, &title).map_err(say)?;
+    }
+    reader::read(&core, &app, chats).map_err(say)
+}
+
+#[tauri::command]
+async fn stop_reading(core: Shared<'_>) -> Reply<()> {
+    core.reader.stop();
+    Ok(())
+}
+
+#[tauri::command]
+async fn switch_app(core: Shared<'_>, app: String, on: bool) -> Reply<()> {
+    reader::switch(&core, &app, on).map_err(say)
+}
+
+/// Every chat that is stored or left out.
+#[tauri::command]
+async fn known_chats(core: Shared<'_>) -> Reply<Vec<Known>> {
+    core.db.known_chats().map_err(say)
+}
+
+#[tauri::command]
+async fn forget_chat(core: Shared<'_>, id: String, never: bool) -> Reply<()> {
+    core.db.forget_chat(&id, never).map_err(say)
+}
+
+#[tauri::command]
+async fn allow_chat(core: Shared<'_>, id: String) -> Reply<()> {
+    core.db.allow_chat(&id).map_err(say)
+}
+
+#[tauri::command]
+async fn forget_app(core: Shared<'_>, app: String) -> Reply<()> {
+    reader::forget_app(&core, &app).map_err(say)
+}
+
+/// Deletes everything the app knows. The files of the user are not touched.
+#[tauri::command]
+async fn forget_everything(app: AppHandle, core: Shared<'_>, session: Managed<'_, Session>) -> Reply<()> {
+    stop(&session);
+    core.reader.stop();
+    core.learner.stop();
+    core.db.forget_everything().map_err(say)?;
+    core.rescan();
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 /// People who wrote last and got no answer yet.
 #[tauri::command]
 async fn waiting(core: Shared<'_>) -> Reply<Vec<Waiting>> {
     core.db.waiting_chats(4).map_err(say)
-}
-
-#[tauri::command]
-async fn get_beeper(app: AppHandle) -> Reply<()> {
-    app.opener().open_url("https://www.beeper.com/download", None::<&str>).map_err(say)
 }
 
 /// Downloads what a model still needs, then lets it write.
@@ -442,6 +499,16 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// Old versions read chats through another app and kept its token. It is of no use anymore.
+fn forget_old_token(data: &std::path::Path) {
+    let place = data.to_string_lossy().into_owned();
+    std::thread::spawn(move || {
+        if let Ok(entry) = keyring::Entry::new("Local Search Beeper", &place) {
+            let _ = entry.delete_credential();
+        }
+    });
+}
+
 /// Passed when the computer starts the app and not the user.
 const QUIETLY: &str = "--quietly";
 
@@ -453,7 +520,7 @@ fn add_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::new()
-        .tooltip("Local Search")
+        .tooltip("Ardent")
         .menu(&Menu::with_items(app, &[&open, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| if event.id() == "quit" { app.exit(0) } else { show_window(app) })
@@ -491,10 +558,12 @@ pub fn run() {
             opening: tokio::sync::Semaphore::new(2),
         })
         .setup(|app| {
-            let data = match std::env::var_os("LOCAL_SEARCH_DATA") {
+            let data = match std::env::var_os("ARDENT_DATA") {
                 Some(path) => path.into(),
                 None => app.path().app_local_data_dir()?,
             };
+            let data: std::path::PathBuf = data;
+            forget_old_token(&data);
             let core = Core::new(paths::Paths::new(data, app.path().resource_dir().ok()))?;
             app.manage(core.clone());
 
@@ -527,9 +596,9 @@ pub fn run() {
                     .await;
             });
             let handle = app.handle().clone();
-            let reader = core.clone();
+            let watcher = core.clone();
             tauri::async_runtime::spawn(async move {
-                beeper::sync_forever(&reader, || {
+                reader::run(&watcher, move || {
                     let _ = handle.emit("changed", ());
                 })
                 .await;
@@ -591,9 +660,16 @@ pub fn run() {
             memory,
             save_memory,
             learn,
-            connect_beeper,
-            disconnect_beeper,
-            get_beeper,
+            apps,
+            app_chats,
+            read_app,
+            stop_reading,
+            switch_app,
+            known_chats,
+            forget_chat,
+            allow_chat,
+            forget_app,
+            forget_everything,
             page_picture,
             open_file,
             show_in_folder,

@@ -15,6 +15,7 @@ mod windows;
 use crate::chat;
 use crate::core::Core;
 use crate::engine::State;
+use crate::messages;
 use crate::models::{self, VOICE};
 use crate::search::{harmless, words};
 use anyhow::{Context, Result, bail};
@@ -342,7 +343,12 @@ pub async fn magic_picture(app: AppHandle, id: u32, large: bool) -> Result<tauri
     let known = app.state::<Magic>().pictures.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
     let address = known.ok_or("That picture is gone")?;
     let core = app.state::<Arc<Core>>().inner().clone();
-    let picture = crate::beeper::picture(&core, &address, if large { 1200 } else { 320 }).await;
+    if !core.db.is_picture(&address).unwrap_or(false) {
+        return Err("That picture is gone".into());
+    }
+    let longest = if large { 1200 } else { 320 };
+    let small = move || crate::extract::smaller_picture(&std::fs::read(address)?, longest);
+    let picture = tokio::task::spawn_blocking(small).await.map_err(|e| e.to_string())?;
     picture.map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
@@ -518,7 +524,7 @@ async fn unseen<T: Send + 'static>(app: &AppHandle, look: impl FnOnce() -> Resul
 
 async fn wake_up(app: &AppHandle, core: &Core, then: &str) -> Result<()> {
     if !core.mind().is_present(&core.paths) {
-        bail!("Open Local Search once to download the AI");
+        bail!("Open Ardent once to download the AI");
     }
     if core.engine.chat_state() != State::Ready {
         say(app, "waking", "Waking up the AI");
@@ -721,7 +727,7 @@ async fn to_open(app: &AppHandle, core: &Core, what: &str, is_sure: bool) -> Res
     let mut places: Vec<std::path::PathBuf> =
         known.into_iter().chain([paths.video_dir(), paths.audio_dir()]).flatten().collect();
     places.extend(core.db.folders()?);
-    let files = core.db.stamps()?.into_keys().filter(|p| !p.starts_with("beeper:")).map(Into::into).collect();
+    let files = core.db.stamps()?.into_keys().filter(|p| !p.starts_with(messages::PREFIX)).map(Into::into).collect();
     let said = what.to_string();
     let mut found = tokio::task::spawn_blocking(move || open::meant(&said, &open::all(places, files))).await?;
     // No file has that name, but one can be about it
@@ -730,7 +736,7 @@ async fn to_open(app: &AppHandle, core: &Core, what: &str, is_sure: bool) -> Res
         let hits = crate::search::find(core, what).await.unwrap_or_default();
         let is_about = |hit: &&crate::db::Hit| {
             let there = words(&format!("{} {}", hit.name, hit.text));
-            !hit.path.starts_with("beeper:") && asked.iter().all(|w| there.contains(w))
+            !hit.path.starts_with(messages::PREFIX) && asked.iter().all(|w| there.contains(w))
         };
         found.extend(
             hits.iter()
@@ -780,7 +786,7 @@ async fn get_voice(app: &AppHandle, core: &Core) -> Result<Note> {
 }
 
 /// The cards of these chats. Their pictures get numbers the drawer can ask for.
-fn cards_of(app: &AppHandle, recent: &[crate::beeper::Recent]) -> Vec<Card> {
+fn cards_of(app: &AppHandle, recent: &[crate::messages::Recent]) -> Vec<Card> {
     let magic = app.state::<Magic>();
     let mut kept = magic.pictures.lock().unwrap_or_else(|e| e.into_inner());
     // New numbers each time, so the drawer never gets a picture from another chat
@@ -796,13 +802,12 @@ fn cards_of(app: &AppHandle, recent: &[crate::beeper::Recent]) -> Vec<Card> {
     })
 }
 
-async fn newest_chats(core: &Core, network: Option<&str>, most: usize) -> Result<Vec<crate::beeper::Recent>> {
+async fn newest_chats(core: &Core, network: Option<&str>, most: usize) -> Result<Vec<crate::messages::Recent>> {
     let known = core.db.networks()?;
     if known.is_empty() || network.is_some_and(|n| !known.iter().any(|k| k == n)) {
         let which = network.unwrap_or("your chats");
-        bail!("I can't see {which} yet. Connect Beeper in Local Search first");
+        bail!("I don't know {which} yet. Open Ardent and press Read my {}", network.unwrap_or("WhatsApp"));
     }
-    core.beeper.refresh().await;
     core.db.recent_chats(network, most)
 }
 
@@ -811,7 +816,7 @@ async fn ask_chats(app: &AppHandle, core: &Core, network: Option<&str>, question
     say(app, "reading", "Looking through your chats");
     let recent = newest_chats(core, network, 40).await?;
     wake_up(app, core, "Looking through your chats").await?;
-    let mut recent = news::chosen(recent, question, 6500);
+    let recent = news::chosen(recent, question, 6500);
     let mut note = Note { state: "result", title: "Messages", ..Default::default() };
     if recent.is_empty() {
         note.text = "Nothing new in the last three days.".into();
@@ -826,12 +831,11 @@ async fn ask_chats(app: &AppHandle, core: &Core, network: Option<&str>, question
         })
         .await?;
     note.text = chat::without_citations(whole.trim()).replace("**", "");
-    let _ = tokio::time::timeout(Duration::from_secs(4), crate::beeper::add_pictures(core, &mut recent)).await;
     note.cards = cards::named(cards_of(app, &recent), &whole);
     Ok(note)
 }
 
-/// The newest messages of all chats that Beeper brings in.
+/// The newest messages of all chats that were read.
 async fn chats(app: &AppHandle, core: &Core, network: Option<&str>) -> Result<Note> {
     say(app, "reading", "Looking at your chats");
     let mut recent = newest_chats(core, network, 6).await?;
@@ -843,8 +847,6 @@ async fn chats(app: &AppHandle, core: &Core, network: Option<&str>) -> Result<No
             ..Default::default()
         });
     }
-    // Without Beeper open there are no pictures, but all the rest
-    let _ = tokio::time::timeout(Duration::from_secs(4), crate::beeper::add_pictures(core, &mut recent)).await;
     recent.sort_by_key(|chat| !chat.is_waiting());
     let mut note = Note { state: "result", title: "Messages", cards: cards_of(app, &recent), ..Default::default() };
     if !core.mind().is_present(&core.paths) {
@@ -940,13 +942,25 @@ async fn write(app: &AppHandle, core: &Arc<Core>) -> Result<Note> {
     };
     wake_up(app, core, "Reading the message").await?;
     let found = || say(app, "writing", "Writing");
-    let (reply, sources) = if place.said.is_empty() {
-        compose(core, &place.around, &place.selected, found).await?
-    } else {
-        found();
-        chat_reply(core, &place.said, place.selected.trim()).await?
-    };
+    let (reply, sources) = reply_in(core, &place, place.selected.trim(), found).await?;
     paste(app, place, reply, false, before, sources).await
+}
+
+/// The reply for the box the user is in.
+async fn reply_in(core: &Arc<Core>, place: &windows::Place, notes: &str, found: impl Fn()) -> Result<(String, Vec<String>)> {
+    if !place.said.is_empty() {
+        found();
+        return chat_reply(core, &place.said, notes).await;
+    }
+    if !place.is_chat {
+        return compose(core, &place.around, notes, found).await;
+    }
+    // Nobody wrote here yet. A letter is never right in a chat.
+    if notes.is_empty() {
+        bail!("There is no message here to answer yet. Tell me what to say");
+    }
+    found();
+    Ok((write_out(core, None, notes).await?, Vec::new()))
 }
 
 /// Follows what the user typed, or corrects what they wrote if they typed nothing.
@@ -985,10 +999,7 @@ async fn change(app: &AppHandle, core: &Arc<Core>, order: Option<&str>) -> Resul
     }
     say(app, "writing", "Writing");
     let order = order.unwrap_or_default();
-    let (reply, sources) = match place.said.is_empty() {
-        true => compose(core, &place.around, order, || ()).await?,
-        false => chat_reply(core, &place.said, order).await?,
-    };
+    let (reply, sources) = reply_in(core, &place, order, || ()).await?;
     paste(app, place, reply, false, before, sources).await
 }
 
@@ -1084,7 +1095,7 @@ async fn answer(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
     let asked_for = prepared.sources.iter().filter(|s| s.shown);
     for hit in asked_for.chain(chat::named_sources(&whole, &prepared.sources)) {
         let page = Shown { name: hit.name.clone(), path: hit.path.clone(), page: hit.page };
-        if !hit.path.starts_with(crate::beeper::PREFIX) && !note.pages.contains(&page) && note.pages.len() < 6 {
+        if !hit.path.starts_with(crate::messages::PREFIX) && !note.pages.contains(&page) && note.pages.len() < 6 {
             note.pages.push(page);
         }
     }
@@ -1208,7 +1219,7 @@ async fn is_in_files(core: &Core, question: &str) -> bool {
         return false;
     }
     let hits = crate::search::find(core, question).await.unwrap_or_default();
-    hits.iter().filter(|h| !h.path.starts_with("beeper:")).take(2).any(|hit| {
+    hits.iter().filter(|h| !h.path.starts_with(messages::PREFIX)).take(2).any(|hit| {
         let there = words(&format!("{} {}", hit.name, hit.text));
         let found = asked.iter().filter(|w| there.contains(w)).count();
         found >= 2 && found * 2 >= asked.len()
@@ -1347,10 +1358,7 @@ mod tests {
                 };
                 core.engine.generate(&asked, 260, None, |t| summary.push_str(t)).await.unwrap();
                 println!("--- {:.1?} summary\n{summary}", start.elapsed());
-                let reply = match place.said.is_empty() {
-                    true => compose(&core, &place.around, &place.selected, || {}).await,
-                    false => chat_reply(&core, &place.said, "").await,
-                };
+                let reply = reply_in(&core, &place, &place.selected, || {}).await;
                 match reply {
                     Ok((reply, sources)) => println!("--- {:.1?} from {sources:?}\n{reply}", start.elapsed()),
                     Err(error) => println!("--- {error}"),
@@ -1394,7 +1402,7 @@ mod tests {
                 }
             }
             let recent = || {
-                let recent = crate::beeper::Recent::made_up;
+                let recent = crate::messages::Recent::made_up;
                 vec![
                     recent("Cricket", &["Dev: match moved to sunday", "Sana: who has the bat"]),
                     recent("Think tank", &["Tara: sent the photos", "Kabir: is there a meet today?", "Tara: idk maybe at 8 ask Ravi"]),
@@ -1420,7 +1428,7 @@ mod tests {
         let core =
             Arc::new(Core::new(crate::paths::Paths::new(std::env::var("MAGIC_DATA").unwrap().into(), None)).unwrap());
         let said = |chat: &str| -> Vec<Said> {
-            let line = |l: &str| Said { is_user: l.starts_with("You: "), text: l.split_once(": ").unwrap().1.into() };
+            let line = |l: &str| Said { is_user: l.starts_with("You: "), text: l.split_once(": ").unwrap().1.into(), who: None };
             chat.lines().map(line).collect()
         };
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -1445,7 +1453,7 @@ mod tests {
                 let written = chat_reply(&core, &said(chat), notes).await.unwrap().0;
                 println!("### {} | {notes}\n{:.1?} {written}", chat.replace('\n', " / "), start.elapsed());
             }
-            let recent = crate::beeper::Recent::made_up;
+            let recent = crate::messages::Recent::made_up;
             let group = "Them: Tara the bus leaves at 6:40 not 7\nThem: Dev whyyy\nYou: ok ill tell the others\n\
                          Them: Tara also bring 200 for lunch\nThem: Dev u paying for me?";
             let inbox = "Inbox\nPrimary\nPromotions\nMeera Pillai\nLift on Thursday\n-\nHi, the mechanic comes on Thursday at 11. \

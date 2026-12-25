@@ -1,6 +1,7 @@
 //! Everything Magic Reply needs from Windows: the shortcut, the text around the box, and typing into it.
 use super::talk::{self, Line, Said};
 use super::taps::{TAP, Tap, Taps};
+use crate::apps;
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, RgbaImage};
 use std::cell::RefCell;
@@ -74,10 +75,13 @@ pub struct Place {
     pub around: String,
     /// The messages above it, if this is a chat
     pub said: Vec<Said>,
+    /// If this is an app for chats, so nothing here is a mail
+    pub is_chat: bool,
 }
 
 // Objects of the multithreaded apartment may be used from any thread
 unsafe impl Send for Place {}
+unsafe impl Sync for Place {}
 
 pub enum Key {
     Tapped(Tap),
@@ -98,7 +102,7 @@ thread_local! {
 pub fn watch_keys(on_key: impl FnMut(Key) + 'static) {
     WATCH.with(|w| *w.borrow_mut() = Some((Taps::default(), Box::new(on_key))));
     unsafe {
-        let class = w!("LocalSearchKeys");
+        let class = w!("ArdentKeys");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: class, ..Default::default() });
         let (none, style) = (WINDOW_EX_STYLE::default(), WINDOW_STYLE::default());
         let Ok(window) = CreateWindowExW(none, class, class, style, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)
@@ -326,12 +330,18 @@ fn place(automation: &IUIAutomation, window: HWND, element: IUIAutomationElement
     let area: Area = unsafe { element.CurrentBoundingRectangle() }.unwrap_or_default().into();
     let selected = selection(&element).unwrap_or_default();
     let written = written(&element).unwrap_or_default();
+    let chat = apps::chat_in(window.0 as isize);
+    let is_chat = chat.is_some();
+    let told = chat.map(|(is_direct, messages)| talk::from_app(is_direct, messages)).unwrap_or_default();
+    if !told.is_empty() {
+        return Ok(Place { window, element, selected, written, around: String::new(), said: told, is_chat });
+    }
     let (mut around, said) = text_around(automation, &element).unwrap_or_default();
     if around.trim().chars().count() < 20 {
         // Some apps draw their own text, so read it off the screen like a person would
         around = text_on_screen(window, area).unwrap_or_default();
     }
-    Ok(Place { window, element, selected, written, around, said })
+    Ok(Place { window, element, selected, written, around, said, is_chat })
 }
 
 #[cfg(test)]
@@ -430,6 +440,9 @@ fn written(element: &IUIAutomationElement) -> Option<String> {
 
 /// What a window shows, or only what is selected in it. It does not have to be in front.
 pub fn read(window: isize) -> Result<Page> {
+    if let Some((is_direct, messages)) = apps::chat_in(window).filter(|(_, m)| !m.is_empty()) {
+        return Ok(Page::Chat(talk::from_app(is_direct, messages)));
+    }
     let automation = automation()?;
     let window = HWND(window as _);
     let start = Instant::now();

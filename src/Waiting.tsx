@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react"
 import * as api from "./api"
-import type { Status } from "./api"
 
-type Props = { beeper: Status["beeper"]; onDraft: (message: string) => void }
+type Props = { people: number; messages: number; onDraft: (message: string) => void }
 
 /** People who wrote last, each one click away from a drafted reply. */
-export default function Waiting({ beeper, onDraft }: Props) {
+export default function Waiting({ people: known, messages, onDraft }: Props) {
   const [people, setPeople] = useState<api.Waiting[]>([])
 
   useEffect(() => {
@@ -15,9 +14,9 @@ export default function Waiting({ beeper, onDraft }: Props) {
     return () => {
       alive = false
     }
-  }, [beeper.messages, beeper.syncing])
+  }, [known, messages])
 
-  if (!beeper.connected || people.length === 0) return null
+  if (people.length === 0) return null
   return (
     <section className="waiting-list">
       <h2>Waiting for your answer</h2>

@@ -1,7 +1,7 @@
 //! Runs the real indexer over a real folder, without the AI models.
-use local_search_lib::core::Core;
-use local_search_lib::db::CRASHED;
-use local_search_lib::paths::Paths;
+use ardent_lib::core::Core;
+use ardent_lib::db::CRASHED;
+use ardent_lib::paths::Paths;
 use std::path::Path;
 
 fn write(path: &Path, text: &str) {
@@ -11,7 +11,7 @@ fn write(path: &Path, text: &str) {
 
 #[tokio::test]
 async fn index_follows_the_folders() {
-    let base = std::env::temp_dir().join(format!("local-search-folders-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("ardent-folders-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (one, two) = (base.join("one"), base.join("two"));
     write(&one.join("a.txt"), "the apple contract");

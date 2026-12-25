@@ -1,5 +1,5 @@
 //! Reads the sample files in testdata the same way the app does.
-use local_search_lib::extract::{Section, page_picture, passages};
+use ardent_lib::extract::{Section, page_picture, passages};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -90,7 +90,7 @@ fn broken_files_explain_themselves() {
 
 #[test]
 fn long_text_is_split_without_losing_anything() {
-    let folder = std::env::temp_dir().join(format!("local-search-split-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ardent-split-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let text: String = (0..900).map(|i| format!("word{i} ")).collect();
     let unbroken = "अ".repeat(5000);
@@ -142,7 +142,7 @@ fn made(name: &str, bytes: &[u8]) -> anyhow::Result<Vec<Section>> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::SeqCst);
-    let folder = std::env::temp_dir().join(format!("local-search-made-{}-{count}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("ardent-made-{}-{count}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(name), bytes).unwrap();
     let result = passages(&folder.join(name), &pdfium());
@@ -313,7 +313,7 @@ fn whatsapp_exports_keep_sender_and_date() {
     let zip = zipped(&[("_chat.txt", iphone.as_bytes())]);
     let text = made_text("WhatsApp Chat - Site Team.zip", &zip);
     assert_eq!(text, "WhatsApp chat with Site Team\n[5 Apr 2026, 09:42] Suresh: Slab work starts Monday\n");
-    assert!(local_search_lib::extract::kind_of(Path::new("holiday photos.zip")).is_none());
+    assert!(ardent_lib::extract::kind_of(Path::new("holiday photos.zip")).is_none());
 }
 
 #[test]

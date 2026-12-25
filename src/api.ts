@@ -26,6 +26,35 @@ export type MemoryPart = "told" | "style" | "about"
 export type Mind = "fast" | "smart"
 export type Waiting = { title: string; network: string; lines: string[]; time: number }
 
+export type Reading = {
+  app: string
+  /** Empty if nothing goes on */
+  state: "" | "looking" | "reading" | "paused" | "done" | "failed"
+  done: number
+  total: number
+  messages: number
+  /** The chat it is in, or what went wrong */
+  text: string
+}
+
+/** A chat or mail app with its switch. */
+export type AppState = {
+  name: string
+  /** Goes through the chats by itself. The others are read while the user looks at them. */
+  opens: boolean
+  isMail: boolean
+  isOpen: boolean
+  fromFiles: boolean
+  on: boolean
+  read: number
+  chats: number
+  messages: number
+  site: string | null
+}
+
+export type Pick = { title: string; unread: boolean; quiet: boolean; never: boolean }
+export type Known = { id: string; title: string; app: string; messages: number; newest: number; never: boolean }
+
 export type Status = {
   modelsReady: boolean
   mind: Mind
@@ -41,14 +70,10 @@ export type Status = {
   folders: Folder[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
   progress: { reading: string | null; done: number; total: number; onlineOnly: number; blocked: number; error: string | null }
-  beeper: {
-    connected: boolean
-    syncing: boolean
-    networks: string[]
-    chats: number
-    messages: number
-    error: string | null
-  }
+  /** What is being read from an app right now */
+  reading: Reading
+  /** How many chats are known */
+  people: number
   learning: { running: boolean; current: string | null; done: number; left: number; error: string | null }
 }
 
@@ -78,9 +103,19 @@ export const setMagic = (on: boolean) => invoke<void>("set_magic", { on })
 export const setAtLogin = (on: boolean) => invoke<void>("set_at_login", { on })
 export const learn = (start: boolean) => invoke<void>("learn", { start })
 
-export const connectBeeper = (token: string) => invoke<void>("connect_beeper", { token })
-export const disconnectBeeper = () => invoke<void>("disconnect_beeper")
-export const getBeeper = () => invoke<void>("get_beeper")
+export const apps = () => invoke<AppState[]>("apps")
+export const appChats = (app: string) => invoke<Pick[]>("app_chats", { app })
+export const readApp = (app: string, chats: string[], never: string[]) => invoke<void>("read_app", { app, chats, never })
+export const stopReading = () => invoke<void>("stop_reading")
+export const switchApp = (app: string, on: boolean) => invoke<void>("switch_app", { app, on })
+export const knownChats = () => invoke<Known[]>("known_chats")
+export const forgetChat = (id: string, never: boolean) => invoke<void>("forget_chat", { id, never })
+export const allowChat = (id: string) => invoke<void>("allow_chat", { id })
+export const forgetApp = (app: string) => invoke<void>("forget_app", { app })
+export const forgetEverything = () => invoke<void>("forget_everything")
+
+/** Chats are not files, so there is nothing to open. */
+export const isChat = (path: string) => path.startsWith("chat:") || path.startsWith("beeper:")
 
 export function ask(chat: number | null, message: string, onAnswer: (answer: Answer) => void) {
   const channel = new Channel<Answer>()

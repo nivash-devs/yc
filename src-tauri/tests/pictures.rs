@@ -1,16 +1,16 @@
 //! Asking to see pictures, over a real folder and without the AI models.
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
-use local_search_lib::chat::{self, Turn};
-use local_search_lib::core::Core;
-use local_search_lib::extract::page_picture;
-use local_search_lib::paths::Paths;
+use ardent_lib::chat::{self, Turn};
+use ardent_lib::core::Core;
+use ardent_lib::extract::page_picture;
+use ardent_lib::paths::Paths;
 use std::path::Path;
 
 const TODAY: &str = "Friday, 25 December 2026";
 
 #[tokio::test]
 async fn pictures_are_found_and_shown() {
-    let base = std::env::temp_dir().join(format!("local-search-pictures-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("ardent-pictures-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let files = base.join("files");
     std::fs::create_dir_all(files.join("Goa trip")).unwrap();
@@ -66,7 +66,7 @@ async fn pictures_are_found_and_shown() {
 
 #[test]
 fn see_through_parts_turn_white() {
-    let path = std::env::temp_dir().join(format!("local-search-logo-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("ardent-logo-{}.png", std::process::id()));
     RgbaImage::from_pixel(1200, 40, Rgba([0, 0, 0, 0])).save(&path).unwrap();
     let small = page_picture(&path, None, 900, Path::new("")).unwrap();
     std::fs::remove_file(&path).unwrap();

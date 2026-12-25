@@ -209,7 +209,7 @@ function Listening() {
 function Offer() {
   return (
     <div className="drawer-result">
-      <h1>Talk to Local Search</h1>
+      <h1>Talk to Ardent</h1>
       <p>It needs a voice model for that, 416 MB, once. What you say never leaves this computer.</p>
       <div className="drawer-buttons">
         <button className="main" onClick={() => invoke("magic_do", { task: "voice", text: "" })}>
