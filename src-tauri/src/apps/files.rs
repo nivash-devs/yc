@@ -113,13 +113,46 @@ impl Source {
     }
 }
 
+/// A link that opens a chat with one person with the text already in its box. Nothing for groups, and nothing on
+/// Windows, where the apps don't say who has which number.
+pub fn link_to(app: &str, title: &str, text: &str, scratch: &Path) -> Option<String> {
+    let source = Source::of(app).filter(Source::may_read)?;
+    let reading = source.open(scratch).ok()?;
+    let chats = reading.chats();
+    Source::close(reading, scratch);
+    let mut same = chats.ok()?.into_iter().filter(|c| c.talk.direct && c.talk.title == title);
+    let chat = same.next()?;
+    // Two people with the same name, so it could be the wrong one
+    if same.next().is_some() {
+        return None;
+    }
+    link(&chat.talk, text)
+}
+
+fn link(talk: &Talk, text: &str) -> Option<String> {
+    let text = encoded(text);
+    if talk.app == "WhatsApp" {
+        let number = talk.id.strip_suffix("@s.whatsapp.net")?;
+        return Some(format!("whatsapp://send?phone={number}&text={text}"));
+    }
+    // "iMessage;-;+911234567890"
+    let person = talk.id.rsplit(';').next().filter(|p| !p.is_empty())?;
+    Some(format!("sms:{}&body={text}", encoded(person)))
+}
+
+/// For the end of a link.
+pub fn encoded(text: &str) -> String {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
+    text.bytes().map(|b| if safe(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 fn beside(path: &Path, end: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(end);
     name.into()
 }
 
-fn copied(from: &Path, to: &Path) -> Result<Connection> {
+pub fn copied(from: &Path, to: &Path) -> Result<Connection> {
     for end in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(beside(to, end));
     }
@@ -492,6 +525,18 @@ mod tests {
 
     fn told(messages: &[Message]) -> Vec<String> {
         messages.iter().map(|m| format!("{}: {}", m.sender, m.text)).collect()
+    }
+
+    #[test]
+    fn links_open_the_right_chat() {
+        let talk = |app: &str, id: &str| Talk { app: app.into(), id: id.into(), ..Default::default() };
+        let to = |app: &str, id: &str| link(&talk(app, id), "Yes, 5 & 6?");
+        assert_eq!(
+            to("WhatsApp", "919800000001@s.whatsapp.net").unwrap(),
+            "whatsapp://send?phone=919800000001&text=Yes%2C%205%20%26%206%3F"
+        );
+        assert_eq!(to("WhatsApp", "77@lid"), None);
+        assert_eq!(to("Messages", "iMessage;-;+15550001").unwrap(), "sms:%2B15550001&body=Yes%2C%205%20%26%206%3F");
     }
 
     #[test]

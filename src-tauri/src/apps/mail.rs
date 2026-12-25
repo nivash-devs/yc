@@ -110,6 +110,28 @@ pub fn older(view: &View) -> Option<usize> {
     view.find(0..view.0.len(), |n| n.kind == Kind::Button && is_older(&n.name))
 }
 
+fn button(view: &View, is_it: impl Fn(&str) -> bool) -> Option<usize> {
+    view.find(0..view.0.len(), |n| n.kind == Kind::Button && is_it(n.name.trim()))
+}
+
+/// Leaves the mail and marks it as unread.
+pub fn mark_unread(view: &View) -> Option<usize> {
+    button(view, |name| name == "Mark as unread")
+}
+
+pub fn back(view: &View) -> Option<usize> {
+    button(view, |name| name.starts_with("Back to "))
+}
+
+/// The button under the newest message.
+pub fn reply(view: &View) -> Option<usize> {
+    let is_reply = |i: &usize| {
+        let node = &view.0[*i];
+        [Kind::Button, Kind::Link].contains(&node.kind) && node.name.trim() == "Reply"
+    };
+    (0..view.0.len()).rev().find(is_reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::node::made_up::view;

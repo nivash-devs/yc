@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import * as api from "./api"
 import type { Chat, Problem, Status } from "./api"
 import { fileName } from "./text"
+import Update from "./Update"
 
 export type View = "chat" | "magic" | "memory" | "apps" | "speed"
 
@@ -57,7 +58,7 @@ export default function Sidebar(props: Props) {
           What it knows about you
         </Tab>
         <Tab view="apps" current={view} onView={onView}>
-          {status.people > 0 ? "Your chats" : "Read my chats"}
+          {status.people > 0 ? "Chats and calendar" : "Read my chats"}
         </Tab>
         <Tab view="speed" current={view} onView={onView}>
           Speed
@@ -82,6 +83,7 @@ export default function Sidebar(props: Props) {
         ))}
       </ul>
       <button onClick={() => act(api.addFolder())}>Add folder</button>
+      {status.update && <Update version={status.update} onError={onError} />}
 
       <Progress status={status} />
       {progress.error && <p className="error small">{progress.error}</p>}
@@ -91,9 +93,7 @@ export default function Sidebar(props: Props) {
           {progress.onlineOnly.toLocaleString()} cloud files are not on this computer, so they are skipped
         </p>
       )}
-      {progress.blocked > 0 && (
-        <p className="small">{progress.blocked.toLocaleString()} places could not be opened</p>
-      )}
+      {progress.blocked > 0 && <p className="small">{progress.blocked.toLocaleString()} places could not be opened</p>}
       <div className="row">
         <button className="quiet" onClick={() => act(api.rescan())}>
           Check for changes

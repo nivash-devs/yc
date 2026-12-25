@@ -17,11 +17,6 @@ const STARTERS = ["What's in my folders?", "What do you know about me?"]
 const CHAT_STARTER = "What are my latest messages about?"
 const NOT_FOUND = /couldn't find/
 
-function greeting() {
-  const hour = new Date().getHours()
-  return hour < 5 ? "Hello" : hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening"
-}
-
 const some = (count: number, thing: string) => `${count.toLocaleString()} ${thing}${count === 1 ? "" : "s"}`
 
 /** What is still missing, if anything. */
@@ -302,7 +297,7 @@ export default function App() {
               )}
               {starting && (
                 <section className="start">
-                  <h1>{status.name ? `${greeting()}, ${status.name}` : greeting()}</h1>
+                  <h1>{status.name ? `Wassup ${status.name}` : "Wassup"}</h1>
                   <p className="soft">
                     {known(status)}
                     {!status.name && (
@@ -319,7 +314,7 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <Waiting people={status.people} messages={status.counts.chunks} onDraft={(message) => send(message, null, [])} />
+                  <Waiting canWrite={status.modelsReady} onError={report} />
                   {status.magic ? (
                     <div className="magic-tip">
                       <div>

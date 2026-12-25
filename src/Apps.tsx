@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import * as api from "./api"
 import type { AppState, Known, Pick, Reading } from "./api"
+import Calendars from "./Calendars"
 import Permissions from "./Permissions"
 import { Bar } from "./Sidebar"
 
@@ -91,6 +92,7 @@ export default function Apps({ reading, onChange, onError }: Props) {
         </ul>
       )}
 
+      {!picking && <Calendars onError={onError} />}
       {!picking && known.length > 0 && <Stored known={known} act={act} />}
     </div>
   )

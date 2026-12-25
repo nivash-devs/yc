@@ -46,6 +46,8 @@ chrono = "0.4.46"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-autostart = "2"
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
+rrule = { version = "0.14", default-features = false }
+chrono-tz = "0.10"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -63,3 +65,6 @@ windows = { version = "0.101.0", features = ["Media_Ocr", "Graphics_Imaging", "S
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "objc2-core-foundation"] }
 objc2-vision = { version = "0.3", features = ["VNRequestHandler", "VNRequest", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "objc2-core-foundation"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

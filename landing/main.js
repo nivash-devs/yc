@@ -1,13 +1,16 @@
 // The only place with the name. ?name=Anything shows the page with another one
 const NAME = new URLSearchParams(location.search).get("name") || "Ardent"
 document.title = NAME
+const isMac = navigator.userAgent.includes("Mac")
+const KEY = isMac ? "Option" : "Ctrl"
+for (const place of document.querySelectorAll("[data-key]")) place.textContent = KEY
 for (const place of document.querySelectorAll("[data-name]")) place.textContent = NAME
 
 const REPLY = "Hi Meera,\n\nThe rent is Rs 84,500 and it is due by the 5th of every month. The agreement says the landlord pays for the lift.\n\nArvind"
 const CARDS = [
   { who: "Raghunath K", when: "WhatsApp, 18:02", text: "Asks if your team can come at 5 pm on Monday instead of 11, and how many gate passes to arrange.", waits: true, photo: "rack", alt: "A rack full of books" },
   { who: "Meera Pillai", when: "WhatsApp, 16:41", text: "The lift mechanic comes on Thursday at 11 and someone has to be there.", waits: true, photo: "lift", alt: "A note on a lift door" },
-  { who: "Hackathon squad", when: "Discord, yesterday", text: "Tara has finished the slides and still needs the logo by Sunday." },
+  { who: "Hackathon squad", when: "Telegram, yesterday", text: "Tara has finished the slides and still needs the logo by Sunday." },
 ]
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches
 const find = (id) => document.getElementById(id)
@@ -25,7 +28,7 @@ const doing = (at) => `<div class="pad"><p class="dim">${SAID}</p><ul class="tod
 const answers = `<div class="pad"><p class="dim">${SAID}</p><ul class="todo"><li class="done"><i></i>Opened Spotify and Downloads</li></ul><section><h4>Messages</h4><p>Yes, one. Raghunath wants to move the visit to 5 pm.</p>${card(CARDS[0])}</section><section><h4>Answer</h4><p>The lease ends on 28 February 2027.</p><p class="dim">From Rent_Agreement_Indiranagar.pdf, page 3</p></section></div>`
 const note = (text, busy) => `<div class="note ${busy ? "busy" : ""}"><i></i><p>${text}</p></div>`
 const listening = '<div class="pad"><h4>Listening</h4><div class="line"><span></span></div><p class="dim">Let go when you&rsquo;re done</p></div>'
-const menu = '<div class="menu"><h4>Tell me everything you want done</h4><ul><li><span>Reply</span><span class="dim">Reads the message and writes back</span></li><li><span>Sum up</span><span class="dim">What this page says and wants from you</span></li><li><span>Fix my text</span><span class="dim">Spelling and grammar, same words</span></li></ul><p class="dim">Or hold right Ctrl and talk</p></div>'
+const menu = `<div class="menu"><h4>Tell me everything you want done</h4><ul><li><span>Reply</span><span class="dim">Reads the message and writes back</span></li><li><span>Sum up</span><span class="dim">What this page says and wants from you</span></li><li><span>Fix my text</span><span class="dim">Spelling and grammar, same words</span></li></ul><p class="dim">Or hold right ${KEY} and talk</p></div>`
 find("still").innerHTML = messages
 
 let turn = 0
@@ -140,7 +143,7 @@ function up() {
     }
   }, 420)
 }
-const isKey = (event) => event.code === "ControlRight"
+const isKey = (event) => event.code === (isMac ? "AltRight" : "ControlRight")
 addEventListener("keydown", (event) => {
   if (!isKey(event) || event.repeat) return
   down()
@@ -160,7 +163,7 @@ key.addEventListener("keydown", (event) => ["Enter", " "].includes(event.key) &&
 key.addEventListener("keyup", (event) => ["Enter", " "].includes(event.key) && up())
 
 // The right download first
-if (navigator.userAgent.includes("Mac")) {
+if (isMac) {
   const [first, other] = [document.querySelector("[data-download]"), document.querySelector("[data-other]")]
   first.href = document.querySelector("#mac .button").href
   first.textContent = "Download for Mac"

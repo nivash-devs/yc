@@ -164,6 +164,11 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     if !networks.is_empty() {
         context.push_str(&format!("Chat apps you can read: {}\n\n", networks.join(", ")));
     }
+    // For a reply it is shown next to it, a small model would say yes for the user
+    if !writing && let Some(days) = crate::calendar::about(&core.db, message)? {
+        context.push_str(&search::harmless(&days));
+        context.push('\n');
+    }
     let mut read = READ;
     let asked = folder_questions(history, message);
     let about_folders = !asked.is_empty() && library::is_about_files(message);

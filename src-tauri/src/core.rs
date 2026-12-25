@@ -37,6 +37,8 @@ pub struct Core {
     missing: Mutex<Vec<PathBuf>>,
     /// Questions being answered right now. Indexing waits for them.
     asking: AtomicUsize,
+    /// A newer version, if there is one
+    pub update: Mutex<Option<crate::update::Release>>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -93,6 +95,7 @@ impl Core {
             current: Mutex::default(),
             missing: Mutex::default(),
             asking: AtomicUsize::new(0),
+            update: Mutex::default(),
         }))
     }
 

@@ -39,12 +39,18 @@ export default function Setup({ status, onChange, onSkip }: Props) {
           )
         ) : (
           <>
-            <button className="primary" onClick={pick}>
-              Pick a folder to read
-            </button>
-            <button className="quiet" onClick={onSkip}>
-              Start with my chats instead
-            </button>
+            <h2>What should it read first?</h2>
+            <div className="choices">
+              <button onClick={pick}>
+                <strong>A folder</strong>
+                <span className="soft">Contracts, invoices, notes and pictures</span>
+              </button>
+              <button onClick={onSkip}>
+                <strong>My chats and mail</strong>
+                <span className="soft">WhatsApp, Gmail, Outlook, Slack and more</span>
+              </button>
+            </div>
+            <p className="small">You can add the other one any time.</p>
           </>
         )}
         {(error ?? problem) && (
@@ -62,9 +68,14 @@ export default function Setup({ status, onChange, onSkip }: Props) {
 /** What it is for, at a glance. */
 function Example() {
   return (
-    <figure className="example" aria-label="Someone asks when the lease ends, and the reply has the date from the agreement">
+    <figure
+      className="example"
+      aria-label="Someone asks when the lease ends, and the reply has the date from the agreement"
+    >
       <p className="lesson-from">Meera</p>
-      <p className="lesson-message">Hi, quick one. When does the office lease end, and how much notice do we have to give?</p>
+      <p className="lesson-message">
+        Hi, quick one. When does the office lease end, and how much notice do we have to give?
+      </p>
       <p className="example-reply">
         Hi Meera, it ends on 28 February 2027, and we have to give 60 days' notice in writing.
       </p>

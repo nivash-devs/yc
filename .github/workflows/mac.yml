@@ -50,7 +50,7 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --lib --tests --no-fail-fast 2>&1 | tee tries/tests.txt | tail -40
       - name: The app
         if: always()
-        run: npm run tauri build -- --debug --no-bundle 2>&1 | tee tries/build.txt | tail -5
+        run: npm run tauri build -- --debug --bundles app,dmg 2>&1 | tee tries/build.txt | tail -5
       - name: The models
         if: always()
         run: cargo run --example check --manifest-path src-tauri/Cargo.toml -- testdata 1/20 fast 2>&1 | tee tries/answers.txt | tail -20

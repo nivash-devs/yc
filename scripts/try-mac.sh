@@ -15,6 +15,10 @@ for name in the_key_is_noticed a_note_is_read chrome_is_read safari_is_read apps
   pkill -x TextEdit; pkill -x Calculator; pkill -x Safari; pkill -f "Google Chrome"; sleep 1
 done
 
+disk="$(ls "$PWD"/src-tauri/target/debug/bundle/dmg/*.dmg 2>/dev/null | head -1)"
+ARDENT_DISK="$disk" tests on_a_mac_the_app_is_replaced > "$out/update.txt" 2>&1
+echo "update: $(grep 'test result' "$out/update.txt")" | tee -a "$out/summary.txt"
+
 # The made-up files, and the models if there is time for them
 export ARDENT_DATA="$PWD/testdata/.index"
 clips="$(mktemp -d)"

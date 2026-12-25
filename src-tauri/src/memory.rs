@@ -9,7 +9,7 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -22,6 +22,8 @@ const BATCH: usize = 12;
 /// A picture with a word or two on it says nothing worth remembering
 const TOO_LITTLE: usize = 60;
 const REST_BEFORE: Duration = Duration::from_secs(10 * 60);
+/// Writing a few replies takes less than learning files
+const REST_WRITING: Duration = Duration::from_secs(3 * 60);
 const REST_DURING: Duration = Duration::from_secs(60);
 
 /// Whether a file was learned. A chat changes all the time, so once a week is enough for it.
@@ -108,14 +110,25 @@ impl Learner {
     }
 }
 
+/// Nobody uses the computer right now, and it is plugged in.
+pub fn is_resting() -> bool {
+    rest::is_resting(REST_DURING)
+}
+
 /// Learns whenever the computer is plugged in and nobody is using it, or when asked to.
-pub async fn learn_forever(core: &Core, changed: impl Fn()) {
+pub async fn learn_forever(core: &Arc<Core>, changed: impl Fn()) {
     let learner = &core.learner;
     loop {
         let _ = tokio::time::timeout(Duration::from_secs(60), learner.wake.notified()).await;
         // Stopping lasts until the user is back at work, not forever
         if !rest::is_resting(REST_DURING) {
             learner.stopped.store(false, Ordering::SeqCst);
+        }
+        // People come before files
+        if rest::is_resting(REST_WRITING) && core.mind().is_present(&core.paths) {
+            if let Err(error) = crate::ready::prepare(core, &changed).await {
+                eprintln!("No replies: {error:#}");
+            }
         }
         let nothing = core.db.learning_counts().is_ok_and(|(_, left)| left == 0) && core.db.unnoted().is_ok_and(|n| n.is_empty());
         if nothing || !core.mind().is_present(&core.paths) {

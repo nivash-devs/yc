@@ -226,6 +226,13 @@ pub fn user_is_back() -> bool {
     own.is_some_and(|own| (own.x - now.x).abs() > 3.0 || (own.y - now.y).abs() > 3.0)
 }
 
+/// If the user took the mouse somewhere else since the last click of this app. A hand that only rests on it wobbles.
+pub fn mouse_was_taken() -> bool {
+    const WOBBLE: f64 = 160.0;
+    let (now, own) = (mac::cursor(), *OWN_CURSOR.lock().unwrap_or_else(|e| e.into_inner()));
+    own.is_some_and(|own| (own.x - now.x).abs() > WOBBLE || (own.y - now.y).abs() > WOBBLE)
+}
+
 /// What to put back when the reading is over.
 pub struct Before {
     front: isize,

@@ -485,20 +485,138 @@ li:focus-within > .remove {
   max-width: 60ch;
 }
 
-.waiting-list {
+.waiting-list,
+.today {
   display: grid;
   gap: 4px;
-  margin: 12px 0;
+  margin: 16px 0 0;
   max-width: 720px;
+}
+
+.waiting-list ul,
+.today ul,
+.calendars ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .waiting-list li {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 16px;
-  padding: 10px 0;
+  gap: 8px;
+  padding: 16px 0;
   border-bottom: 1px solid var(--line);
+}
+
+.waiting-list header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.waiting-list header .small {
+  flex: none;
+}
+
+.waiting-list h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.waiting-list .subject {
+  margin: 0;
+}
+
+.said {
+  display: grid;
+  gap: 2px;
+  max-height: 9.5em;
+  overflow-y: auto;
+  color: var(--soft);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.said p {
+  margin: 0;
+}
+
+.hint {
+  margin: 0;
+  color: var(--accent);
+}
+
+.waiting-list textarea {
+  width: 100%;
+  max-height: 260px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+}
+
+.waiting-list .row,
+.calendars .row {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.waiting-list .row .quiet {
+  margin-left: 8px;
+}
+
+.waiting-list .row input,
+.calendars .row input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.today li {
+  display: grid;
+  grid-template-columns: 11em minmax(0, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.today time {
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.calendars {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  max-width: 720px;
+  margin-top: 32px;
+}
+
+.calendars > * {
+  margin: 0;
+}
+
+.calendars .row,
+.calendars > ul {
+  width: 100%;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.tabs button[aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* Read my ___ */
@@ -1437,6 +1555,46 @@ input:focus {
 
 .example figcaption {
   justify-self: end;
+}
+
+.setup h2 {
+  margin: 0;
+}
+
+.choices {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+
+.choices button {
+  display: grid;
+  gap: 2px;
+  padding: 14px 16px;
+  text-align: left;
+  white-space: normal;
+}
+
+.choices strong {
+  font-weight: 600;
+}
+
+.update {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--tint);
+}
+
+.update p {
+  margin: 0;
+}
+
+.update > .bar {
+  grid-column: 1 / -1;
 }
 
 .setup .primary {

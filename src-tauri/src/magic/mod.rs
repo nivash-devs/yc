@@ -241,7 +241,7 @@ fn tapped(app: &AppHandle) {
     if !is_on(&core) || magic.running.load(Ordering::SeqCst) {
         return;
     }
-    if ["menu", "result", "offer"].contains(&state(app)) {
+    if ["menu", "result", "offer", "morning"].contains(&state(app)) {
         return close(app);
     }
     magic.target.store(desktop::front(), Ordering::SeqCst);
@@ -454,7 +454,7 @@ fn show(app: &AppHandle, mut note: Note) -> u64 {
     *magic.state.lock().unwrap_or_else(|e| e.into_inner()) = note.state;
     if let Some(panel) = panel(app) {
         // Clicks go through it while there is nothing to click
-        let has_clicks = ["menu", "result", "offer"].contains(&note.state) || !note.parts.is_empty();
+        let has_clicks = ["menu", "result", "offer", "morning"].contains(&note.state) || !note.parts.is_empty();
         let _ = panel.set_ignore_cursor_events(!has_clicks);
         if note.state != "closed" {
             desktop::show(&panel);
@@ -802,14 +802,15 @@ async fn ask_chats(app: &AppHandle, core: &Core, network: Option<&str>, question
     let recent = newest_chats(core, network, 40).await?;
     wake_up(app, core, "Looking through your chats").await?;
     let recent = news::chosen(recent, question, 6500);
+    let calendar = crate::calendar::about(&core.db, question)?.unwrap_or_default();
     let mut note = Note { state: "result", title: "Messages", ..Default::default() };
-    if recent.is_empty() {
+    if recent.is_empty() && calendar.is_empty() {
         note.text = "Nothing new in the last three days.".into();
         return Ok(note);
     }
     let mut whole = String::new();
     core.engine
-        .generate(&news::find(&recent, question), 260, None, |text| {
+        .generate(&news::find(&recent, &calendar, question), 260, None, |text| {
             whole.push_str(text);
             note.text = chat::without_citations(&whole);
             grow(app, &note);
@@ -1230,6 +1231,126 @@ async fn chat_reply(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(Str
     Ok((written.trim().trim_start_matches("You:").trim().to_string(), Vec::new()))
 }
 
+/// The next message in a chat that is not open.
+pub async fn answer_chat(
+    core: &Arc<Core>,
+    direct: bool,
+    messages: Vec<messages::Message>,
+    notes: &str,
+) -> Result<(String, Vec<String>)> {
+    chat_reply(core, &talk::from_app(direct, messages), notes).await
+}
+
+/// The reply to a mail that is not open.
+pub async fn answer_mail(core: &Arc<Core>, mail: &messages::Message, notes: &str) -> Result<(String, Vec<String>)> {
+    let message = Message { from: mail.sender.clone(), message: chat::cut(&mail.text, 4000).into() };
+    if !notes.is_empty() {
+        let written = write_out(core, Some(&message), notes).await?;
+        return Ok((without_their_name(&written, &message.from).to_string(), Vec::new()));
+    }
+    draft(core, &format!("Reply to: {}", signed(&message))).await
+}
+
+/// A small model likes to end with the name it just read, but that is who gets the mail.
+fn without_their_name<'a>(text: &'a str, from: &str) -> &'a str {
+    const GOODBYES: [&str; 9] =
+        ["regards", "best regards", "kind regards", "warm regards", "best", "thanks", "thank you", "cheers", "sincerely"];
+    let is_end = |c: char| c.is_whitespace() || ",.!".contains(c);
+    let bare = text.trim_end_matches(is_end);
+    let first = from.split_whitespace().next().unwrap_or(from);
+    let named = [from, first].into_iter().find_map(|n| bare.strip_suffix(n).filter(|_| !n.is_empty()));
+    let left = named.unwrap_or(bare).trim_end_matches(is_end);
+    // Only a goodbye that stands on its own at the end
+    let start = left.rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
+    let is_goodbye = GOODBYES.contains(&left[start..].trim().to_lowercase().as_str());
+    match named {
+        Some(_) if is_goodbye => left[..start].trim_end(),
+        None if is_goodbye && !left[start..].trim().to_lowercase().starts_with("thank") => left[..start].trim_end(),
+        _ => text,
+    }
+}
+
+/// Puts a reply that was written before into the box of its chat or mail, and says how that went. Sending it is up to
+/// the user. If the box can't be reached, the reply is copied.
+pub async fn put(app: &AppHandle, core: &Arc<Core>, id: &str, text: &str) -> Result<String> {
+    if text.trim().is_empty() {
+        bail!("There is no reply yet");
+    }
+    let (talk, messages) = crate::ready::place_of(&core.db, id)?;
+    let own = crate::apps::by_name(&talk.app).with_context(|| format!("I don't know {}", talk.app))?;
+    // On a Mac the app opens the chat itself
+    let (name, title, body, scratch) = (talk.app.clone(), talk.title.clone(), text.to_string(), core.paths.data.clone());
+    let link = move || crate::apps::files::link_to(&name, &title, &body, &scratch);
+    if let Some(link) = tokio::task::spawn_blocking(link).await? {
+        app.opener().open_url(link, None::<&str>)?;
+        return Ok(format!("It's in {}, check it and press send", talk.app));
+    }
+    let from = messages.iter().rev().find(|m| m.sender != messages::ME).map(|m| m.sender.clone()).unwrap_or_default();
+    match type_in(app, core, own, &talk, from, text).await {
+        Ok(()) => Ok(format!("It's in {}, check it and press send", talk.app)),
+        Err(error) => {
+            copy(app, text).await?;
+            Ok(format!("{error}. The reply is copied, open it and press {}", desktop::PASTE))
+        }
+    }
+}
+
+async fn type_in(
+    app: &AppHandle,
+    core: &Arc<Core>,
+    own: &'static crate::apps::App,
+    talk: &messages::Talk,
+    from: String,
+    text: &str,
+) -> Result<()> {
+    if own.name == "Gmail" {
+        app.opener().open_url(crate::apps::reader::mail_link(&talk.title, &from), None::<&str>)?;
+    }
+    crate::apps::reader::open_box(core, own, talk.title.clone(), from).await?;
+    let place = tokio::task::spawn_blocking(desktop::look).await??;
+    let place = place.with_context(|| format!("I couldn't click into the box in {}", talk.app))?;
+    if !own.is_mail && !place.written.trim().is_empty() {
+        bail!("Something is already written in that box");
+    }
+    let note = paste(app, place, text.to_string(), false, typed(app), Vec::new()).await?;
+    if note.text.starts_with("Copied") {
+        bail!("The box didn't take it");
+    }
+    Ok(())
+}
+
+/// Says good morning once a day, when the user is back after a long break and someone waits or a meeting is ahead.
+pub async fn greet(app: &AppHandle, core: &Core) {
+    const NIGHT: Duration = Duration::from_secs(2 * 60 * 60);
+    const BACK: Duration = Duration::from_secs(20);
+    let mut was_away = true;
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let idle = crate::apps::system::idle();
+        was_away |= idle > NIGHT;
+        let now = chrono::Local::now();
+        let is_morning = (4..13).contains(&chrono::Timelike::hour(&now));
+        // Not while the computer is still locked or a film runs
+        if !was_away || !is_morning || idle > BACK || !is_on(core) || !crate::apps::system::may_use_mouse() {
+            continue;
+        }
+        was_away = false;
+        let today = now.format("%Y-%m-%d").to_string();
+        if core.db.setting("greeted").is_ok_and(|day| day == today) {
+            continue;
+        }
+        let Ok(Some(text)) = crate::ready::morning(&core.db) else { continue };
+        let _ = core.db.save_setting("greeted", &today);
+        let name = core.db.setting("name").unwrap_or_default();
+        // The first line is the headline
+        let text = format!("{}\n{text}", format!("Wassup {name}").trim());
+        // It must not land on top of something the user just asked for
+        if ["", "closed", "done", "problem"].contains(&state(app)) {
+            show(app, Note { state: "morning", text, ..Default::default() });
+        }
+    }
+}
+
 async fn write_out(core: &Core, message: Option<&Message>, notes: &str) -> Result<String> {
     let mut messages = vec![json!({ "role": "system", "content": WRITE_OUT })];
     for (asked, written) in NOTES_EXAMPLES {
@@ -1295,6 +1416,20 @@ async fn newest_message(core: &Core, around: &str) -> Result<Option<Message>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_never_ends_with_their_name() {
+        for (text, left) in [
+            ("Yes, I am free on Monday at 11. Regards, Raghunath.", "Yes, I am free on Monday at 11."),
+            ("Hi Raghunath,\n\nMonday works.\n\nBest regards,\nRaghunath K", "Hi Raghunath,\n\nMonday works."),
+            ("Dear Raghunath, after 6 is fine. Regards.", "Dear Raghunath, after 6 is fine."),
+            ("Monday works.\n\nRegards,\nArvind", "Monday works.\n\nRegards,\nArvind"),
+            ("I will ask Raghunath.", "I will ask Raghunath."),
+            ("Got it. Thanks!", "Got it. Thanks!"),
+        ] {
+            assert_eq!(without_their_name(text, "Raghunath K"), left);
+        }
+    }
 
     /// Reads real windows and answers them. MAGIC_DATA is an index, MAGIC_WINDOWS their titles with | between.
     #[test]
@@ -1398,7 +1533,7 @@ mod tests {
             for question in ["Any speculated meetings on WhatsApp today?", "did anyone ask me for money?"] {
                 let start = std::time::Instant::now();
                 let mut written = String::new();
-                let asked = news::find(&news::chosen(recent(), question, 6500), question);
+                let asked = news::find(&news::chosen(recent(), question, 6500), "", question);
                 core.engine.generate(&asked, 260, None, |text| written.push_str(text)).await.unwrap();
                 println!("### {question}\n{:.1?} {written}", start.elapsed());
             }

@@ -1,4 +1,4 @@
-# Local Search
+# Ardent
 
 [Download for Windows or Mac](https://nivash-devs.github.io/yc/)
 
@@ -10,21 +10,28 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Keeps real conversations, so you can say "make it shorter" or "and what about March"
 - Answers with its sources and shows the real page, so you can check it
 - Shows your pictures right in the chat. It finds them by the text in them, their name, folder or date
-- Magic Reply on Windows. Click into the reply box in WhatsApp, Gmail or another app and tap the right Ctrl twice. It reads the message on the screen and writes the reply right there, with the facts from your files
-- Listens on Windows. Hold the right Ctrl anywhere and say as many things as you want in one sentence, like "open Chrome, any meetings on WhatsApp today, and when does the lease end". It does them in order. Or just "open Chrome", "summarize my recent WhatsApp messages", "tell me my recent emails" or "tell her yes, but only after 8". It shows the answer in a small drawer, your chats as cards with their pictures, and opens any app, website, folder or file you name, also "on my second monitor". Your voice never leaves the computer
+- Magic Reply. Click into the reply box in WhatsApp, Gmail or another app and tap the right Ctrl twice, or the right Option key on a Mac. It reads the message on the screen and writes the reply right there, with the facts from your files
+- Listens. Hold that key anywhere and say as many things as you want in one sentence, like "open Chrome, any meetings on WhatsApp today, and when does the lease end". It does them in order. Or just "open Chrome", "summarize my recent WhatsApp messages", "tell me my recent emails" or "tell her yes, but only after 8". It shows the answer in a small drawer, your chats as cards with their pictures, and opens any app, website, folder or file you name, also "on my second monitor". Your voice never leaves the computer
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
-- Reads your WhatsApp, Discord, Instagram and other chats through [Beeper](https://www.beeper.com), if you connect it. It can only read them
+- Reads your chats and mail with one button for each app, "Read my WhatsApp" and so on. It needs no password and no login, it reads what the app shows on your screen. You pick the chats, and touching the mouse pauses it
+  - WhatsApp, Teams, Slack, Telegram, Gmail and Outlook are gone through by themselves
+  - Discord, Instagram and Signal are read while you open and scroll through the chats
+  - On a Mac WhatsApp and Messages are read straight from their files
+- Keeps up with new messages, and catches up on the rest while you are away. Every app has a switch
 - Knows what is in your folders, videos and other files it cannot read included
-- Shows who is waiting for your answer and drafts the reply with one click, if your chats are connected
+- Writes the replies before you ask. In the morning it says who is waiting, with the answer ready to check. One button puts it into the chat, and you press send. If only you know the answer, it asks you first
+- Knows your calendar from Google, Outlook, iCloud or the Mac, so it can tell you if you are free
+- Locks everything it saved with a key that only your user account on this computer has. You can forget one chat, one app or everything
+- Tells you when a new version is out and installs it with one click
 - Notices new, changed and deleted files by itself
 
 | Shortcut | Windows | Mac |
 |---|---|---|
 | Open it from anywhere | `Ctrl Shift Space` | `Cmd Shift Space` |
-| Write a reply where the cursor is | right `Ctrl` twice | not yet |
-| Open the drawer to say what to write, sum up a page or fix your text | right `Ctrl` once | not yet |
-| Talk to it | hold right `Ctrl` | not yet |
+| Write a reply where the cursor is | right `Ctrl` twice | right `Option` twice |
+| Open the drawer to say what to write, sum up a page or fix your text | right `Ctrl` once | right `Option` once |
+| Talk to it | hold right `Ctrl` | hold right `Option` |
 | Draft a reply to the message you copied | `Ctrl Alt R` | `Cmd Option R` |
 
 It never sends anything by itself.
@@ -71,7 +78,11 @@ The first command tests file reading and the index. The second one asks the ques
 | Search | `src-tauri/src/search.rs` |
 | Conversations and drafting | `src-tauri/src/chat.rs` |
 | Magic Reply | `src-tauri/src/magic` |
-| Chats from Beeper, read only | `src-tauri/src/beeper.rs` |
+| Reading chats and mail | `src-tauri/src/apps` |
+| Replies that are ready | `src-tauri/src/ready.rs` |
+| Calendar | `src-tauri/src/calendar.rs` |
+| Locking what is saved | `src-tauri/src/lock.rs` |
+| New versions | `src-tauri/src/update.rs` |
 | Notes about the user | `src-tauri/src/memory.rs` |
 | Questions about folders | `src-tauri/src/library.rs` |
 | Running the models | `src-tauri/src/engine.rs`, llama.cpp |

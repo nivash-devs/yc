@@ -24,7 +24,26 @@ export type MemoryPart = "told" | "style" | "about"
 
 /** The model that writes. */
 export type Mind = "fast" | "smart"
-export type Waiting = { title: string; network: string; lines: string[]; time: number }
+/** Someone who wrote last, with what the user could answer. */
+export type Waiting = {
+  id: string
+  name: string
+  /** Only for a mail */
+  subject: string | null
+  app: string
+  lines: string[]
+  time: number
+  /** Empty until it is written */
+  reply: string
+  /** Only the user knows the answer, a yes or no or a few words */
+  asks: "yes" | "words" | null
+  sources: string[]
+  /** If the user is free then */
+  hint: string | null
+}
+/** Times are in milliseconds. */
+export type Meeting = { start: number; end: number; all_day: boolean; title: string; place: string }
+export type Calendar = { name: string; place: string; error: string }
 
 export type Reading = {
   app: string
@@ -71,6 +90,11 @@ export type Status = {
   /** If Magic Reply is on */
   magic: boolean
   atLogin: boolean
+  version: string
+  /** The newer version that is ready to install */
+  update: string | null
+  /** If it looks for new versions by itself */
+  updates: boolean
   folders: Folder[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
   progress: { reading: string | null; done: number; total: number; onlineOnly: number; blocked: number; error: string | null }
@@ -131,12 +155,29 @@ export function ask(chat: number | null, message: string, onAnswer: (answer: Ans
 }
 
 export const waiting = () => invoke<Waiting[]>("waiting")
+export const writeReply = (id: string, notes: string) => invoke<void>("write_reply", { id, notes })
+export const changeReply = (id: string, text: string) => invoke<void>("change_reply", { id, text })
+export const skipReply = (id: string) => invoke<void>("skip_reply", { id })
+/** Puts it into the box of its app and says how that went. */
+export const putReply = (id: string, text: string) => invoke<string>("put_reply", { id, text })
+export const today = () => invoke<Meeting[]>("today")
+export const calendars = () => invoke<Calendar[]>("calendars")
+export const addCalendar = (place: string) => invoke<void>("add_calendar", { place })
+export const forgetCalendar = (place: string) => invoke<void>("forget_calendar", { place })
 
 export function useMind(mind: Mind, onProgress: (done: number, total: number) => void) {
   const channel = new Channel<{ done: number; total: number }>()
   channel.onmessage = ({ done, total }) => onProgress(done, total)
   return invoke<void>("use_mind", { mind, channel })
 }
+
+/** The app closes and opens again when it is done. */
+export function installUpdate(onProgress: (done: number, total: number) => void) {
+  const channel = new Channel<{ done: number; total: number }>()
+  channel.onmessage = ({ done, total }) => onProgress(done, total)
+  return invoke<void>("install_update", { channel })
+}
+export const setUpdates = (on: boolean) => invoke<void>("set_updates", { on })
 
 export async function pagePicture(path: string, page: number | null, small = false) {
   const bytes = await invoke<ArrayBuffer>("page_picture", { path, page, small })

@@ -6,7 +6,11 @@ import { Bar } from "./Sidebar"
 export const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`
 
 const MINDS: { id: Mind; name: string; about: string }[] = [
-  { id: "fast", name: "Fast", about: "Answers in seconds on a normal laptop. Uses about 4 GB of memory while it writes." },
+  {
+    id: "fast",
+    name: "Fast",
+    about: "Answers in seconds on a normal laptop. Uses about 4 GB of memory while it writes.",
+  },
   {
     id: "smart",
     name: "Thorough",
@@ -75,6 +79,19 @@ export default function Speed({ status, onChange }: { status: Status; onChange: 
           )
         })}
       </ul>
+      <h2>Updates</h2>
+      <label className="switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={status.updates}
+          onChange={(event) => api.setUpdates(event.target.checked).then(onChange)}
+        />
+        Look for new versions
+      </label>
+      <p className="small">
+        You have {status.version}. It only asks GitHub for the newest version number and sends nothing about you.
+      </p>
       {error && (
         <p className="error" role="alert">
           {error}

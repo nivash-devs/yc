@@ -130,6 +130,22 @@ impl Db {
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS messages_time ON messages(chat_id, time);
              CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, text TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS events (
+                 calendar TEXT NOT NULL,
+                 start INTEGER NOT NULL,
+                 end INTEGER NOT NULL,
+                 all_day INTEGER NOT NULL,
+                 title TEXT NOT NULL,
+                 place TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS events_start ON events(start);
+             CREATE TABLE IF NOT EXISTS replies (
+                 chat_id TEXT PRIMARY KEY REFERENCES talks(id) ON DELETE CASCADE,
+                 time INTEGER NOT NULL,
+                 state TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 sources TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS learned (
                  path TEXT PRIMARY KEY,
                  modified INTEGER NOT NULL,
@@ -271,7 +287,9 @@ impl Db {
              DELETE FROM talks;
              DELETE FROM memory;
              DELETE FROM learned;
-             DELETE FROM settings WHERE name IN ('name', 'reads');
+             DELETE FROM events;
+             DELETE FROM replies;
+             DELETE FROM settings WHERE name IN ('name', 'reads', 'calendars', 'inbox', 'greeted');
              COMMIT;
              VACUUM;
              PRAGMA wal_checkpoint(TRUNCATE);

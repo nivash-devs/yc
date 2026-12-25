@@ -1,4 +1,5 @@
 pub mod apps;
+pub mod calendar;
 pub mod chat;
 pub mod core;
 pub mod db;
@@ -16,11 +17,13 @@ mod ocr;
 pub mod paths;
 mod permissions;
 mod pictures;
+mod ready;
 mod replies;
 pub mod search;
+mod update;
 
 use crate::apps::reader::{self, AppState, Pick};
-use crate::messages::{Known, Waiting};
+use crate::messages::Known;
 use crate::chat::{Chat, Turn};
 use crate::core::{Core, Progress};
 use crate::db::{Counts, Folder, Hit, Problem};
@@ -77,6 +80,11 @@ struct Status {
     magic: bool,
     /// Starts by itself when the computer does
     at_login: bool,
+    version: &'static str,
+    /// The newer version that is ready to install
+    update: Option<String>,
+    /// If it looks for new versions by itself
+    updates: bool,
 }
 
 #[derive(Serialize)]
@@ -132,6 +140,9 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
         name: core.db.setting("name").map_err(say)?,
         magic: magic::is_on(&core),
         at_login: app.autolaunch().is_enabled().unwrap_or(false),
+        version: env!("CARGO_PKG_VERSION"),
+        update: update::found(&core),
+        updates: update::is_on(&core),
     })
 }
 
@@ -442,8 +453,86 @@ async fn forget_everything(app: AppHandle, core: Shared<'_>, session: Managed<'_
 
 /// People who wrote last and got no answer yet.
 #[tauri::command]
-async fn waiting(core: Shared<'_>) -> Reply<Vec<Waiting>> {
-    core.db.waiting_chats(4).map_err(say)
+async fn waiting(core: Shared<'_>) -> Reply<Vec<ready::Waiting>> {
+    ready::waiting(&core.db, 12).map_err(say)
+}
+
+/// Writes the reply now. The notes are what the user wants to say, if they said it.
+#[tauri::command]
+async fn write_reply(core: Shared<'_>, id: String, notes: String) -> Reply<()> {
+    if !core.mind().is_present(&core.paths) {
+        return Err("Download the AI first, under Speed".into());
+    }
+    ready::write_now(&core, &id, &notes).await.map_err(say)
+}
+
+#[tauri::command]
+async fn change_reply(core: Shared<'_>, id: String, text: String) -> Reply<()> {
+    ready::change(&core.db, &id, &text).map_err(say)
+}
+
+#[tauri::command]
+async fn skip_reply(core: Shared<'_>, id: String) -> Reply<()> {
+    ready::skip(&core.db, &id).map_err(say)
+}
+
+/// Puts the reply into its chat and says how that went.
+#[tauri::command]
+async fn put_reply(app: AppHandle, core: Shared<'_>, id: String, text: String) -> Reply<String> {
+    magic::put(&app, &core, &id, &text).await.map_err(say)
+}
+
+/// What is left of today
+#[tauri::command]
+async fn today(core: Shared<'_>) -> Reply<Vec<calendar::Event>> {
+    calendar::today(&core.db).map_err(say)
+}
+
+#[tauri::command]
+async fn calendars(core: Shared<'_>) -> Reply<Vec<calendar::Calendar>> {
+    core.db.calendars().map_err(say)
+}
+
+#[tauri::command]
+async fn add_calendar(app: AppHandle, core: Shared<'_>, place: String) -> Reply<()> {
+    calendar::add(&core, &place).await.map_err(say)?;
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn forget_calendar(app: AppHandle, core: Shared<'_>, place: String) -> Reply<()> {
+    core.db.forget_calendar(&place).map_err(say)?;
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+/// Gets the new version, closes the app and opens it again.
+#[tauri::command]
+async fn install_update(app: AppHandle, core: Shared<'_>, channel: Channel<Download>) -> Reply<()> {
+    let last = Mutex::new(std::time::Instant::now());
+    let tell = |done, total| {
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() > Duration::from_millis(200) || done == total {
+            *last = std::time::Instant::now();
+            let _ = channel.send(Download { done, total });
+        }
+    };
+    update::install(&core, tell).await.map_err(say)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_updates(core: Shared<'_>, on: bool) -> Reply<()> {
+    core.db.save_setting("updates", if on { "on" } else { "off" }).map_err(say)
+}
+
+/// The button in the morning note
+#[tauri::command]
+fn show_app(app: AppHandle) {
+    magic::close(&app);
+    show_window(&app);
 }
 
 /// Downloads what a model still needs, then lets it write.
@@ -621,6 +710,25 @@ pub fn run() {
                 })
                 .await;
             });
+            let handle = app.handle().clone();
+            let dates = core.clone();
+            tauri::async_runtime::spawn(async move {
+                calendar::run(&dates, || {
+                    let _ = handle.emit("changed", ());
+                })
+                .await;
+            });
+            let handle = app.handle().clone();
+            let updater = core.clone();
+            tauri::async_runtime::spawn(async move {
+                update::run(&updater, || {
+                    let _ = handle.emit("changed", ());
+                })
+                .await;
+            });
+            let handle = app.handle().clone();
+            let greeter = core.clone();
+            tauri::async_runtime::spawn(async move { magic::greet(&handle, &greeter).await });
             // The model leaves the memory after a while. It comes back as soon as the user does.
             if let Some(window) = app.get_webview_window("main") {
                 let waker = core.clone();
@@ -682,6 +790,17 @@ pub fn run() {
             open_file,
             show_in_folder,
             waiting,
+            write_reply,
+            change_reply,
+            skip_reply,
+            put_reply,
+            today,
+            calendars,
+            add_calendar,
+            forget_calendar,
+            show_app,
+            install_update,
+            set_updates,
             use_mind,
             save_name,
             set_magic,

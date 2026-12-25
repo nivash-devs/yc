@@ -124,6 +124,8 @@ pub trait Desk {
 struct RealDesk {
     last: RefCell<Option<system::Snapshot>>,
     before: RefCell<Option<system::Before>>,
+    /// The user just pressed a button for this and waits for it
+    is_asked: bool,
 }
 
 impl RealDesk {
@@ -172,7 +174,7 @@ impl Desk for RealDesk {
     }
 
     fn user_is_back(&self) -> bool {
-        system::user_is_back()
+        if self.is_asked { system::mouse_was_taken() } else { system::user_is_back() }
     }
 
     fn wait(&self, time: Duration) {
@@ -427,6 +429,193 @@ fn read_mails(desk: &dyn Desk, db: &Db, app: &App, follow: &mut dyn Follow) -> R
     Ok(())
 }
 
+/// New mails, also those the user did not read yet. They are marked as unread again right after, and nobody else can
+/// see that a mail was opened. Only while the user is away and the inbox is what the page shows.
+fn read_inbox(
+    desk: &dyn Desk,
+    db: &Db,
+    app: &App,
+    rows: &mut Vec<String>,
+    may_open_unread: &mut bool,
+    follow: &mut dyn Follow,
+) -> Result<()> {
+    const MOST: usize = 25;
+    let lost = || format!("Keep {} open in front of your other tabs, then try again", app.name);
+    for _ in 0..MOST {
+        let window = desk.window(app).with_context(lost)?;
+        let view = desk.look(&window)?;
+        if open_chat(app, &view, &window.title).is_some() {
+            return Ok(());
+        }
+        let Some(list) = list(app, &view) else { return Ok(()) };
+        let new = |e: &&Entry| !rows.contains(&row(&view, e)) && (!e.unread || *may_open_unread);
+        let Some(entry) = list.entries.iter().take(MOST).find(new) else { return Ok(()) };
+        if desk.user_is_back() || follow.is_stopped() {
+            return Ok(());
+        }
+        rows.push(row(&view, entry));
+        let inside = view.find(entry.at + 1..view.whole(entry.at).end, |n| n.kind == super::node::Kind::Link);
+        if !(inside.is_some_and(|i| desk.press(i)) || desk.press(entry.at)) {
+            continue;
+        }
+        let Some((view, open)) = opened(desk, app)? else { return Ok(()) };
+        let new = db.keep(&open.talk, &open.messages)?;
+        follow.chat(&open.talk.title, new);
+        // This one goes back to the inbox by itself
+        let back = if entry.unread { mail::mark_unread(&view) } else { mail::back(&view) };
+        if entry.unread && back.is_none() {
+            *may_open_unread = false;
+        }
+        let Some(back) = back.or_else(|| mail::back(&view)) else { return Ok(()) };
+        desk.press(back);
+        for _ in 0..20 {
+            desk.wait(Duration::from_millis(250));
+            let window = desk.window(app).with_context(lost)?;
+            let view = desk.look(&window)?;
+            if open_chat(app, &view, &window.title).is_none() && self::list(app, &view).is_some() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a row of the inbox says, to know it again. It changes when something new comes in.
+fn row(view: &View, entry: &Entry) -> String {
+    let text = view.text(view.whole(entry.at));
+    // The time turns into a day tomorrow, and that is no new mail
+    bare(&format!("{}{}", entry.title, text.lines().filter(|l| l.len() > 24).collect::<String>()))
+}
+
+fn opened(desk: &dyn Desk, app: &App) -> Result<Option<(View, Open)>> {
+    for _ in 0..24 {
+        desk.wait(Duration::from_millis(250));
+        let Some(window) = desk.window(app) else { continue };
+        let view = desk.look(&window)?;
+        if let Some(open) = open_chat(app, &view, &window.title).filter(|o| !o.messages.is_empty()) {
+            return Ok(Some((view, open)));
+        }
+    }
+    Ok(None)
+}
+
+/// Brings a chat to the front with the cursor in its box, because the user wants to put a reply there.
+pub async fn open_box(core: &Core, app: &'static App, title: String, from: String) -> Result<()> {
+    let _hands = core.reader.hands.lock().await;
+    let open = move || {
+        let desk = RealDesk { is_asked: true, ..Default::default() };
+        if app.is_mail { open_reply(&desk, app, &title, &from) } else { open_box_of(&desk, app, &title) }
+    };
+    tokio::task::spawn_blocking(open).await?
+}
+
+/// Where to look for a mail in the browser. It goes to the account that is open there already.
+pub fn mail_link(title: &str, from: &str) -> String {
+    let gmail = by_name("Gmail").expect("Gmail is one of the apps");
+    let window = RealDesk::default().window(gmail).map(|w| w.title).unwrap_or_default();
+    let own = window.split(" - ").find(|p| p.contains('@')).unwrap_or("").trim().to_string();
+    let account = if own.is_empty() { "u/0/".to_string() } else { format!("?authuser={}", files::encoded(&own)) };
+    let quoted = |text: &str| text.replace('"', " ");
+    let search = format!("subject:(\"{}\") from:(\"{}\")", quoted(title), quoted(from));
+    format!("https://mail.google.com/mail/{account}#search/{}", files::encoded(&search))
+}
+
+fn open_box_of(desk: &dyn Desk, app: &App, title: &str) -> Result<()> {
+    let lost = || format!("I couldn't find {title} in {}", app.name);
+    let window = desk.window(app).with_context(|| format!("{} is not open", app.name))?;
+    if !desk.raise(&window) {
+        bail!("{} did not come to the front", app.name);
+    }
+    let is_open = |view: &View| open_chat(app, view, &window.title).is_some_and(|o| bare(&o.talk.title) == bare(title));
+    if !is_open(&desk.look(&window)?) {
+        let press = |entry: &Entry| {
+            if desk.user_is_back() {
+                bail!("I stopped because you moved the mouse");
+            }
+            if app.name == "WhatsApp" || !desk.press(entry.at) {
+                desk.click(entry.area.middle());
+            }
+            Ok(())
+        };
+        let seen = |walk: &Walk| walk.visible().into_iter().find(|e| bare(&e.title) == bare(title));
+        let view = desk.look(&window)?;
+        let page = view.page();
+        let is_visible = |e: &Entry| e.area.top > page.top && e.area.bottom < page.bottom;
+        let near = list(app, &view).and_then(|l| l.entries.into_iter().find(|e| bare(&e.title) == bare(title)));
+        if let Some(entry) = near.filter(is_visible) {
+            press(&entry)?;
+        } else {
+            // Apps that don't want programs in them are never scrolled
+            if app.way == Way::Watches {
+                bail!(lost());
+            }
+            let mut walk = Walk::start(desk, app, &window)?;
+            let entry = loop {
+                if let Some(entry) = seen(&walk) {
+                    break entry;
+                }
+                if desk.user_is_back() || !walk.further()? {
+                    bail!(lost());
+                }
+            };
+            press(&entry)?;
+        }
+        let mut tries = 0;
+        while !is_open(&desk.look(&window)?) {
+            tries += 1;
+            if tries > 16 {
+                bail!(lost());
+            }
+            desk.wait(Duration::from_millis(300));
+        }
+    }
+    let view = desk.look(&window)?;
+    let page = view.page();
+    let is_box = |i: &usize| {
+        let node = &view.0[*i];
+        node.kind == super::node::Kind::Box && node.area.middle().1 > (page.top + page.bottom) / 2
+    };
+    let at = (0..view.0.len()).rev().find(is_box).context("The box for your message is missing")?;
+    if desk.user_is_back() {
+        bail!("I stopped because you moved the mouse");
+    }
+    desk.click(view.0[at].area.middle());
+    desk.wait(Duration::from_millis(350));
+    Ok(())
+}
+
+/// The first mail of a search, with its reply open.
+fn open_reply(desk: &dyn Desk, app: &App, title: &str, from: &str) -> Result<()> {
+    let lost = || format!("I couldn't find that mail from {from}");
+    let is_it = |open: &Open| bare(&open.talk.title) == bare(title);
+    let mut pressed = false;
+    let mut found = None;
+    for _ in 0..70 {
+        desk.wait(Duration::from_millis(350));
+        let Some(window) = desk.window(app) else { continue };
+        let view = desk.look(&window)?;
+        if let Some(open) = open_chat(app, &view, &window.title) {
+            if is_it(&open) {
+                found = Some((window, view));
+                break;
+            }
+            continue;
+        }
+        let subject = |e: &Entry| e.title.split_once('\n').map(|t| bare(t.1)).unwrap_or_default();
+        let first = list(app, &view).and_then(|l| l.entries.into_iter().find(|e| subject(e) == bare(title)));
+        if let Some(entry) = first.filter(|_| !pressed) {
+            let inside = view.find(entry.at + 1..view.whole(entry.at).end, |n| n.kind == super::node::Kind::Link);
+            pressed = inside.is_some_and(|i| desk.press(i)) || desk.press(entry.at);
+        }
+    }
+    let (window, view) = found.with_context(lost)?;
+    desk.raise(&window);
+    let reply = mail::reply(&view).with_context(lost)?;
+    desk.press(reply);
+    desk.wait(Duration::from_millis(1200));
+    Ok(())
+}
+
 /// Every chat of the list, by scrolling through it once.
 fn all_chats(desk: &dyn Desk, app: &App, most: usize) -> Result<Vec<Entry>> {
     let window = desk.window(app).with_context(|| format!("Open {} first", app.name))?;
@@ -467,6 +656,14 @@ fn glance(desk: &dyn Desk, db: &Db, app: &App, window: &Window) -> Result<(usize
         }
     }
     let mut behind = Vec::new();
+    // Something in the inbox that was not looked at yet
+    if app.name == "Gmail" && open_chat(app, &view, &window.title).is_none() {
+        let rows = db.inbox_rows()?;
+        let is_new = |e: &Entry| !rows.contains(&row(&view, e));
+        if list(app, &view).is_some_and(|l| l.entries.iter().any(is_new)) {
+            behind.push(String::new());
+        }
+    }
     if app.way == Way::Opens && !app.is_mail {
         for entry in list(app, &view).map(|l| l.entries).unwrap_or_default() {
             if db.is_never(app.name, &entry.title)? {
@@ -735,6 +932,17 @@ async fn work(core: &Arc<Core>, mut job: Job, changed: &Arc<dyn Fn() + Send + Sy
             let result = read_files(&worker.db, &files, &worker.paths.data, &wants, &mut follow);
             return (job, result.map(|_| End::Done));
         }
+        if app.is_mail && !job.asked {
+            let mut rows = worker.db.inbox_rows().unwrap_or_default();
+            let mut may_open_unread = worker.db.setting("unread_mails").is_ok_and(|s| s != "no");
+            let mut follow = Following { core: &worker, changed: &*tell, job: &mut job };
+            let result = read_inbox(&desk, &worker.db, app, &mut rows, &mut may_open_unread, &mut follow);
+            let _ = worker.db.save_inbox_rows(&rows);
+            if !may_open_unread {
+                let _ = worker.db.save_setting("unread_mails", "no");
+            }
+            return (job, result.map(|_| End::Done));
+        }
         if app.is_mail {
             let result =
                 read_mails(&desk, &worker.db, app, &mut Following { core: &worker, changed: &*tell, job: &mut job });
@@ -838,14 +1046,19 @@ fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
         }
         core.reader.behind.lock().unwrap_or_else(|e| e.into_inner()).insert(app.name, behind);
     }
-    if system::idle() < AWAY || !system::may_use_mouse() {
+    if system::idle() < AWAY {
         return;
     }
+    // Mails are opened without the mouse, so that also works while the screen is off
+    let may_click = system::may_use_mouse();
     let mut behind = core.reader.behind.lock().unwrap_or_else(|e| e.into_inner());
     let caught_up = core.reader.caught_up.lock().unwrap_or_else(|e| e.into_inner());
     let next = behind
         .iter()
-        .find(|(app, chats)| !chats.is_empty() && caught_up.get(*app).is_none_or(|at| at.elapsed() > CATCH_UP_EVERY));
+        .find(|(app, chats)| {
+            let may = may_click || by_name(app).is_some_and(|a| a.is_mail);
+            may && !chats.is_empty() && caught_up.get(*app).is_none_or(|at| at.elapsed() > CATCH_UP_EVERY)
+        });
     if let Some(app) = next.map(|(app, _)| *app)
         && let (Some(chats), Some(app)) = (behind.remove(app), by_name(app))
     {
@@ -855,6 +1068,18 @@ fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
         *core.reader.job.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(Job { app, wanted: chats, done: 0, messages: 0, asked: false });
         core.reader.wake.notify_one();
+    }
+}
+
+impl Db {
+    /// The mails in the inbox that were looked at, by what their row says.
+    fn inbox_rows(&self) -> Result<Vec<String>> {
+        Ok(serde_json::from_str(&self.setting("inbox")?).unwrap_or_default())
+    }
+
+    fn save_inbox_rows(&self, rows: &[String]) -> Result<()> {
+        const MOST: usize = 200;
+        self.save_setting("inbox", &serde_json::to_string(&rows[rows.len().saturating_sub(MOST)..])?)
     }
 }
 
@@ -887,6 +1112,8 @@ mod tests {
         patience: Cell<i32>,
         raised: Cell<i32>,
         scrolls: Cell<usize>,
+        /// If the cursor is in the box for a message
+        in_box: Cell<bool>,
     }
 
     impl MadeUp {
@@ -905,6 +1132,7 @@ mod tests {
                 patience: Cell::new(i32::MAX),
                 raised: Cell::new(0),
                 scrolls: Cell::new(0),
+                in_box: Cell::new(false),
             }
         }
 
@@ -967,8 +1195,13 @@ mod tests {
             false
         }
 
-        fn click(&self, (_, y): (i32, i32)) -> bool {
+        fn click(&self, (x, y): (i32, i32)) -> bool {
             self.patience.set(self.patience.get() - 1);
+            if x > 434 {
+                assert!((623..646).contains(&y) && self.open.get().is_some(), "a click next to the box");
+                self.in_box.set(true);
+                return true;
+            }
             let chat = (0..self.chats.len()).find(|i| (self.top_of(*i)..self.top_of(*i) + ROW).contains(&y)).unwrap();
             assert!((TOP..HEIGHT).contains(&y), "a click outside of the list");
             self.chats[chat].opened.set(self.chats[chat].opened.get() + 1);
@@ -1063,6 +1296,174 @@ mod tests {
         assert_eq!(count.0, 12);
         let should: usize = desk.chats.iter().map(|c| c.messages).sum();
         assert_eq!(db.app_counts().unwrap()[0].messages as usize, should);
+    }
+
+    #[test]
+    fn the_right_chat_is_opened_for_a_reply() {
+        let desk = MadeUp::new(30, 50);
+        for name in ["Friend 27", "Friend 02", "friend 02", "Friend 15"] {
+            desk.in_box.set(false);
+            open_box_of(&desk, whatsapp(), name).unwrap();
+            let open = &desk.chats[desk.open.get().unwrap()];
+            assert!(desk.in_box.get() && open.name.eq_ignore_ascii_case(name));
+        }
+        // It was open already
+        assert_eq!(desk.chats[2].opened.get(), 1);
+        desk.in_box.set(false);
+        assert!(open_box_of(&desk, whatsapp(), "Someone else").is_err());
+        assert!(!desk.in_box.get());
+        // The user takes the mouse
+        desk.patience.set(0);
+        assert!(open_box_of(&desk, whatsapp(), "Friend 28").is_err());
+        assert!(!desk.in_box.get());
+    }
+
+    struct Mail {
+        from: &'static str,
+        subject: &'static str,
+        text: &'static str,
+        unread: Cell<bool>,
+        opened: Cell<usize>,
+    }
+
+    /// A pretend Gmail. Everything is pressed without the mouse.
+    struct MadeUpMail {
+        mails: Vec<Mail>,
+        open: Cell<Option<usize>>,
+        can_mark: bool,
+        replied: Cell<bool>,
+    }
+
+    impl MadeUpMail {
+        fn new(can_mark: bool) -> Self {
+            let mail = |from, subject, text, unread| Mail {
+                from,
+                subject,
+                text,
+                unread: Cell::new(unread),
+                opened: Cell::new(0),
+            };
+            let mails = vec![
+                mail("Riya Sen", "Rent for January", "Is 42,000 fine?", true),
+                mail("Dev", "Invoice 12", "Please find it attached.", false),
+                mail("Meera Pillai", "Office lease", "When does it end?", true),
+            ];
+            Self { mails, open: Cell::new(None), can_mark, replied: Cell::new(false) }
+        }
+
+        fn page(&self) -> String {
+            let Some(mail) = self.open.get().map(|i| &self.mails[i]) else {
+                let mut page = "page 0,0 1280x700\n".to_string();
+                for (i, mail) in self.mails.iter().enumerate() {
+                    let top = 100 + i * 40;
+                    let (row, name, subject) =
+                        if mail.unread.get() { ("zE", "zF", "bqe") } else { ("yO", "yP", "bog") };
+                    page += &format!(
+                        "  row#:{i}.zA.{row} 300,{top} 900x40\n    group.{name} 340,{top} 80x20 \"{}\"\n    group.{subject} 440,{top} 80x20 \"{}\"\n",
+                        mail.from, mail.subject
+                    );
+                }
+                return page;
+            };
+            let mark = if self.can_mark { "  button 700,60 30x30 \"Mark as unread\"\n" } else { "" };
+            format!(
+                "page 0,0 1280x700\n  button 300,60 30x30 \"Back to Inbox\"\n{mark}  heading.hP 300,100 400x30 \"{}\"
+  group.adn.ads 300,140 800x200\n    group.gD 340,150 80x20 \"{1}\"\n      text 340,150 80x20 \"{1}\"
+    group.g3 900,150 180x20 \"Thu, Dec 24, 10:45 PM (2 days ago)\"\n    group.a3s.aiL 340,180 700x100
+      text 340,180 300x20 \"{2}\"\n  link 340,400 80x30 \"Reply\"\n",
+                mail.subject, mail.from, mail.text
+            )
+        }
+    }
+
+    impl Desk for MadeUpMail {
+        fn window(&self, _: &App) -> Option<Window> {
+            let title = match self.open.get() {
+                Some(i) => format!("{} - arvind@falconbooks.example - Gmail", self.mails[i].subject),
+                None => "Inbox (2) - arvind@falconbooks.example - Gmail".into(),
+            };
+            Some(Window { id: 1, title, program: "chrome.exe".into(), is_minimized: false })
+        }
+
+        fn look(&self, _: &Window) -> Result<View> {
+            Ok(view(&self.page()))
+        }
+
+        fn press(&self, at: usize) -> bool {
+            let view = view(&self.page());
+            let node = &view.0[at];
+            match (self.open.get(), node.name.as_str()) {
+                (Some(_), "Back to Inbox") => self.open.set(None),
+                (Some(i), "Mark as unread") => {
+                    self.mails[i].unread.set(true);
+                    self.open.set(None);
+                }
+                (Some(_), "Reply") => self.replied.set(true),
+                (None, _) => {
+                    let mail = (node.area.top as usize - 100) / 40;
+                    self.mails[mail].unread.set(false);
+                    self.mails[mail].opened.set(self.mails[mail].opened.get() + 1);
+                    self.open.set(Some(mail));
+                }
+                _ => return false,
+            }
+            true
+        }
+
+        fn click(&self, _: (i32, i32)) -> bool {
+            panic!("mails are read without the mouse")
+        }
+
+        fn scroll(&self, _: (i32, i32), _: i32) -> bool {
+            panic!("mails are read without the mouse")
+        }
+
+        fn raise(&self, _: &Window) -> bool {
+            true
+        }
+
+        fn put_back(&self, _: &Window) {}
+
+        fn user_is_back(&self) -> bool {
+            false
+        }
+
+        fn wait(&self, _: Duration) {}
+    }
+
+    #[test]
+    fn new_mails_are_read_and_stay_unread() {
+        let gmail = by_name("Gmail").unwrap();
+        let (desk, db) = (MadeUpMail::new(true), db());
+        let (mut rows, mut may) = (Vec::new(), true);
+        let read = |rows: &mut Vec<String>, may: &mut bool| {
+            read_inbox(&desk, &db, gmail, rows, may, &mut Count::default()).unwrap();
+        };
+        read(&mut rows, &mut may);
+        let told: Vec<_> = desk.mails.iter().map(|m| (m.unread.get(), m.opened.get())).collect();
+        assert_eq!(told, [(true, 1), (false, 1), (true, 1)]);
+        assert_eq!(db.app_counts().unwrap()[0].messages, 3);
+        // Nothing is opened twice, also after the user read one
+        desk.mails[0].unread.set(false);
+        read(&mut rows, &mut may);
+        assert!(may && desk.mails.iter().all(|m| m.opened.get() == 1));
+
+        // Where a mail can't be made unread again only one is lost
+        let (desk, mut rows) = (MadeUpMail::new(false), Vec::new());
+        read_inbox(&desk, &db, gmail, &mut rows, &mut may, &mut Count::default()).unwrap();
+        assert!(!may);
+        assert_eq!(desk.mails.iter().filter(|m| m.unread.get()).count(), 1);
+    }
+
+    #[test]
+    fn a_reply_opens_under_the_right_mail() {
+        let gmail = by_name("Gmail").unwrap();
+        let desk = MadeUpMail::new(true);
+        open_reply(&desk, gmail, "Office lease", "Meera Pillai").unwrap();
+        assert_eq!((desk.open.get(), desk.replied.get()), (Some(2), true));
+        let desk = MadeUpMail::new(true);
+        assert!(open_reply(&desk, gmail, "Something else", "Meera Pillai").is_err());
+        assert!(!desk.replied.get());
     }
 
     #[test]

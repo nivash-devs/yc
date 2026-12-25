@@ -295,6 +295,16 @@ pub fn user_is_back() -> bool {
         && ((now.x - (own >> 32) as u32 as i32).abs() > 3 || (now.y - own as u32 as i32).abs() > 3)
 }
 
+/// If the user took the mouse somewhere else since the last click of this app. A hand that only rests on it wobbles.
+pub fn mouse_was_taken() -> bool {
+    const WOBBLE: i32 = 160;
+    let mut now = POINT::default();
+    let own = OWN_CURSOR.load(Ordering::SeqCst);
+    unsafe { GetCursorPos(&mut now) }.is_ok()
+        && own != 0
+        && ((now.x - (own >> 32) as u32 as i32).abs() > WOBBLE || (now.y - own as u32 as i32).abs() > WOBBLE)
+}
+
 /// What to put back when the reading is over.
 pub struct Before {
     front: isize,

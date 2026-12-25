@@ -43,7 +43,8 @@ const FIND_EXAMPLES: [(&str, &str); 2] = [
 ];
 
 /// A question about the chats, with the lines that `chosen` kept.
-pub fn find(recent: &[Recent], question: &str) -> Value {
+/// The calendar is empty if the question is about something else.
+pub fn find(recent: &[Recent], calendar: &str, question: &str) -> Value {
     let now = chrono::Local::now();
     let chats = recent.iter().enumerate().map(|(i, chat)| {
         let line = |l: &crate::messages::Said| {
@@ -52,7 +53,8 @@ pub fn find(recent: &[Recent], question: &str) -> Value {
         format!("Chat {}, {}\n{}", i + 1, chat.title, chat.lines.iter().map(line).collect::<Vec<_>>().join("\n"))
     });
     let chats = chats.collect::<Vec<_>>().join("\n\n");
-    let asked = format!("It is {}.\n\n{chats}\n\nQuestion: {question}", now.format("%A %-d %B, %H:%M"));
+    let calendar = if calendar.is_empty() { String::new() } else { format!("{calendar}\n") };
+    let asked = format!("It is {}.\n\n{calendar}{chats}\n\nQuestion: {question}", now.format("%A %-d %B, %H:%M"));
     ask(FIND, &FIND_EXAMPLES, &asked)
 }
 

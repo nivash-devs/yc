@@ -63,4 +63,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt)
+          node scripts/update-list.mjs files "${GITHUB_REF_NAME#v}"
           gh release create "$GITHUB_REF_NAME" files/* --title "Ardent ${GITHUB_REF_NAME#v}" --notes-file RELEASE.md

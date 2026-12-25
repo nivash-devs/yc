@@ -8,7 +8,18 @@ import type { Card } from "./Cards"
 import { KEY } from "./keys"
 
 type Note = {
-  state: "menu" | "offer" | "listening" | "reading" | "waking" | "writing" | "done" | "problem" | "result" | "closed"
+  state:
+    | "menu"
+    | "offer"
+    | "listening"
+    | "reading"
+    | "waking"
+    | "writing"
+    | "done"
+    | "problem"
+    | "result"
+    | "morning"
+    | "closed"
   title: string
   text: string
   sources: string[]
@@ -103,6 +114,8 @@ export default function Drawer() {
         <Steps note={note} />
       ) : note.state === "result" ? (
         <Result note={note} />
+      ) : note.state === "morning" ? (
+        <Morning text={note.text} />
       ) : note.state === "offer" ? (
         <Offer />
       ) : note.state === "listening" ? (
@@ -203,6 +216,23 @@ function Listening() {
         <span ref={line} />
       </span>
       <p className="drawer-hint">Let go when you're done</p>
+    </div>
+  )
+}
+
+/** Once a day, when the user is back. */
+function Morning({ text }: { text: string }) {
+  const [hello, ...rest] = text.split("\n")
+  return (
+    <div className="drawer-result">
+      <h1>{hello}</h1>
+      <p>{rest.join("\n")}</p>
+      <div className="drawer-buttons">
+        <button className="main" onClick={() => invoke("show_app")}>
+          Show me
+        </button>
+        <button onClick={close}>Later</button>
+      </div>
     </div>
   )
 }
