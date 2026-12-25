@@ -29,11 +29,13 @@ const SECOND_TAP: Duration = Duration::from_millis(420);
 const SLIDE: Duration = Duration::from_millis(220);
 
 const WRITE_OUT: &str = "You turn the user's short notes into the message they want to send.
-Keep everything the notes say, above all what is yes and what is no, and add nothing else. \
+Keep everything the notes say, above all what is yes and what is no, and add nothing else. Notes often come without commas. \
+A \"no\" or \"yes\" at the start answers the message, and the words after it stand on their own, so \"no busy monday\" means no, \
+because the user is busy on Monday.
 Write full, friendly sentences in the language of the notes.
 Write only the message.";
 /// Small models copy the notes unless they see how it is meant
-const NOTES_EXAMPLES: [(&str, &str); 3] = [
+const NOTES_EXAMPLES: [(&str, &str); 4] = [
     (
         "Riya wrote: \"Are you coming on Saturday?\"\nNotes: yes but late, 9ish",
         "Hi Riya, yes, I'm coming on Saturday, but I'll be a bit late. I should be there around 9.",
@@ -41,6 +43,10 @@ const NOTES_EXAMPLES: [(&str, &str); 3] = [
     (
         "Dev wrote: \"Can you send the report by Tuesday?\"\nNotes: tuesday no, thursday ok",
         "Hi Dev, Tuesday won't work for me, but I can send you the report by Thursday.",
+    ),
+    (
+        "Sana wrote: \"Can we meet on Sunday?\"\nNotes: no travelling sunday wednesday works",
+        "Hi Sana, no, I'm travelling on Sunday, but Wednesday works for me.",
     ),
     ("Notes: running late, start without me", "Hi, I'm running late. Please start without me."),
 ];
@@ -719,9 +725,13 @@ mod tests {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             core.engine.warm_chat(&chat::system(&core).unwrap()).await.unwrap();
             let meera = Message { from: "Meera".into(), message: "Can we move the meeting to Thursday at 3?".into() };
-            for notes in
-                ["no thursday is bad, friday 11 works", "yes but at 8", "ok", "busy this week, next week any day"]
-            {
+            for notes in [
+                "no thursday is bad, friday 11 works",
+                "yes but at 8",
+                "ok",
+                "busy this week, next week any day",
+                "no busy thursday friday works",
+            ] {
                 println!("### {notes}\n{}", write_out(&core, Some(&meera), notes).await.unwrap());
             }
             println!(
