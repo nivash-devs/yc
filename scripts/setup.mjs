@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13682"
 const WHISPER = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907"
+const WHISPER_SOURCE = "https://github.com/ggml-org/whisper.cpp/archive/5eaee0cc9024eb9e9a99469199920c8b7f5cb9ec.tar.gz"
 const PDFIUM = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230"
 
 const builds = {
@@ -22,6 +23,8 @@ const builds = {
   "darwin-arm64": {
     llama: ["llama-b13682-bin-macos-arm64.tar.gz", "6b3f1669527ad0d635c8cf7ab688c1f74915e929e2ffc62e64a5b04319e806ad"],
     pdfium: ["pdfium-mac-arm64.tgz", "ff40366e606f1e8fc60a1bc263794f386ec6ce0c891f714d87f2e7c38e324110"],
+    // There is no finished build of the part that hears, so it is built here
+    voiceSource: ["whisper.cpp.tar.gz", "2779bca626cadd18674fdd41ffa73e4fbf2dd90df5977d96fd36c97c1c9b68c9"],
     server: "llama-server",
     pdfiumLib: "lib/libpdfium.dylib",
   },
@@ -36,7 +39,7 @@ if (!build) {
 
 const engine = join(root, "engine")
 const stamp = join(engine, "version.txt")
-const version = `4 ${target} ${build.llama[1]} ${build.pdfium[1]} ${build.voice?.[1]}`
+const version = `5 ${target} ${build.llama[1]} ${build.pdfium[1]} ${(build.voice ?? build.voiceSource)[1]}`
 if (existsSync(stamp) && readFileSync(stamp, "utf8") === version) {
   console.log("Engine is already set up")
   process.exit(0)
@@ -45,9 +48,11 @@ if (existsSync(stamp) && readFileSync(stamp, "utf8") === version) {
 // Windows ships bsdtar, which also opens zip files. A tar from Git Bash does not.
 const tar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"
 
-async function fetchAndUnpack(base, [name, sha], into) {
+const fetchAndUnpack = (base, [name, sha], into) => unpack(`${base}/${name}`, [name, sha], into)
+
+async function unpack(url, [name, sha], into) {
   console.log(`Downloading ${name}`)
-  const res = await fetch(`${base}/${name}`)
+  const res = await fetch(url)
   if (!res.ok) throw new Error(`${name} failed with HTTP ${res.status}`)
   const data = Buffer.from(await res.arrayBuffer())
   const got = createHash("sha256").update(data).digest("hex")
@@ -89,6 +94,7 @@ await Promise.all([
   fetchAndUnpack(LLAMA, build.llama, join(temp, "llama")),
   fetchAndUnpack(PDFIUM, build.pdfium, join(temp, "pdfium")),
   build.voice && fetchAndUnpack(WHISPER, build.voice, join(temp, "voice")),
+  build.voiceSource && unpack(WHISPER_SOURCE, build.voiceSource, join(temp, "voice")),
 ])
 
 rmSync(engine, { recursive: true, force: true })
@@ -114,6 +120,17 @@ if (process.platform === "win32") {
     copyFileSync(join(runtime, dll), join(voice, dll))
   }
   copyFileSync(join(runtimeFolder("OpenMP"), "vcomp140.dll"), join(voice, "vcomp140.dll"))
+}
+if (build.voiceSource) {
+  const source = findDir(join(temp, "voice"), "CMakeLists.txt")
+  const made = join(temp, "voice-build")
+  const off = ["BUILD_SHARED_LIBS", "WHISPER_BUILD_TESTS", "WHISPER_BUILD_SERVER", "WHISPER_SDL2", "GGML_NATIVE"]
+  const options = [...off.map((name) => `-D${name}=OFF`), "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3"]
+  const show = { stdio: ["ignore", "ignore", "inherit"] }
+  execFileSync("cmake", ["-S", source, "-B", made, ...options], show)
+  execFileSync("cmake", ["--build", made, "--config", "Release", "--target", "parakeet-cli", "-j", "4"], show)
+  mkdirSync(join(engine, "voice"))
+  copyFileSync(join(made, "bin", "parakeet-cli"), join(engine, "voice", "parakeet-cli"))
 }
 writeFileSync(stamp, version)
 rmSync(temp, { recursive: true, force: true })

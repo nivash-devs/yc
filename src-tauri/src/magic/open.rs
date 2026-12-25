@@ -3,28 +3,22 @@ use super::monitors::{self, Monitor};
 use crate::search::words;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
-use windows::Win32::System::Com::{CoIncrementMTAUsage, CoTaskMemFree};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
-    RegOpenKeyExW,
-};
-use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
-    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+#[cfg_attr(windows, path = "open_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "open_mac.rs")]
+mod system;
+use system::{BROWSERS, CALLED_HERE, PAGES, start};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Place {
-    /// The name Windows has for it
+    /// The name the system has for it, or where it is
     App(String),
     Site(String),
     Folder(PathBuf),
     File(PathBuf),
     /// A program or a link to one, not from the start menu
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Program(PathBuf),
-    /// A page of the Windows settings and the like
+    /// A page of the system settings and the like
     Page(String),
 }
 
@@ -32,45 +26,6 @@ pub enum Place {
 pub struct Thing {
     pub name: String,
     pub place: Place,
-}
-
-/// Programs that are not in the start menu. They have a link on the desktop or told Windows where they are.
-fn more_apps() -> Vec<Thing> {
-    let mut apps = Vec::new();
-    let desktops = [("USERPROFILE", "Desktop"), ("OneDrive", "Desktop"), ("PUBLIC", "Desktop")];
-    for desktop in desktops.iter().filter_map(|(var, folder)| Some(PathBuf::from(std::env::var_os(var)?).join(folder)))
-    {
-        for path in std::fs::read_dir(desktop).into_iter().flatten().flatten().map(|e| e.path()) {
-            let is_link =
-                path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"));
-            if let (true, Some(name)) = (is_link, path.file_stem()) {
-                apps.push(Thing { name: name.to_string_lossy().into(), place: Place::Program(path) });
-            }
-        }
-    }
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let mut key = HKEY::default();
-        let at = w!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths");
-        unsafe {
-            if RegOpenKeyExW(root, at, None, KEY_READ, &mut key).is_err() {
-                continue;
-            }
-            for i in 0.. {
-                let mut name = [0u16; 256];
-                let mut length = name.len() as u32;
-                let text = Some(PWSTR(name.as_mut_ptr()));
-                if RegEnumKeyExW(key, i, text, &mut length, None, None, None, None).is_err() {
-                    break;
-                }
-                let program = String::from_utf16_lossy(&name[..length as usize]);
-                if let Some(short) = program.to_lowercase().strip_suffix(".exe") {
-                    apps.push(Thing { name: short.into(), place: Place::Program(program.clone().into()) });
-                }
-            }
-            let _ = RegCloseKey(key);
-        }
-    }
-    apps
 }
 
 /// Other names for them, then where they are
@@ -214,30 +169,6 @@ const ELSEWHERE: &[(&str, &str)] = &[
     ("Skype", "www.skype.com"),
     ("iTunes", "www.apple.com/itunes"),
 ];
-/// The apps that come with Windows have another name in each language, but the same id everywhere
-const BUILT_IN: &[(&str, &str)] = &[
-    ("Microsoft.WindowsCalculator", "Calculator"),
-    ("Microsoft.WindowsNotepad", "Notepad"),
-    ("Microsoft.Paint", "Paint"),
-    ("Microsoft.Windows.Explorer", "File Explorer"),
-    ("windows.immersivecontrolpanel", "Settings"),
-    ("Microsoft.Windows.Photos", "Photos"),
-    ("Microsoft.WindowsCamera", "Camera"),
-    ("Microsoft.WindowsAlarms", "Clock"),
-    ("Microsoft.WindowsStore", "Microsoft Store"),
-    ("Microsoft.ScreenSketch", "Snipping Tool"),
-    ("Microsoft.WindowsTerminal", "Terminal"),
-    ("Microsoft.WindowsSoundRecorder", "Sound Recorder"),
-    ("Microsoft.ZuneMusic", "Media Player"),
-    ("Microsoft.MicrosoftStickyNotes", "Sticky Notes"),
-    ("Microsoft.BingWeather", "Weather"),
-    ("Microsoft.Windows.ControlPanel", "Control Panel"),
-    ("Microsoft.OutlookForWindows", "Outlook"),
-    ("MSEdge", "Microsoft Edge"),
-    ("cmd.exe", "Command Prompt"),
-    ("powershell.exe", "Windows PowerShell"),
-    ("Taskmgr.exe", "Task Manager"),
-];
 /// What people say when they don't name the app. The first one that is there is taken
 const KINDS: &[(&[&str], &[&str])] = &[
     (
@@ -269,35 +200,6 @@ const KINDS: &[(&[&str], &[&str])] = &[
     (&["ai", "ai chat"], &["ChatGPT", "Claude", "Gemini"]),
     (&["command line"], &["Terminal", "Windows PowerShell", "Command Prompt"]),
 ];
-/// Parts of Windows that are not in the start menu
-const PAGES: &[(&str, &str)] = &[
-    ("Wifi settings", "ms-settings:network-wifi"),
-    ("Internet settings", "ms-settings:network"),
-    ("Bluetooth settings", "ms-settings:bluetooth"),
-    ("Display settings", "ms-settings:display"),
-    ("Night light settings", "ms-settings:nightlight"),
-    ("Sound settings", "ms-settings:sound"),
-    ("Volume settings", "ms-settings:apps-volume"),
-    ("Battery settings", "ms-settings:batterysaver"),
-    ("Power settings", "ms-settings:powersleep"),
-    ("Storage settings", "ms-settings:storagesense"),
-    ("Notification settings", "ms-settings:notifications"),
-    ("Wallpaper settings", "ms-settings:personalization-background"),
-    ("Dark mode settings", "ms-settings:colors"),
-    ("Mouse settings", "ms-settings:mousetouchpad"),
-    ("Keyboard settings", "ms-settings:keyboard"),
-    ("Printer settings", "ms-settings:printers"),
-    ("Camera settings", "ms-settings:privacy-webcam"),
-    ("Microphone settings", "ms-settings:privacy-microphone"),
-    ("Windows Update", "ms-settings:windowsupdate"),
-    ("Installed apps settings", "ms-settings:appsfeatures"),
-    ("Default apps settings", "ms-settings:defaultapps"),
-    ("Startup apps settings", "ms-settings:startupapps"),
-    ("Date and time settings", "ms-settings:dateandtime"),
-    ("Language settings", "ms-settings:regionlanguage"),
-    ("Recycle Bin", "shell:RecycleBinFolder"),
-    ("This PC", "shell:MyComputerFolder"),
-];
 /// Where a search goes on each site
 const SEARCHES: &[(&str, &str)] = &[
     ("google", "https://www.google.com/search?q="),
@@ -321,8 +223,6 @@ const SEARCHES: &[(&str, &str)] = &[
 const CALLED: &[(&str, &str)] = &[
     ("vs code", "visual studio code"),
     ("vscode", "visual studio code"),
-    ("files", "file explorer"),
-    ("cmd", "command prompt"),
     ("calc", "calculator"),
     ("ppt", "powerpoint"),
     ("code", "visual studio code"),
@@ -342,14 +242,6 @@ const CALLED: &[(&str, &str)] = &[
     ("fb", "facebook"),
     ("gpt", "chatgpt"),
     ("wp", "whatsapp"),
-    ("explorer", "file explorer"),
-    ("windows explorer", "file explorer"),
-    ("file manager", "file explorer"),
-    ("finder", "file explorer"),
-    ("trash", "recycle bin"),
-    ("bin", "recycle bin"),
-    ("my computer", "this pc"),
-    ("computer", "this pc"),
     ("drive", "google drive"),
     ("docs", "google docs"),
     ("sheets", "google sheets"),
@@ -358,26 +250,12 @@ const CALLED: &[(&str, &str)] = &[
     ("meet", "google meet"),
     ("classroom", "google classroom"),
     ("google play", "google play store"),
-    ("taskmanager", "task manager"),
-    ("shell", "windows powershell"),
-    ("powershell", "windows powershell"),
     ("console", "terminal"),
-    ("snip", "snipping tool"),
     ("clock app", "clock"),
-    ("app store", "microsoft store"),
-    ("windows store", "microsoft store"),
     ("wi fi", "wifi settings"),
     ("wi fi settings", "wifi settings"),
     ("night light", "night light settings"),
     ("dark mode", "dark mode settings"),
-    ("updates", "windows update"),
-    ("screenshot tool", "snipping tool"),
-];
-const BROWSERS: [(&str, &str); 4] = [
-    ("Google Chrome", "chrome.exe"),
-    ("Brave", "brave.exe"),
-    ("Microsoft Edge", "msedge.exe"),
-    ("Firefox", "firefox.exe"),
 ];
 const FILLER: &[&str] = &[
     "the",
@@ -431,12 +309,25 @@ const PROGRAMS: &[&str] = &[
     "iso",
     "lnk",
     "url",
+    "app",
+    "command",
+    "tool",
+    "scpt",
+    "applescript",
+    "workflow",
+    "action",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "terminal",
+    "webloc",
+    "inetloc",
+    "fileloc",
 ];
 
 /// Everything that can be opened. `files` are those in the index.
 pub fn all(places: Vec<PathBuf>, files: Vec<PathBuf>) -> Vec<Thing> {
-    let mut things = apps().unwrap_or_default();
-    things.extend(more_apps());
+    let mut things = system::apps();
     let site = |(name, at): (&str, &str)| Thing { name: name.into(), place: Place::Site(format!("https://{at}")) };
     things.extend(SITES.iter().copied().map(site));
     things.extend(PAGES.iter().map(|(name, at)| Thing { name: (*name).into(), place: Place::Page((*at).into()) }));
@@ -459,47 +350,13 @@ fn thing(path: PathBuf) -> Option<Thing> {
     if name.starts_with(['.', '~', '$']) {
         return None;
     }
-    if path.is_dir() {
+    // On a Mac an app is a folder
+    if path.is_dir() && path.extension().is_none_or(|e| e != "app") {
         return Some(Thing { name, place: Place::Folder(path) });
     }
     let is_program = |e: &std::ffi::OsStr| PROGRAMS.contains(&e.to_string_lossy().to_lowercase().as_str());
     let is_fine = path.extension().is_some_and(|e| !is_program(e));
     (is_fine && path.exists()).then_some(Thing { name, place: Place::File(path) })
-}
-
-/// The apps in the start menu.
-fn apps() -> Result<Vec<Thing>> {
-    let mut apps = Vec::new();
-    unsafe {
-        let _ = CoIncrementMTAUsage();
-        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
-        let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-        loop {
-            let mut item = [None];
-            if items.Next(&mut item, None).is_err() {
-                break;
-            }
-            let [Some(item)] = item else { break };
-            let text = |kind| {
-                let text = item.GetDisplayName(kind).ok()?;
-                let owned = text.to_string().ok();
-                CoTaskMemFree(Some(text.0 as _));
-                owned
-            };
-            let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) else {
-                continue;
-            };
-            if name.to_lowercase().contains("uninstall") {
-                continue;
-            }
-            let english = BUILT_IN.iter().find(|(part, _)| id.to_lowercase().contains(&part.to_lowercase()));
-            if let Some((_, english)) = english.filter(|(_, english)| *english != name) {
-                apps.push(Thing { name: (*english).into(), place: Place::App(id.clone()) });
-            }
-            apps.push(Thing { name, place: Place::App(id) });
-        }
-    }
-    Ok(apps)
 }
 
 /// The results of a search on a website that is known here.
@@ -570,7 +427,7 @@ fn best(said: &str, things: &[Thing]) -> Option<Thing> {
             return Some(found.clone());
         }
     }
-    if let Some((_, name)) = CALLED.iter().find(|(called, _)| *called == bare.join(" ")) {
+    if let Some((_, name)) = CALLED_HERE.iter().chain(CALLED).find(|(called, _)| *called == bare.join(" ")) {
         bare = words(name);
     }
     let rated = things.iter().filter_map(|thing| {
@@ -686,54 +543,26 @@ pub fn open(things: &[Thing], monitor: Option<&Monitor>) -> Result<bool> {
         let before = monitor.map(|_| monitors::before());
         let opened = match &thing.place {
             Place::Site(url) => {
-                let program = named.or_else(|| monitor.and_then(|_| default_browser()));
+                let program = named.or_else(|| monitor.and_then(|_| system::default_browser()));
                 match (program, monitor) {
                     // Its own window, so the other tabs stay where they are
-                    (Some(program), Some(_)) => run(program, Some(&format!("--new-window {url}"))),
-                    (Some(program), None) => run(program, Some(url)),
-                    (None, _) => run(url, None),
+                    (Some(program), Some(_)) => system::browse(program, url, true),
+                    (Some(program), None) => system::browse(program, url, false),
+                    (None, _) => start(url),
                 }
             }
-            Place::App(id) => run(&format!("shell:AppsFolder\\{id}"), None),
-            Place::Page(at) => run(at, None),
-            Place::Program(path) | Place::Folder(path) | Place::File(path) => run(&path.to_string_lossy(), None),
+            Place::App(id) => system::start_app(id),
+            Place::Page(at) => start(at),
+            Place::Program(path) | Place::Folder(path) | Place::File(path) => start(&path.to_string_lossy()),
         };
         if !opened {
-            bail!("Windows couldn't open {}", thing.name);
+            bail!("I couldn't open {}", thing.name);
         }
         if let (Some(before), Some(monitor)) = (before, monitor) {
             is_there &= monitors::bring(&before, &short_name(thing), monitor);
         }
     }
     Ok(is_there)
-}
-
-fn default_browser() -> Option<&'static str> {
-    let key = w!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice");
-    let mut text = [0u16; 128];
-    let mut size = size_of_val(&text) as u32;
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key,
-            w!("ProgId"),
-            RRF_RT_REG_SZ,
-            None,
-            Some(text.as_mut_ptr() as _),
-            Some(&mut size),
-        )
-    };
-    let id = read.is_ok().then(|| String::from_utf16_lossy(&text))?;
-    let known =
-        [("Chrome", "chrome.exe"), ("Brave", "brave.exe"), ("MSEdge", "msedge.exe"), ("Firefox", "firefox.exe")];
-    known.iter().find(|(start, _)| id.starts_with(start)).map(|(_, program)| *program)
-}
-
-fn run(what: &str, with: Option<&str>) -> bool {
-    let (what, with) = (HSTRING::from(what), with.map(HSTRING::from));
-    let with = with.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
-    super::windows::let_others_to_front();
-    unsafe { ShellExecuteW(None, w!("open"), &what, with, None, SW_SHOWNORMAL).0 as isize > 32 }
 }
 
 /// The name without its ending.
@@ -751,6 +580,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn names_are_found() {
         let app = |name: &str| Thing { name: name.into(), place: Place::App(name.into()) };
         let file = |name: &str| Thing { name: name.into(), place: Place::File(name.into()) };

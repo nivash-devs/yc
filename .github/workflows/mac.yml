@@ -1,0 +1,68 @@
+name: Mac
+
+# Real tries on a Mac with a screen. The results go to a branch of their own, where they are easy to look at.
+on:
+  push:
+    branches: [mac]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac
+  cancel-in-progress: true
+
+jobs:
+  tries:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: mac-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: mac-
+      - uses: actions/cache@v4
+        with:
+          path: testdata/.index/models
+          key: models-${{ hashFiles('src-tauri/src/models.rs') }}
+          enableCrossOsArchive: true
+      - uses: actions/cache@v4
+        with:
+          path: engine
+          key: engine-mac-${{ hashFiles('scripts/setup.mjs') }}
+      - run: npm ci
+      - run: npm run setup
+      - name: Tests
+        run: |
+          mkdir -p tries dist
+          cargo test --manifest-path src-tauri/Cargo.toml --lib --tests --no-fail-fast 2>&1 | tee tries/tests.txt | tail -40
+      - name: The app
+        if: always()
+        run: npm run tauri build -- --debug --no-bundle 2>&1 | tee tries/build.txt | tail -5
+      - name: The models
+        if: always()
+        run: cargo run --example check --manifest-path src-tauri/Cargo.toml -- testdata 1/20 fast 2>&1 | tee tries/answers.txt | tail -20
+      - name: Tries
+        if: always()
+        timeout-minutes: 20
+        run: bash scripts/try-mac.sh
+      - name: Keep the results
+        if: always()
+        run: |
+          cd tries
+          git init -q -b mac-results
+          git add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "Results of ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" mac-results

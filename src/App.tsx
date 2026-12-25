@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
 import type { Chat, Hit, Status, Turn } from "./api"
 import Apps from "./Apps"
+import { KEY, OPEN_KEY, REPLY_KEY } from "./keys"
 import Magic from "./Magic"
 import Memory from "./Memory"
 import Message, { type Phase } from "./Message"
@@ -12,9 +13,6 @@ import Sidebar, { type View } from "./Sidebar"
 import Speed from "./Speed"
 import Waiting from "./Waiting"
 
-const mac = navigator.userAgent.includes("Mac")
-const OPEN_KEY = mac ? "⌘ ⇧ Space" : "Ctrl Shift Space"
-const REPLY_KEY = mac ? "⌘ ⌥ R" : "Ctrl Alt R"
 const STARTERS = ["What's in my folders?", "What do you know about me?"]
 const CHAT_STARTER = "What are my latest messages about?"
 const NOT_FOUND = /couldn't find/
@@ -327,7 +325,7 @@ export default function App() {
                       <div>
                         <h2>Magic Reply</h2>
                         <p>
-                          Click into the reply box in any app and tap the right <kbd>Ctrl</kbd> twice. The reply gets
+                          Click into the reply box in any app and tap the right <kbd>{KEY}</kbd> twice. The reply gets
                           written right there.
                         </p>
                       </div>

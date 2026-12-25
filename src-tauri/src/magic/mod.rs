@@ -1,16 +1,19 @@
-//! Magic Reply. One tap on the right Ctrl key and a drawer comes in from the left, two taps and a reply appears in the
-//! box the user is typing in. Only the window in front is read, only when asked, and nothing is ever sent or kept.
+//! Magic Reply. One tap on the right Ctrl key, or right Option on a Mac, and a drawer comes in from the left, two taps
+//! and a reply appears in the box the user is typing in. Only the window in front is read, only when asked, and nothing is ever sent or kept.
 mod cards;
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(target_os = "macos", path = "mac.rs")]
+mod desktop;
 mod monitors;
 mod news;
 mod open;
 mod orders;
+mod page;
 mod plan;
 mod screen;
 mod talk;
 mod taps;
 mod voice;
-mod windows;
 
 use crate::chat;
 use crate::core::Core;
@@ -31,11 +34,13 @@ use std::time::Duration;
 use talk::Said;
 use taps::Tap;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
-use windows::Page;
+use page::Page;
+#[cfg(target_os = "macos")]
+pub use voice::{ask_to_listen, may_listen};
 
 const PANEL: &str = "panel";
 const PANEL_WIDTH: f64 = 368.0;
@@ -199,12 +204,12 @@ pub fn listen(app: &AppHandle) -> Result<()> {
     });
     let app = app.clone();
     std::thread::spawn(move || {
-        windows::watch_keys(move |key| match key {
-            windows::Key::Tapped(Tap::Once) => tapped(&app),
-            windows::Key::Tapped(Tap::Twice) => start(&app, Task::Reply),
-            windows::Key::Held => held(&app),
-            windows::Key::Up => app.state::<Magic>().listening.store(false, Ordering::SeqCst),
-            windows::Key::Other => {
+        desktop::watch_keys(move |key| match key {
+            desktop::Key::Tapped(Tap::Once) => tapped(&app),
+            desktop::Key::Tapped(Tap::Twice) => start(&app, Task::Reply),
+            desktop::Key::Held => held(&app),
+            desktop::Key::Up => app.state::<Magic>().listening.store(false, Ordering::SeqCst),
+            desktop::Key::Other => {
                 let magic = app.state::<Magic>();
                 magic.typed.fetch_add(1, Ordering::Relaxed);
                 // It was a shortcut like Ctrl C after all
@@ -222,7 +227,7 @@ fn panel(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 fn is_panel_in_front(app: &AppHandle) -> bool {
-    panel(app).and_then(|p| p.hwnd().ok()).is_some_and(|h| h.0 as isize == windows::front())
+    panel(app).is_some_and(|p| desktop::is_in_front(&p))
 }
 
 fn state(app: &AppHandle) -> &'static str {
@@ -239,7 +244,7 @@ fn tapped(app: &AppHandle) {
     if ["menu", "result", "offer"].contains(&state(app)) {
         return close(app);
     }
-    magic.target.store(windows::front(), Ordering::SeqCst);
+    magic.target.store(desktop::front(), Ordering::SeqCst);
     let typed = magic.typed.load(Ordering::Relaxed);
     move_panel(app);
     show(app, Note { state: "menu", ..Default::default() });
@@ -266,7 +271,7 @@ fn held(app: &AppHandle) {
         return;
     }
     if !is_panel_in_front(app) {
-        magic.target.store(windows::front(), Ordering::SeqCst);
+        magic.target.store(desktop::front(), Ordering::SeqCst);
     }
     magic.listening.store(true, Ordering::SeqCst);
     move_panel(app);
@@ -276,10 +281,7 @@ fn held(app: &AppHandle) {
 fn take_focus(app: &AppHandle) {
     let Some(panel) = panel(app) else { return };
     let _ = panel.set_focusable(true);
-    if let Ok(window) = panel.hwnd() {
-        windows::to_front(window.0 as isize);
-    }
-    let _ = panel.set_focus();
+    desktop::focus(&panel);
 }
 
 /// The user went to another window. The menu goes away then, but a result stays to be read.
@@ -300,7 +302,7 @@ pub fn close(app: &AppHandle) {
     magic.stop.notify_waiters();
     magic.listening.store(false, Ordering::SeqCst);
     if is_panel_in_front(app) {
-        windows::to_front(magic.target.load(Ordering::SeqCst));
+        desktop::to_front(magic.target.load(Ordering::SeqCst));
     }
     let shown = show(app, Note { state: "closed", ..Default::default() });
     let app = app.clone();
@@ -369,31 +371,14 @@ pub async fn magic_open(app: AppHandle, name: String) -> Result<(), String> {
 pub async fn magic_size(app: AppHandle, width: f64, height: f64) {
     let Some(panel) = panel(&app) else { return };
     let _ = panel.set_size(LogicalSize::new(width.clamp(PANEL_WIDTH, 2.0 * PANEL_WIDTH), height));
-    if let Ok(Some(monitor)) = panel.current_monitor() {
-        put(&panel, &monitor, height);
-    }
-}
-
-fn put(panel: &WebviewWindow, monitor: &tauri::window::Monitor, height: f64) {
-    let work = monitor.work_area();
-    let (top, room) = (work.position.y, work.size.height as i32);
-    let height = (height * monitor.scale_factor()) as i32;
-    let y = top + (room * 3 / 10).min((room - height).max(0));
-    let _ = panel.set_position(PhysicalPosition::new(work.position.x, y));
+    desktop::put(&panel, height, None);
 }
 
 /// To the left edge of the screen the user is on.
 fn move_panel(app: &AppHandle) {
     let Some(panel) = panel(app) else { return };
-    let (x, y) = windows::middle(app.state::<Magic>().target.load(Ordering::SeqCst));
-    let monitors = panel.available_monitors().unwrap_or_default();
-    let on = |m: &&tauri::window::Monitor| {
-        let (at, size) = (m.position(), m.size());
-        (at.x..at.x + size.width as i32).contains(&x) && (at.y..at.y + size.height as i32).contains(&y)
-    };
-    let Some(monitor) = monitors.iter().find(on).or(monitors.first()) else { return };
     let height = panel.inner_size().map_or(240.0, |s| s.height as f64 / panel.scale_factor().unwrap_or(1.0));
-    put(&panel, monitor, height);
+    desktop::put(&panel, height, Some(app.state::<Magic>().target.load(Ordering::SeqCst)));
 }
 
 fn start(app: &AppHandle, task: Task) {
@@ -442,9 +427,9 @@ pub fn stay(app: &AppHandle) {
     let core = app.state::<Arc<Core>>().inner().clone();
     if core.db.setting("told_stay").is_ok_and(|told| told.is_empty()) {
         let _ = core.db.save_setting("told_stay", "yes");
-        app.state::<Magic>().target.store(windows::front(), Ordering::SeqCst);
+        app.state::<Magic>().target.store(desktop::front(), Ordering::SeqCst);
         move_panel(app);
-        say(app, "done", "Still here for Magic Reply. Quit from the icon near the clock");
+        say(app, "done", &format!("Still here for Magic Reply. Quit from {}", desktop::TRAY));
         hide_later(app, Duration::from_secs(7));
     }
 }
@@ -472,7 +457,7 @@ fn show(app: &AppHandle, mut note: Note) -> u64 {
         let has_clicks = ["menu", "result", "offer"].contains(&note.state) || !note.parts.is_empty();
         let _ = panel.set_ignore_cursor_events(!has_clicks);
         if note.state != "closed" {
-            let _ = panel.show();
+            desktop::show(&panel);
         }
     }
     let _ = app.emit_to(PANEL, "note", note);
@@ -494,10 +479,10 @@ fn say(app: &AppHandle, state: &'static str, text: &str) {
 async fn go_back(app: &AppHandle) {
     let target = app.state::<Magic>().target.load(Ordering::SeqCst);
     if is_panel_in_front(app) {
-        windows::to_front(target);
+        desktop::to_front(target);
         for _ in 0..20 {
             tokio::time::sleep(Duration::from_millis(25)).await;
-            if windows::front() == target {
+            if desktop::front() == target {
                 break;
             }
         }
@@ -588,7 +573,7 @@ async fn follow(app: &AppHandle, core: &Arc<Core>, orders: Vec<String>) -> Resul
         steps().0[i].state = "working";
         say(app, "reading", "");
         let order = plan::about(order, opened.as_deref());
-        let before = windows::front();
+        let before = desktop::front();
         let done = step(app, core, &order, &known).await;
         let (state, result) = match done {
             Ok(note) if note.state == "result" => {
@@ -625,10 +610,10 @@ async fn follow(app: &AppHandle, core: &Arc<Core>, orders: Vec<String>) -> Resul
 async fn settle(app: &AppHandle, before: isize) {
     let is_new = |front: isize| front != 0 && front != before && !is_panel_in_front(app);
     for _ in 0..25 {
-        if is_new(windows::front()) {
+        if is_new(desktop::front()) {
             // A page is there before its text is
             tokio::time::sleep(Duration::from_millis(1200)).await;
-            app.state::<Magic>().target.store(windows::front(), Ordering::SeqCst);
+            app.state::<Magic>().target.store(desktop::front(), Ordering::SeqCst);
             return;
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -767,7 +752,7 @@ async fn hear(app: &AppHandle, core: &Core) -> Result<String> {
     say(app, "reading", "One moment");
     let said = voice::write_down(&core.paths, &sound).await?;
     if said.is_empty() {
-        bail!("I didn't hear anything. Hold right Ctrl while you talk");
+        bail!("I didn't hear anything. Hold {} while you talk", desktop::KEY);
     }
     Ok(said)
 }
@@ -782,7 +767,7 @@ async fn get_voice(app: &AppHandle, core: &Core) -> Result<Note> {
         }
     })
     .await?;
-    Ok(Note { state: "done", text: "Ready. Hold right Ctrl and talk".into(), ..Default::default() })
+    Ok(Note { state: "done", text: format!("Ready. Hold {} and talk", desktop::KEY), ..Default::default() })
 }
 
 /// The cards of these chats. Their pictures get numbers the drawer can ask for.
@@ -884,19 +869,19 @@ async fn read_inbox(app: &AppHandle, most: usize) -> Result<String> {
         let title = title.to_lowercase();
         title.starts_with("inbox") && title.contains("gmail") || title.contains("outlook") && title.starts_with("mail")
     };
-    let mut window = windows::find(is_inbox);
+    let mut window = desktop::find(is_inbox);
     if window.is_none() {
         app.opener().open_url("https://mail.google.com/mail/#inbox", None::<&str>)?;
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            window = windows::find(is_inbox);
+            window = desktop::find(is_inbox);
             if window.is_some() {
                 break;
             }
         }
     }
     let window = window.context("I couldn't find your inbox. Sign in to your mail in the browser, then ask again")?;
-    tokio::task::spawn_blocking(move || windows::read_start(window, most)).await?
+    tokio::task::spawn_blocking(move || desktop::read_start(window, most)).await?
 }
 
 /// The newest mails.
@@ -937,7 +922,7 @@ async fn write(app: &AppHandle, core: &Arc<Core>) -> Result<Note> {
     go_back(app).await;
     let before = typed(app);
     say(app, "reading", "Reading the message");
-    let Some(place) = unseen(app, windows::look).await? else {
+    let Some(place) = unseen(app, desktop::look).await? else {
         bail!("Click into the box where the reply should go, then try again");
     };
     wake_up(app, core, "Reading the message").await?;
@@ -947,7 +932,7 @@ async fn write(app: &AppHandle, core: &Arc<Core>) -> Result<Note> {
 }
 
 /// The reply for the box the user is in.
-async fn reply_in(core: &Arc<Core>, place: &windows::Place, notes: &str, found: impl Fn()) -> Result<(String, Vec<String>)> {
+async fn reply_in(core: &Arc<Core>, place: &desktop::Place, notes: &str, found: impl Fn()) -> Result<(String, Vec<String>)> {
     if !place.said.is_empty() {
         found();
         return chat_reply(core, &place.said, notes).await;
@@ -968,13 +953,13 @@ async fn change(app: &AppHandle, core: &Arc<Core>, order: Option<&str>) -> Resul
     go_back(app).await;
     let before = typed(app);
     say(app, "reading", "Reading your text");
-    let place = unseen(app, windows::look).await?;
+    let place = unseen(app, desktop::look).await?;
     wake_up(app, core, "Reading your text").await?;
     let Some(place) = place else {
         let Some(order) = order else { bail!("Click into the box with your text, then try again") };
         // Nowhere to put it, so the drawer shows it
         let target = app.state::<Magic>().target.load(Ordering::SeqCst);
-        let page = unseen(app, move || windows::read(target)).await.unwrap_or(Page::Text(String::new()));
+        let page = unseen(app, move || desktop::read(target)).await.unwrap_or(Page::Text(String::new()));
         say(app, "writing", "Writing");
         let (text, sources) = match page {
             Page::Text(text) => compose(core, &text, order, || ()).await?,
@@ -1019,7 +1004,7 @@ async fn rewrite(core: &Core, text: &str, order: &str) -> Result<String> {
 async fn sum_up(app: &AppHandle, core: &Core) -> Result<Note> {
     say(app, "reading", "Reading the page");
     let target = app.state::<Magic>().target.load(Ordering::SeqCst);
-    let asked = match unseen(app, move || windows::read(target)).await? {
+    let asked = match unseen(app, move || desktop::read(target)).await? {
         Page::Chat(said) => news::talk(&said),
         Page::Text(page) if words(&page).len() < 5 => bail!("I couldn't find any text there"),
         Page::Text(page) => summary_of(&page, &core.db.setting("name").unwrap_or_default()),
@@ -1120,7 +1105,7 @@ fn typed(app: &AppHandle) -> u64 {
 /// Puts the text into the box. The clipboard gets back what was on it.
 async fn paste(
     app: &AppHandle,
-    place: windows::Place,
+    place: desktop::Place,
     reply: String,
     over_all: bool,
     before: u64,
@@ -1134,9 +1119,9 @@ async fn paste(
     }
     let old = app.clipboard().read_text().ok();
     copy(app, &reply).await?;
-    let pasted = tokio::task::spawn_blocking(move || windows::paste_into(&place, over_all)).await?;
+    let pasted = tokio::task::spawn_blocking(move || desktop::paste_into(&place, over_all)).await?;
     if !pasted {
-        let text = "Copied, press Ctrl V where you want it".into();
+        let text = format!("Copied, press {} where you want it", desktop::PASTE);
         return Ok(Note { state: "done", text, ..Default::default() });
     }
     if let Some(old) = old {
@@ -1344,13 +1329,13 @@ mod tests {
             }
             for title in std::env::var("MAGIC_WINDOWS").unwrap().split('|') {
                 let start = std::time::Instant::now();
-                let place = windows::look_at(title).unwrap();
+                let place = desktop::look_at(title).unwrap();
                 println!("\n=== {title}, read in {:.1?}", start.elapsed());
                 if std::env::var("MAGIC_SHOW").is_ok() {
                     println!("{}", place.around);
                 }
                 println!("--- found {:?}", newest_message(&core, &place.around).await.unwrap());
-                let page = windows::read(place.number()).unwrap();
+                let page = desktop::read(place.number()).unwrap();
                 let mut summary = String::new();
                 let asked = match &page {
                     Page::Text(text) => summary_of(text, ""),

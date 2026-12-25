@@ -3,6 +3,6 @@
   "identifier": "panel",
   "description": "The Magic Reply drawer only listens and asks the app",
   "windows": ["panel"],
-  "platforms": ["windows"],
+  "platforms": ["windows", "macOS"],
   "permissions": ["core:event:default"]
 }

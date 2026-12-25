@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import * as api from "./api"
 import type { AppState, Known, Pick, Reading } from "./api"
+import Permissions from "./Permissions"
 import { Bar } from "./Sidebar"
 
 type Props = { reading: Reading; onChange: () => void; onError: (error: unknown) => void }
@@ -32,7 +33,8 @@ export default function Apps({ reading, onChange, onError }: Props) {
 
   const read = async (app: AppState) => {
     // Only a chat app that goes through its chats by itself has something to pick
-    if (!app.opens || app.isMail || app.fromFiles) return act(api.readApp(app.name, [], []))
+    if (app.needs) return act(api.askPermission(app.needs))
+    if (!app.opens || app.isMail) return act(api.readApp(app.name, [], []))
     try {
       const chats = await api.appChats(app.name)
       setPicking({ app, chats })
@@ -49,6 +51,7 @@ export default function Apps({ reading, onChange, onError }: Props) {
         reads is stored locked on this computer.
       </p>
 
+      <Permissions only={["windows", "disk"]} onError={onError} />
       <Now reading={reading} onStop={() => act(api.stopReading())} />
 
       {picking ? (
@@ -209,7 +212,9 @@ function Picker({ app, chats, onRead, onCancel }: PickerProps) {
         })}
       </ul>
       <p className="small">
-        {app.name} comes to the front and the mouse moves by itself. Touch the mouse and it stops at once.
+        {app.fromFiles
+          ? `It reads them straight from this computer, so nothing gets marked as read.`
+          : `${app.name} comes to the front and the mouse moves by itself. Touch the mouse and it stops at once.`}
       </p>
     </section>
   )

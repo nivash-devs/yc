@@ -1,24 +1,10 @@
 //! Puts what was just opened on the monitor the user named.
 use anyhow::{Result, bail};
 use std::time::{Duration, Instant};
-use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
-    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
-    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
-    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
-};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW,
-    MonitorFromWindow,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MONITORINFOF_PRIMARY, SW_MAXIMIZE, SW_RESTORE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
-};
-use windows::core::BOOL;
+
+#[cfg_attr(windows, path = "monitors_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "monitors_mac.rs")]
+mod system;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
@@ -39,6 +25,7 @@ pub enum Which {
 #[derive(Clone, Debug)]
 pub struct Monitor {
     handle: isize,
+    #[cfg_attr(not(test), allow(dead_code))]
     number: usize,
     is_main: bool,
     is_laptop: bool,
@@ -146,8 +133,8 @@ pub fn orders(said: &str) -> Vec<(String, Option<Which>)> {
 
 /// The monitor the user means. `user_is_on` is the window in front.
 pub fn choose(which: Which, user_is_on: isize) -> Result<Monitor> {
-    let here = unsafe { MonitorFromWindow(HWND(user_is_on as _), MONITOR_DEFAULTTONEAREST) }.0 as isize;
-    let all = all();
+    let here = system::monitor_of(user_is_on);
+    let all = system::all();
     let count = all.len();
     match pick(which, &all, here) {
         Some(monitor) => Ok(monitor.clone()),
@@ -173,116 +160,6 @@ fn pick(which: Which, all: &[Monitor], here: isize) -> Option<&Monitor> {
     }
 }
 
-fn all() -> Vec<Monitor> {
-    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
-        unsafe { (*(list.0 as *mut Vec<HMONITOR>)).push(monitor) };
-        true.into()
-    }
-    let mut handles: Vec<HMONITOR> = Vec::new();
-    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut handles as *mut _ as isize)) };
-    let laptop = laptop_screens();
-    let monitor = |handle: HMONITOR| {
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        let is_read = unsafe { GetMonitorInfoW(handle, &mut info as *mut _ as *mut MONITORINFO) }.as_bool();
-        let name = wide(&info.szDevice);
-        let (area, room) = (info.monitorInfo.rcMonitor, info.monitorInfo.rcWork);
-        is_read.then(|| Monitor {
-            handle: handle.0 as isize,
-            number: name.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(99),
-            is_main: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-            is_laptop: laptop.contains(&name),
-            middle: ((area.left + area.right) / 2, (area.top + area.bottom) / 2),
-            room: (room.left, room.top, room.right - room.left, room.bottom - room.top),
-        })
-    };
-    let mut all: Vec<Monitor> = handles.into_iter().filter_map(monitor).collect();
-    all.sort_by_key(|m| m.number);
-    all
-}
-
-fn wide(text: &[u16]) -> String {
-    String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(text.len())])
-}
-
-/// Names of the screens that are built in.
-fn laptop_screens() -> Vec<String> {
-    let (mut paths, mut modes) = (0, 0);
-    unsafe {
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes).is_err() {
-            return Vec::new();
-        }
-        let mut path = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
-        let mut mode = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-        let read = QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut paths,
-            path.as_mut_ptr(),
-            &mut modes,
-            mode.as_mut_ptr(),
-            None,
-        );
-        if read.is_err() {
-            return Vec::new();
-        }
-        path.truncate(paths as usize);
-        let built_in = [DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED];
-        path.iter()
-            .filter(|p| built_in.contains(&p.targetInfo.outputTechnology))
-            .filter_map(|p| {
-                let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                        size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                        adapterId: p.sourceInfo.adapterId,
-                        id: p.sourceInfo.id,
-                    },
-                    ..Default::default()
-                };
-                (DisplayConfigGetDeviceInfo(&mut name.header) == 0).then(|| wide(&name.viewGdiDeviceName))
-            })
-            .collect()
-    }
-}
-
-/// The windows of apps, without those of this app.
-pub fn open_windows() -> Vec<isize> {
-    unsafe extern "system" fn add(window: HWND, list: LPARAM) -> BOOL {
-        if unsafe { is_app(window) } {
-            unsafe { (*(list.0 as *mut Vec<isize>)).push(window.0 as isize) };
-        }
-        true.into()
-    }
-    let mut list: Vec<isize> = Vec::new();
-    let _ = unsafe { EnumWindows(Some(add), LPARAM(&mut list as *mut _ as isize)) };
-    list
-}
-
-unsafe fn is_app(window: HWND) -> bool {
-    unsafe {
-        let is_tool = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-        if !IsWindowVisible(window).as_bool() || is_tool || GetWindow(window, GW_OWNER).is_ok_and(|w| !w.is_invalid()) {
-            return false;
-        }
-        // Windows keeps apps that are not really there
-        let mut hidden = 0u32;
-        let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut hidden as *mut _ as _, 4);
-        let (mut class, mut area) = ([0u16; 64], RECT::default());
-        GetClassNameW(window, &mut class);
-        let is_shell =
-            ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&wide(&class).as_str());
-        let is_big = GetWindowRect(window, &mut area).is_ok()
-            && (IsIconic(window).as_bool() || area.right - area.left > 160 && area.bottom - area.top > 100);
-        hidden == 0 && !is_shell && is_big && process(window) != std::process::id()
-    }
-}
-
-fn process(window: HWND) -> u32 {
-    let mut id = 0;
-    unsafe { GetWindowThreadProcessId(window, Some(&mut id)) };
-    id
-}
-
 /// What was there before something is opened.
 pub struct Before {
     windows: Vec<isize>,
@@ -290,30 +167,28 @@ pub struct Before {
 }
 
 pub fn before() -> Before {
-    Before { windows: open_windows(), front: super::windows::front() }
+    Before { windows: system::open_windows(), front: super::desktop::front() }
 }
 
-/// Waits for the window of what was just opened and moves it. False if none came or Windows keeps it where it is.
+/// Waits for the window of what was just opened and moves it. False if none came or it stays where it is.
 pub fn bring(before: &Before, name: &str, to: &Monitor) -> bool {
     let start = Instant::now();
     let names: Vec<String> = crate::search::words(name).into_iter().filter(|w| w.chars().count() > 2).collect();
     let is_it = |window: isize| {
-        let mut title = [0u16; 400];
-        unsafe { GetWindowTextW(HWND(window as _), &mut title) };
-        let title = wide(&title).to_lowercase();
+        let title = system::title(window).to_lowercase();
         names.iter().any(|n| title.contains(n.as_str()))
     };
     while start.elapsed() < Duration::from_secs(12) {
         std::thread::sleep(Duration::from_millis(100));
-        let new = open_windows().into_iter().find(|w| !before.windows.contains(w));
+        let new = system::open_windows().into_iter().find(|w| !before.windows.contains(w));
         // An app that was open already only comes to the front
-        let front = super::windows::front();
+        let front = super::desktop::front();
         let wait = Duration::from_millis(if front == before.front { 2500 } else { 600 });
         let same = || (start.elapsed() > wait && before.windows.contains(&front) && is_it(front)).then_some(front);
         let Some(window) = new.or_else(same) else { continue };
-        let is_there = put(window, to);
+        let is_there = system::put(window, to);
         if new.is_some() {
-            follow(process(HWND(window as _)), window, before.windows.clone(), to.clone());
+            follow(system::process(window), window, before.windows.clone(), to.clone());
         }
         return is_there;
     }
@@ -327,47 +202,14 @@ fn follow(app: u32, first: isize, before: Vec<isize>, to: Monitor) {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(6) {
             std::thread::sleep(Duration::from_millis(150));
-            for window in open_windows() {
-                if !before.contains(&window) && !done.contains(&window) && process(HWND(window as _)) == app {
-                    put(window, &to);
+            for window in system::open_windows() {
+                if !before.contains(&window) && !done.contains(&window) && system::process(window) == app {
+                    system::put(window, &to);
                     done.push(window);
                 }
             }
         }
     });
-}
-
-fn is_on(window: HWND, monitor: &Monitor) -> bool {
-    unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }.0 as isize == monitor.handle
-}
-
-fn put(window: isize, to: &Monitor) -> bool {
-    let window = HWND(window as _);
-    // An app may still go back to its last place while it starts
-    for _ in 0..4 {
-        if !is_on(window, to) {
-            unsafe {
-                let is_full = IsZoomed(window).as_bool();
-                if is_full || IsIconic(window).as_bool() {
-                    let _ = ShowWindow(window, SW_RESTORE);
-                }
-                // The second time it has the size for the new monitor, which may be a sharper one
-                for _ in 0..2 {
-                    let mut area = RECT::default();
-                    let _ = GetWindowRect(window, &mut area);
-                    let (left, top, wide, high) = to.room;
-                    let (width, height) = ((area.right - area.left).min(wide), (area.bottom - area.top).min(high));
-                    let (x, y) = (left + (wide - width) / 2, top + (high - height) / 2);
-                    let _ = SetWindowPos(window, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-                }
-                if is_full {
-                    let _ = ShowWindow(window, SW_MAXIMIZE);
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    is_on(window, to)
 }
 
 #[cfg(test)]
@@ -430,14 +272,13 @@ mod tests {
     #[test]
     #[ignore = "opens something on this computer and closes it again"]
     fn it_opens_on_the_monitor() {
-        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-        for m in all() {
+        for m in system::all() {
             println!("{} laptop {} main {} at {:?}", m.number, m.is_laptop, m.is_main, m.middle);
         }
         let there = before();
         for (what, which) in orders(&std::env::var("MAGIC_OPEN").unwrap()) {
             let things = super::super::open::meant(&what, &super::super::open::all(Vec::new(), Vec::new()));
-            let to = which.map(|w| choose(w, super::super::windows::front()).unwrap());
+            let to = which.map(|w| choose(w, super::super::desktop::front()).unwrap());
             println!(
                 "{what} to {:?}: {:?}",
                 to.as_ref().map(|m| m.number),
@@ -445,11 +286,9 @@ mod tests {
             );
         }
         std::thread::sleep(Duration::from_millis(1200));
-        for window in open_windows().into_iter().filter(|w| !there.windows.contains(w)) {
-            let mut area = RECT::default();
-            let _ = unsafe { GetWindowRect(HWND(window as _), &mut area) };
-            println!("new window at {area:?}");
-            let _ = unsafe { PostMessageW(Some(HWND(window as _)), WM_CLOSE, Default::default(), Default::default()) };
+        for window in system::open_windows().into_iter().filter(|w| !there.windows.contains(w)) {
+            println!("new window on {:?}", system::monitor_of(window));
+            system::close(window);
         }
     }
 }

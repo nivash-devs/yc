@@ -1,5 +1,6 @@
 //! "Read my WhatsApp" and the like. The first time it goes through the chats the user picked. After that it keeps
 //! looking at what the window shows, and catches up on the rest while nobody is at the computer.
+use super::files::{self, Source};
 use super::node::{View, bare};
 use super::system::{self, Window};
 use super::{App, Entry, Open, Way, app_of, by_name, list, mail, open_chat};
@@ -10,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,6 +56,8 @@ pub struct AppState {
     chats: i64,
     messages: i64,
     site: Option<&'static str>,
+    /// What a Mac has to be told first, `disk` or `windows`
+    needs: Option<&'static str>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -94,6 +98,8 @@ pub struct Reader {
     /// Chats with something new that the list does not show in full
     behind: Mutex<HashMap<&'static str, Vec<String>>>,
     caught_up: Mutex<HashMap<&'static str, Instant>>,
+    /// When the files of an app last changed
+    stamps: Mutex<HashMap<&'static str, i64>>,
     stop: AtomicBool,
     wake: Notify,
     /// Only one thing can use the mouse
@@ -547,6 +553,42 @@ impl Reader {
     }
 }
 
+/// Where the chats of an app are on this computer, if it keeps them in a way others can read.
+fn files_of(app: &App) -> Option<Source> {
+    Source::of(app.name).filter(Source::exists)
+}
+
+/// Takes the chats from the app's own files. That needs no window and leaves unread chats unread.
+fn read_files(
+    db: &Db,
+    source: &Source,
+    scratch: &Path,
+    wants: &dyn Fn(&files::Chat) -> bool,
+    follow: &mut dyn Follow,
+) -> Result<()> {
+    let reading = source.open(scratch)?;
+    let mut read = || -> Result<()> {
+        let start = chrono::Utc::now().timestamp_millis() - FAR_BACK;
+        for chat in reading.chats()? {
+            if follow.is_stopped() {
+                break;
+            }
+            let seen = db.seen(&chat.talk)?;
+            if chat.last <= seen || !wants(&chat) || db.is_never(&chat.talk.app, &chat.talk.title)? {
+                continue;
+            }
+            let messages = reading.messages(&chat, seen.max(start), MOST_MESSAGES * 2)?;
+            let new = db.keep(&chat.talk, &messages)?;
+            db.set_seen(&chat.talk, chat.last)?;
+            follow.chat(&chat.talk.title, new);
+        }
+        Ok(())
+    };
+    let done = read();
+    Source::close(reading, scratch);
+    done
+}
+
 fn choices(db: &Db) -> Result<HashMap<String, Choice>> {
     Ok(serde_json::from_str(&db.setting("reads")?).unwrap_or_default())
 }
@@ -569,15 +611,21 @@ pub fn apps(core: &Core) -> Result<Vec<AppState>> {
         system::windows().iter().filter_map(|w| app_of(&w.program, &w.title)).map(|a| a.name).collect();
     let mut apps: Vec<AppState> = super::APPS
         .iter()
+        .filter(|app| app.is_here())
         .map(|app| {
             let choice = choices.get(app.name).cloned().unwrap_or_default();
             let count = counts.iter().find(|c| c.app == app.name);
+            let files = files_of(app);
             AppState {
                 name: app.name,
                 opens: app.way == Way::Opens,
                 is_mail: app.is_mail,
                 is_open: open.contains(app.name),
-                from_files: false,
+                from_files: files.is_some(),
+                needs: match &files {
+                    Some(files) => (!files.may_read()).then_some("disk"),
+                    None => (!system::may_read_windows()).then_some("windows"),
+                },
                 on: choice.on,
                 read: choice.read,
                 chats: count.map_or(0, |c| c.chats),
@@ -586,7 +634,7 @@ pub fn apps(core: &Core) -> Result<Vec<AppState>> {
             }
         })
         .collect();
-    apps.sort_by_key(|a| (!a.is_open, !a.on));
+    apps.sort_by_key(|a| (!(a.is_open || a.from_files), !a.on));
     Ok(apps)
 }
 
@@ -596,17 +644,24 @@ pub async fn picks(core: &Arc<Core>, app: &str) -> Result<Vec<Pick>> {
     let app = by_name(app).context("There is no such app")?;
     let _hands = core.reader.hands.lock().await;
     core.reader.set(Progress { app: app.name.into(), state: "looking", ..Default::default() });
-    let found = tokio::task::spawn_blocking(move || all_chats(&RealDesk::default(), app, MOST)).await;
+    let scratch = core.paths.data.clone();
+    let look = move || -> Result<Vec<Pick>> {
+        let pick = |title, unread, quiet| Pick { title, unread, quiet, never: false };
+        if let Some(files) = files_of(app) {
+            let reading = files.open(&scratch)?;
+            let chats = reading.chats();
+            Source::close(reading, &scratch);
+            // Nothing is opened, so nobody sees that it was read
+            return Ok(chats?.into_iter().take(MOST * 2).map(|c| pick(c.talk.title, false, false)).collect());
+        }
+        let found = all_chats(&RealDesk::default(), app, MOST)?;
+        Ok(found.into_iter().map(|e| pick(e.title, e.unread, e.quiet)).collect())
+    };
+    let found = tokio::task::spawn_blocking(look).await;
     core.reader.set(Progress::default());
     let known: Vec<Known> = core.db.known_chats()?;
     let is_never = |title: &str| known.iter().any(|k| k.never && k.app == app.name && k.title == title);
-    let picks = found??.into_iter().map(|e| Pick {
-        never: is_never(&e.title),
-        title: e.title,
-        unread: e.unread,
-        quiet: e.quiet,
-    });
-    Ok(picks.collect())
+    Ok(found??.into_iter().map(|p| Pick { never: is_never(&p.title), ..p }).collect())
 }
 
 /// Starts reading. For mail and for apps that only watch there is nothing to pick.
@@ -648,7 +703,7 @@ pub async fn run(core: &Arc<Core>, changed: impl Fn() + Send + Sync + 'static) {
             // Whoever asked for it just clicked, so the first start needs no break. After a stop it waits.
             let is_first = job.done == 0 && core.reader.progress().state == "reading";
             let may = if job.asked { is_first || system::idle() > SHORT_BREAK } else { system::idle() > AWAY };
-            if may && (job.app.is_mail || system::may_use_mouse()) {
+            if files_of(job.app).is_some() || may && (job.app.is_mail || system::may_use_mouse()) {
                 work(core, job, &changed).await;
                 changed();
             } else {
@@ -672,6 +727,14 @@ async fn work(core: &Arc<Core>, mut job: Job, changed: &Arc<dyn Fn() + Send + Sy
         let desk = RealDesk::default();
         let app = job.app;
         worker.reader.tell(&job, "reading", "");
+        if let Some(files) = files_of(app) {
+            let wanted: HashSet<String> = std::mem::take(&mut job.wanted).into_iter().collect();
+            job.wanted = vec![String::new(); wanted.len()];
+            let mut follow = Counting(Following { core: &worker, changed: &*tell, job: &mut job });
+            let wants = |chat: &files::Chat| wanted.contains(&chat.talk.title);
+            let result = read_files(&worker.db, &files, &worker.paths.data, &wants, &mut follow);
+            return (job, result.map(|_| End::Done));
+        }
         if app.is_mail {
             let result =
                 read_mails(&desk, &worker.db, app, &mut Following { core: &worker, changed: &*tell, job: &mut job });
@@ -722,16 +785,50 @@ impl Follow for Counting<'_> {
     }
 }
 
+/// What came in since the last look, from the apps that keep their chats in files.
+fn look_into_files(core: &Core, choices: &HashMap<String, Choice>, changed: &(dyn Fn() + Send + Sync)) {
+    struct Count(usize);
+    impl Follow for Count {
+        fn chat(&mut self, _: &str, new: usize) {
+            self.0 += new;
+        }
+        fn is_stopped(&self) -> bool {
+            false
+        }
+    }
+    for app in super::APPS {
+        let Some(choice) = choices.get(app.name).filter(|c| c.on) else { continue };
+        let Some(files) = files_of(app).filter(Source::may_read) else { continue };
+        let stamp = files.stamp();
+        let mut stamps = core.reader.stamps.lock().unwrap_or_else(|e| e.into_inner());
+        if stamps.insert(app.name, stamp) == Some(stamp) {
+            continue;
+        }
+        drop(stamps);
+        // What the user left out stays out until someone writes there again
+        let wants = |chat: &files::Chat| chat.last > choice.read || core.db.has_chat(&chat.talk).unwrap_or(false);
+        let mut count = Count(0);
+        if let Err(error) = read_files(&core.db, &files, &core.paths.data, &wants, &mut count) {
+            eprintln!("Could not read {}: {error:#}", app.name);
+        }
+        if count.0 > 0 {
+            core.nudge();
+            changed();
+        }
+    }
+}
+
 /// Looks at the windows of the apps that are switched on, and lines up what needs the mouse.
 fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
     let Ok(choices) = choices(&core.db) else { return };
     if !choices.values().any(|c| c.on) {
         return;
     }
+    look_into_files(core, &choices, changed);
     let desk = RealDesk::default();
     for window in system::windows() {
         let Some(app) = app_of(&window.program, &window.title) else { continue };
-        if !choices.get(app.name).is_some_and(|c| c.on) {
+        if !choices.get(app.name).is_some_and(|c| c.on) || files_of(app).is_some() {
             continue;
         }
         let Ok((new, behind)) = glance(&desk, &core.db, app, &window) else { continue };
@@ -767,7 +864,6 @@ mod tests {
     use super::*;
     use crate::lock::Key;
     use std::cell::Cell;
-    use std::path::Path;
 
     const ROW: i32 = 77;
     const TOP: i32 = 189;
@@ -967,5 +1063,50 @@ mod tests {
         assert_eq!(count.0, 12);
         let should: usize = desk.chats.iter().map(|c| c.messages).sum();
         assert_eq!(db.app_counts().unwrap()[0].messages as usize, should);
+    }
+
+    #[test]
+    fn files_are_read_once_and_then_only_what_is_new() {
+        let home = std::env::temp_dir().join(format!("ardent-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let now = chrono::Utc::now().timestamp() - 978_307_200;
+        let (source, write) = files::made_up(&home);
+        write(&format!(
+            "INSERT INTO ZWACHATSESSION VALUES (1, '1@s.whatsapp.net', 'Riya Sen', 0, 2, {now}, 0),
+                 (2, '2@s.whatsapp.net', 'Kiran', 0, 0, {now} - 50, 0);
+             INSERT INTO ZWAMESSAGE VALUES (1, 1, 'A', 0, {now} - 9, 'are you at the gate', 0, NULL, NULL),
+                 (2, 1, 'B', 1, {now}, 'two minutes', 0, NULL, NULL), (3, 2, 'C', 0, {now} - 50, 'ok', 0, NULL, NULL);"
+        ));
+        let db = db();
+        let read = |wanted: &[&str]| {
+            let mut told = Told::default();
+            let wants = |c: &files::Chat| wanted.contains(&c.talk.title.as_str());
+            read_files(&db, &source, &home.join("own"), &wants, &mut told).unwrap();
+            told.0
+        };
+        assert_eq!(read(&["Riya Sen"]), 2);
+        assert_eq!(read(&["Riya Sen"]), 0);
+        write(&format!(
+            "INSERT INTO ZWAMESSAGE VALUES (4, 1, 'D', 0, {now} + 5, 'here', 0, NULL, NULL);
+             UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = {now} + 5 WHERE Z_PK = 1;"
+        ));
+        assert_eq!(read(&["Riya Sen", "Kiran"]), 2);
+        db.never_read("WhatsApp", "Kiran").unwrap();
+        write(&format!("UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = {now} + 9 WHERE Z_PK = 2;"));
+        assert_eq!(read(&["Kiran"]), 0);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[derive(Default)]
+    struct Told(usize);
+
+    impl Follow for Told {
+        fn chat(&mut self, _: &str, new: usize) {
+            self.0 += new;
+        }
+
+        fn is_stopped(&self) -> bool {
+            false
+        }
     }
 }

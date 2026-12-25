@@ -62,8 +62,7 @@ const SMART_MODEL: Model = Model {
     url: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf",
 };
 
-/// Writes down what the user says, in about a second. Only Windows has the engine for it so far.
-#[cfg(windows)]
+/// Writes down what the user says, in about a second.
 pub const VOICE: Model = Model {
     file: "ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
     size: 415_611_879,
@@ -112,7 +111,6 @@ pub async fn download_missing(
     download_all(http, paths, mind.missing(paths), progress).await
 }
 
-#[cfg(windows)]
 pub async fn download_voice(http: &reqwest::Client, paths: &Paths, progress: impl Fn(u64, u64)) -> Result<()> {
     download_all(http, paths, vec![&VOICE], progress).await
 }

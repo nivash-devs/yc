@@ -51,9 +51,9 @@ impl Paths {
         self.engine.join("llama").join(name)
     }
 
-    #[cfg(windows)]
     pub fn parakeet(&self) -> PathBuf {
-        self.engine.join("voice").join("parakeet-cli.exe")
+        let name = if cfg!(windows) { "parakeet-cli.exe" } else { "parakeet-cli" };
+        self.engine.join("voice").join(name)
     }
 
     pub fn pdfium(&self) -> PathBuf {

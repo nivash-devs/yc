@@ -6,13 +6,15 @@ pub mod engine;
 pub mod extract;
 pub mod library;
 pub mod lock;
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+mod mac;
 mod magic;
 pub mod memory;
 pub mod messages;
 pub mod models;
 mod ocr;
 pub mod paths;
+mod permissions;
 mod pictures;
 mod replies;
 pub mod search;
@@ -71,8 +73,8 @@ struct Status {
     engine_failed: bool,
     /// What the user wants to be called
     name: String,
-    /// If Magic Reply is on. Nothing where it does not exist yet.
-    magic: Option<bool>,
+    /// If Magic Reply is on
+    magic: bool,
     /// Starts by itself when the computer does
     at_login: bool,
 }
@@ -128,10 +130,7 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
         name: core.db.setting("name").map_err(say)?,
-        #[cfg(windows)]
-        magic: Some(magic::is_on(&core)),
-        #[cfg(not(windows))]
-        magic: None,
+        magic: magic::is_on(&core),
         at_login: app.autolaunch().is_enabled().unwrap_or(false),
     })
 }
@@ -353,6 +352,20 @@ async fn set_at_login(app: AppHandle, on: bool) -> Reply<()> {
 }
 
 #[tauri::command]
+async fn permissions() -> Vec<permissions::Permission> {
+    permissions::all()
+}
+
+/// Opens the settings page of the system if that is where it is given.
+#[tauri::command]
+async fn ask_permission(app: AppHandle, id: String) -> Reply<()> {
+    match permissions::ask(&id) {
+        Some(page) => app.opener().open_url(page, None::<&str>).map_err(say),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
 async fn learn(core: Shared<'_>, start: bool) -> Reply<()> {
     if start {
         core.learner.start()
@@ -512,8 +525,8 @@ fn forget_old_token(data: &std::path::Path) {
 /// Passed when the computer starts the app and not the user.
 const QUIETLY: &str = "--quietly";
 
-/// The icon near the clock. Magic Reply works while the window is closed, so this is the way out.
-#[cfg(windows)]
+/// The icon near the clock, or at the top on a Mac. Magic Reply works while the window is closed, so this is the way
+/// out.
 fn add_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -579,13 +592,10 @@ pub fn run() {
                     window.show()?;
                 }
             }
-            #[cfg(windows)]
-            {
-                app.manage(magic::Magic::default());
-                add_tray(app)?;
-                // Everything else works without it
-                let _ = magic::listen(app.handle());
-            }
+            app.manage(magic::Magic::default());
+            add_tray(app)?;
+            // Everything else works without it
+            let _ = magic::listen(app.handle());
             let handle = app.handle().clone();
             let indexer = core.clone();
             tauri::async_runtime::spawn(async move {
@@ -614,13 +624,11 @@ pub fn run() {
             // The model leaves the memory after a while. It comes back as soon as the user does.
             if let Some(window) = app.get_webview_window("main") {
                 let waker = core.clone();
-                #[cfg(windows)]
                 let app = app.handle().clone();
                 window.on_window_event(move |event| match event {
                     tauri::WindowEvent::Focused(true) if waker.engine.chat_state() == State::Off => {
                         warm_up(waker.clone());
                     }
-                    #[cfg(windows)]
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         if magic::is_on(&waker) {
                             api.prevent_close();
@@ -678,26 +686,26 @@ pub fn run() {
             save_name,
             set_magic,
             set_at_login,
-            #[cfg(windows)]
+            permissions,
+            ask_permission,
             magic::magic_do,
-            #[cfg(windows)]
             magic::magic_close,
-            #[cfg(windows)]
             magic::magic_copy,
-            #[cfg(windows)]
             magic::magic_size,
-            #[cfg(windows)]
             magic::magic_picture,
-            #[cfg(windows)]
             magic::magic_open
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => {
                 if let Some(core) = app.try_state::<Arc<Core>>() {
                     core.close();
                 }
             }
+            // A click on the icon in the dock
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => show_window(app),
+            _ => {}
         });
 }

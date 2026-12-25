@@ -1,4 +1,6 @@
 //! Everything Magic Reply needs from Windows: the shortcut, the text around the box, and typing into it.
+use super::page::Page;
+use super::page::{ENOUGH, ENOUGH_BELOW, LONGEST, LONGEST_BELOW, join, main_part, plain};
 use super::talk::{self, Line, Said};
 use super::taps::{TAP, Tap, Taps};
 use crate::apps;
@@ -7,6 +9,7 @@ use image::{DynamicImage, RgbaImage};
 use std::cell::RefCell;
 use std::sync::Once;
 use std::time::{Duration, Instant};
+use tauri::{PhysicalPosition, WebviewWindow};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -37,14 +40,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, w};
 
-/// With this much there is no need to look further away from the box
-const ENOUGH: usize = 2400;
-const ENOUGH_BELOW: usize = 900;
-/// What is found is kept whole up to here, so a long mail is not cut in the middle
-const LONGEST: usize = 14000;
-const LONGEST_BELOW: usize = 9000;
-/// How much of a page a summary is made from
-const PAGE: usize = 6000;
+/// How the shortcuts are called on this system
+pub const KEY: &str = "right Ctrl";
+pub const PASTE: &str = "Ctrl V";
+pub const TRAY: &str = "the icon near the clock";
 /// A key no keyboard has. Windows lets an app come to the front after a key press.
 const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// Huge pages can take ages to walk through
@@ -258,10 +257,44 @@ pub fn to_front(window: isize) -> bool {
 }
 
 /// The middle of a window.
-pub fn middle(window: isize) -> (i32, i32) {
+fn middle(window: isize) -> (i32, i32) {
     let mut area = RECT::default();
     let _ = unsafe { GetWindowRect(HWND(window as _), &mut area) };
     ((area.left + area.right) / 2, (area.top + area.bottom) / 2)
+}
+
+pub fn is_in_front(panel: &WebviewWindow) -> bool {
+    panel.hwnd().is_ok_and(|h| h.0 as isize == front())
+}
+
+pub fn focus(panel: &WebviewWindow) {
+    if let Ok(window) = panel.hwnd() {
+        to_front(window.0 as isize);
+    }
+    let _ = panel.set_focus();
+}
+
+pub fn show(panel: &WebviewWindow) {
+    let _ = panel.show();
+}
+
+/// Moves the drawer to the left edge of the screen `over` is on, or keeps the screen it has.
+pub fn put(panel: &WebviewWindow, height: f64, over: Option<isize>) {
+    let monitor = over.and_then(|window| {
+        let (x, y) = middle(window);
+        let monitors = panel.available_monitors().unwrap_or_default();
+        let on = |m: &&tauri::window::Monitor| {
+            let (at, size) = (m.position(), m.size());
+            (at.x..at.x + size.width as i32).contains(&x) && (at.y..at.y + size.height as i32).contains(&y)
+        };
+        monitors.iter().find(on).or(monitors.first()).cloned()
+    });
+    let Some(monitor) = monitor.or_else(|| panel.current_monitor().ok().flatten()) else { return };
+    let work = monitor.work_area();
+    let (top, room) = (work.position.y, work.size.height as i32);
+    let height = (height * monitor.scale_factor()) as i32;
+    let y = top + (room * 3 / 10).min((room - height).max(0));
+    let _ = panel.set_position(PhysicalPosition::new(work.position.x, y));
 }
 
 /// Presses keys and lets go of them, in this order.
@@ -480,27 +513,6 @@ pub fn read(window: isize) -> Result<Page> {
     text_on_screen(window, Area::default()).map(|text| Page::Text(main_part(&text)))
 }
 
-pub enum Page {
-    Text(String),
-    /// An open chat, without the list of all the others next to it
-    Chat(Vec<Said>),
-}
-
-/// A long page without its menus and buttons, which are only a word or two. On a short one they can be names.
-fn main_part(text: &str) -> String {
-    let long: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() > 2).collect();
-    let long = long.join("\n");
-    let text = if long.len() > 1500 { long } else { text.trim().to_string() };
-    let count = text.chars().count();
-    if count <= PAGE {
-        return text;
-    }
-    // What a page is about stands at the start, the newest messages of a chat at the end
-    let start: String = text.chars().take(PAGE / 2).collect();
-    let end: String = text.chars().skip(count - PAGE / 2).collect();
-    format!("{start}\n...\n{end}")
-}
-
 /// Finds the texts in a part of a window.
 struct Find {
     is_text: IUIAutomationCondition,
@@ -537,10 +549,6 @@ impl Find {
         }
         Ok(lines)
     }
-}
-
-fn plain(lines: &[Line]) -> String {
-    lines.iter().map(|l| format!("{}\n", l.text)).collect()
 }
 
 /// Starts at the box and goes outwards, so what is closest to it comes first. In a chat it stops where the chat ends.
@@ -590,21 +598,6 @@ fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Re
         }
     }
     Ok((join(&plain(&above), &plain(&below)), said))
-}
-
-/// The newest text is next to the box, so what is too much goes from the far ends.
-fn join(above: &str, below: &str) -> String {
-    let skip = above.chars().count().saturating_sub(LONGEST);
-    let above: String = above.chars().skip(skip).collect();
-    let below: String = below.chars().take(LONGEST_BELOW).collect();
-    let mut text = format!("Above the reply box:\n{}\n", above.trim());
-    if above.trim().is_empty() {
-        text.clear();
-    }
-    if !below.trim().is_empty() {
-        text.push_str(&format!("\nBelow the reply box:\n{}\n", below.trim()));
-    }
-    text
 }
 
 fn text_on_screen(window: HWND, place: Area) -> Result<String> {

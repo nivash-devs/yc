@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
 import Cards, { forgetPictures } from "./Cards"
 import type { Card } from "./Cards"
+import { KEY } from "./keys"
 
 type Note = {
   state: "menu" | "offer" | "listening" | "reading" | "waking" | "writing" | "done" | "problem" | "result" | "closed"
@@ -53,7 +54,7 @@ const TASKS = [
 
 const close = () => invoke("magic_close")
 
-/** Comes in from the left edge of the screen when the right Ctrl key is tapped. */
+/** Comes in from the left edge of the screen when the right Ctrl or Option key is tapped. */
 export default function Drawer() {
   const [note, setNote] = useState<Note>(EMPTY)
   // Keeps its content while it slides out
@@ -172,7 +173,7 @@ function Menu() {
           </li>
         ))}
       </ul>
-      <p className="drawer-tip">Or hold right Ctrl and talk</p>
+      <p className="drawer-tip">Or hold right {KEY} and talk</p>
     </div>
   )
 }

@@ -414,3 +414,8 @@ pub fn area(window: isize) -> Area {
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(window as _), &mut area) };
     Area { left: area.left, top: area.top, right: area.right, bottom: area.bottom }
 }
+
+/// Windows lets every app do that.
+pub fn may_read_windows() -> bool {
+    true
+}

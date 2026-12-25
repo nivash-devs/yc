@@ -1,5 +1,6 @@
 //! Reads chat and mail apps the way a person does, from what their window shows. No login, no password, and nothing
 //! here can send anything.
+pub mod files;
 pub mod mail;
 pub mod marked;
 pub mod node;
@@ -97,6 +98,8 @@ pub const APPS: &[App] = &[
         site: Some("https://www.instagram.com/direct/inbox"),
         is_mail: false,
     },
+    // Only on a Mac, where every iPhone message is too
+    App { name: "Messages", way: Way::Opens, programs: &["messages"], pages: &[], site: None, is_mail: false },
     App { name: "Signal", way: Way::Watches, programs: &["signal"], pages: &[], site: None, is_mail: false },
 ];
 
@@ -105,6 +108,13 @@ const BROWSERS: &[&str] =
 
 pub fn by_name(name: &str) -> Option<&'static App> {
     APPS.iter().find(|a| a.name.eq_ignore_ascii_case(name))
+}
+
+impl App {
+    /// If it exists for this system at all.
+    pub fn is_here(&self) -> bool {
+        self.name != "Messages" || cfg!(target_os = "macos")
+    }
 }
 
 /// Which app a window belongs to, by its program and its title. Browsers show many apps, one at a time.
@@ -192,8 +202,22 @@ pub fn chat_in(window: isize) -> Option<(bool, Vec<Message>)> {
     let window = system::window(window)?;
     let app = app_of(&window.program, &window.title).filter(|a| !a.is_mail)?;
     let Ok(shot) = system::snapshot(window.id) else { return Some((true, Vec::new())) };
+    if let Some(found) = from_files(app, &shot.view) {
+        return Some(found);
+    }
     let open = open_chat(app, &shot.view, &window.title).or_else(|| marked::any_place(app.name, &shot.view));
     Some(open.map_or((true, Vec::new()), |open| (open.talk.direct, open.messages)))
+}
+
+/// The same from the app's own database, which knows exactly who wrote what.
+fn from_files(app: &App, view: &View) -> Option<(bool, Vec<Message>)> {
+    let source = files::Source::of(app.name).filter(|s| s.may_read())?;
+    let scratch = std::env::temp_dir().join(format!("ardent-{}", std::process::id()));
+    let reading = source.open(&scratch).ok()?;
+    let texts: Vec<&str> = view.0.iter().map(|n| n.name.as_str()).filter(|n| !n.trim().is_empty()).collect();
+    let shown = reading.shown(&texts);
+    files::Source::close(reading, &scratch);
+    shown.ok()?.map(|(chat, messages)| (chat.talk.direct, messages))
 }
 
 /// The chats an app lists on the side.

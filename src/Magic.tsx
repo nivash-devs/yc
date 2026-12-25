@@ -1,6 +1,8 @@
 import { useRef, useState } from "react"
 import * as api from "./api"
 import type { Status } from "./api"
+import { KEY, UNDO_KEY } from "./keys"
+import Permissions from "./Permissions"
 
 type Props = { status: Status; onChange: () => void; onError: (error: unknown) => void }
 
@@ -12,7 +14,7 @@ export default function Magic({ status, onChange, onError }: Props) {
   const [here, setHere] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
   const act = (work: Promise<unknown>) => work.then(onChange, onError)
-  const on = status.magic === true
+  const on = status.magic
 
   return (
     <div className="panel">
@@ -21,6 +23,8 @@ export default function Magic({ status, onChange, onError }: Props) {
         It works in WhatsApp, Gmail and most other apps. It reads the message on your screen, looks into your files and
         writes the reply where your cursor is. You check it and send it yourself.
       </p>
+
+      {on && <Permissions only={["windows", "voice", "screen"]} onError={onError} />}
 
       {on && (
         <div className="lesson">
@@ -41,7 +45,7 @@ export default function Magic({ status, onChange, onError }: Props) {
                 <p>
                   {text.includes("[")
                     ? "Only you know what goes in the brackets, so it left that to you."
-                    : "That's all. Ctrl Z takes it back."}
+                    : `That's all. ${UNDO_KEY} takes it back.`}
                 </p>
                 <button
                   className="quiet"
@@ -55,7 +59,7 @@ export default function Magic({ status, onChange, onError }: Props) {
               </>
             ) : here ? (
               <p>
-                Now tap the right <kbd>Ctrl</kbd> twice, quickly
+                Now tap the right <kbd>{KEY}</kbd> twice, quickly
               </p>
             ) : (
               <p>This one is made up. Click into the reply box to try it.</p>
@@ -66,12 +70,12 @@ export default function Magic({ status, onChange, onError }: Props) {
 
       <ul className="tips">
         <li>
-          Tap right <kbd>Ctrl</kbd> once and a small drawer comes in from the left. Tell it what to write, or let it
+          Tap right <kbd>{KEY}</kbd> once and a small drawer comes in from the left. Tell it what to write, or let it
           sum up the page or fix your text.
         </li>
         <li>
-          Hold right <kbd>Ctrl</kbd> anywhere and talk. Try “open Chrome”, “summarize my recent WhatsApp messages”, “tell me my recent
-          emails” or “tell her yes, but only after 8”. Your voice stays on this computer.
+          Hold right <kbd>{KEY}</kbd> anywhere and talk. Try “open Chrome”, “summarize my recent WhatsApp messages”,
+          “tell me my recent emails” or “tell her yes, but only after 8”. Your voice stays on this computer.
         </li>
         <li>Type a few words first and select them, like “yes but at 8”, and the reply says that.</li>
         <li>If you type or switch windows while it writes, it stays out of your way.</li>

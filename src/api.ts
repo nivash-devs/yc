@@ -50,7 +50,11 @@ export type AppState = {
   chats: number
   messages: number
   site: string | null
+  /** What a Mac has to be told first */
+  needs: "disk" | "windows" | null
 }
+
+export type Permission = { id: string; name: string; about: string; given: boolean }
 
 export type Pick = { title: string; unread: boolean; quiet: boolean; never: boolean }
 export type Known = { id: string; title: string; app: string; messages: number; newest: number; never: boolean }
@@ -64,8 +68,8 @@ export type Status = {
   engineFailed: boolean
   /** What the user wants to be called, or empty */
   name: string
-  /** If Magic Reply is on, or null where it does not exist yet */
-  magic: boolean | null
+  /** If Magic Reply is on */
+  magic: boolean
   atLogin: boolean
   folders: Folder[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
@@ -101,6 +105,8 @@ export const saveMemory = (part: MemoryPart, text: string) => invoke<void>("save
 export const saveName = (name: string) => invoke<void>("save_name", { name })
 export const setMagic = (on: boolean) => invoke<void>("set_magic", { on })
 export const setAtLogin = (on: boolean) => invoke<void>("set_at_login", { on })
+export const permissions = () => invoke<Permission[]>("permissions")
+export const askPermission = (id: string) => invoke<void>("ask_permission", { id })
 export const learn = (start: boolean) => invoke<void>("learn", { start })
 
 export const apps = () => invoke<AppState[]>("apps")
@@ -115,7 +121,7 @@ export const forgetApp = (app: string) => invoke<void>("forget_app", { app })
 export const forgetEverything = () => invoke<void>("forget_everything")
 
 /** Chats are not files, so there is nothing to open. */
-export const isChat = (path: string) => path.startsWith("chat:") || path.startsWith("beeper:")
+export const isChat = (path: string) => path.startsWith("chat:")
 
 export function ask(chat: number | null, message: string, onAnswer: (answer: Answer) => void) {
   const channel = new Channel<Answer>()
