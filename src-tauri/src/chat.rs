@@ -275,8 +275,15 @@ fn open_reply(core: &Core, mut open: Open, mut sources: Vec<Hit>, today: &str) -
         rules.push_str(&format!("\n\nAbout the user:\n{}", search::harmless(cut(told.trim(), 1500))));
     }
     let excerpts = if sources.is_empty() { String::new() } else { search::excerpts(&sources, facts) };
+    // In a long mail the model answers the first question and forgets the others
+    let asked = if facts.chars().count() > 600 { separate_questions(facts) } else { Vec::new() };
+    let asked = if asked.is_empty() {
+        String::new()
+    } else {
+        format!("\n\nIt asks {} things:\n- {}", asked.len(), search::harmless(&asked.join("\n- ")))
+    };
     let content = format!(
-        "Today is {today}.\n\nExcerpts:\n\n{excerpts}\n\nMessage to the user:\n{}\n\n\
+        "Today is {today}.\n\nExcerpts:\n\n{excerpts}\n\nMessage to the user:\n{}{asked}\n\n\
          Write the user's reply. Start it with \"{}\" and answer every question.",
         format!("{}{}", search::harmless(facts), search::exact_line(&sources, facts)),
         open.greeting()
@@ -529,7 +536,7 @@ fn separate_questions(message: &str) -> Vec<&str> {
     let asked: Vec<&str> = parts.filter(|p| p.ends_with('?') && words(p).len() > 2).map(|p| cut(p, 300)).collect();
     let all = asked.iter().map(|q| words(q).len()).sum::<usize>();
     let alone = asked.len() == 1 && words(message).len() < all + 3;
-    if alone { Vec::new() } else { asked.into_iter().take(3).collect() }
+    if alone { Vec::new() } else { asked.into_iter().take(5).collect() }
 }
 
 fn follows_up(message: &str) -> bool {

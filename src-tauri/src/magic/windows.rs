@@ -15,8 +15,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     AccessibleObjectFromWindow, CUIAutomation, IAccessible, IUIAutomation, IUIAutomationCacheRequest,
     IUIAutomationCondition, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId,
+    UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
@@ -32,9 +32,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Interface, w};
 
-/// Enough for a long mail. More would only make the AI slower.
+/// With this much there is no need to look further away from the box
 const ENOUGH: usize = 2400;
 const ENOUGH_BELOW: usize = 900;
+/// What is found is kept whole up to here, so a long mail is not cut in the middle
+const LONGEST: usize = 14000;
+const LONGEST_BELOW: usize = 9000;
 /// Huge pages can take ages to walk through
 const PATIENCE: Duration = Duration::from_millis(2500);
 
@@ -275,18 +278,22 @@ fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Re
     let (mut above, mut below) = (String::new(), String::new());
     unsafe {
         let walker = automation.ControlViewWalker()?;
-        let is_text =
+        // Also what is scrolled out of sight. The start of a long mail is up there.
+        let wanted =
             automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0))?;
-        let is_seen = automation.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
-        let wanted = automation.CreateAndCondition(&is_text, &is_seen)?;
         let names = automation.CreateCacheRequest()?;
         names.AddProperty(UIA_NamePropertyId)?;
 
         let mut inner = element.clone();
         for _ in 0..40 {
-            for (text, enough, up) in [(&mut above, ENOUGH, true), (&mut below, ENOUGH_BELOW, false)] {
+            for (text, up) in [(&mut above, true), (&mut below, false)] {
+                let (enough, longest) = if up { (ENOUGH, LONGEST) } else { (ENOUGH_BELOW, LONGEST_BELOW) };
+                if text.len() >= enough {
+                    continue;
+                }
+                // The paragraphs of a mail can stand side by side, so this goes on to the last one
                 let mut beside = inner.clone();
-                while text.len() < enough && start.elapsed() < PATIENCE {
+                while text.len() < longest && start.elapsed() < PATIENCE {
                     let next = if up {
                         walker.GetPreviousSiblingElement(&beside)
                     } else {
@@ -317,9 +324,9 @@ fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Re
 
 /// The newest text is next to the box, so what is too much goes from the far ends.
 fn join(above: &str, below: &str) -> String {
-    let skip = above.chars().count().saturating_sub(ENOUGH);
+    let skip = above.chars().count().saturating_sub(LONGEST);
     let above: String = above.chars().skip(skip).collect();
-    let below: String = below.chars().take(ENOUGH_BELOW).collect();
+    let below: String = below.chars().take(LONGEST_BELOW).collect();
     let mut text = format!("Above the reply box:\n{}\n", above.trim());
     if above.trim().is_empty() {
         text.clear();
