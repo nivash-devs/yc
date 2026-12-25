@@ -1,5 +1,6 @@
 //! Everything Magic Reply needs from Windows: the shortcut, the text around the box, and typing into it.
-use super::taps::{Tap, Taps};
+use super::talk::{self, Line, Said};
+use super::taps::{TAP, Tap, Taps};
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, RgbaImage};
 use std::cell::RefCell;
@@ -15,8 +16,9 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     AccessibleObjectFromWindow, CUIAutomation, IAccessible, IUIAutomation, IUIAutomationCacheRequest,
     IUIAutomationCondition, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_NamePropertyId,
-    UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    TreeScope_Subtree, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_NamePropertyId, UIA_TextControlTypeId,
+    UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A,
@@ -27,11 +29,12 @@ use windows::Win32::UI::Input::{
     RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowRect, HWND_MESSAGE,
-    MSG, OBJID_CLIENT, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, SetForegroundWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_INPUT, WNDCLASSW,
+    ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows,
+    GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, HWND_MESSAGE, IsWindowVisible, KillTimer, MSG,
+    OBJID_CLIENT, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_INPUT, WM_TIMER, WNDCLASSW,
 };
-use windows::core::{Interface, w};
+use windows::core::{BOOL, Interface, w};
 
 /// With this much there is no need to look further away from the box
 const ENOUGH: usize = 2400;
@@ -69,6 +72,8 @@ pub struct Place {
     pub written: String,
     /// What stands around it, in reading order
     pub around: String,
+    /// The messages above it, if this is a chat
+    pub said: Vec<Said>,
 }
 
 // Objects of the multithreaded apartment may be used from any thread
@@ -76,6 +81,10 @@ unsafe impl Send for Place {}
 
 pub enum Key {
     Tapped(Tap),
+    /// Still down, longer than a tap takes
+    Held,
+    /// Let go, after a tap too
+    Up,
     Other,
 }
 
@@ -108,10 +117,19 @@ pub fn watch_keys(on_key: impl FnMut(Key) + 'static) {
 }
 
 unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if message == WM_INPUT
+    let at = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    if message == WM_TIMER {
+        let _ = unsafe { KillTimer(Some(window), w.0) };
+        WATCH.with(|watch| {
+            if let Some((taps, on_key)) = watch.borrow_mut().as_mut()
+                && taps.is_held(at())
+            {
+                on_key(Key::Held);
+            }
+        });
+    } else if message == WM_INPUT
         && let Some((is_right_ctrl, is_down)) = unsafe { key_of(HRAWINPUT(l.0 as _)) }
     {
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         WATCH.with(|watch| {
             let mut watch = watch.borrow_mut();
             let Some((taps, on_key)) = watch.as_mut() else { return };
@@ -120,8 +138,16 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 if is_down {
                     on_key(Key::Other);
                 }
-            } else if let Some(tap) = taps.key(is_down, at) {
+                return;
+            }
+            let is_new = is_down && !taps.is_down();
+            if let Some(tap) = taps.key(is_down, at()) {
                 on_key(Key::Tapped(tap));
+            }
+            if is_new {
+                unsafe { SetTimer(Some(window), 1, TAP as u32 + 20, None) };
+            } else if !is_down {
+                on_key(Key::Up);
             }
         });
     }
@@ -156,9 +182,64 @@ fn automation() -> Result<IUIAutomation> {
     }
 }
 
+/// The first window with such a title, from the front to the back.
+pub fn find(is_it: impl Fn(&str) -> bool) -> Option<isize> {
+    struct Search<'a>(&'a dyn Fn(&str) -> bool, Option<isize>);
+    unsafe extern "system" fn look_at(window: HWND, search: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut title = [0u16; 400];
+        let length = unsafe { GetWindowTextW(window, &mut title) }.max(0) as usize;
+        if length > 0
+            && unsafe { IsWindowVisible(window) }.as_bool()
+            && (search.0)(&String::from_utf16_lossy(&title[..length]))
+        {
+            search.1 = Some(window.0 as isize);
+        }
+        search.1.is_none().into()
+    }
+    let mut search = Search(&is_it, None);
+    // It reports an error when the search stops early
+    let _ = unsafe { EnumWindows(Some(look_at), LPARAM(&mut search as *mut _ as isize)) };
+    search.1
+}
+
+/// The start of the page in a window, like the newest mails of an inbox.
+pub fn read_start(window: isize, most: usize) -> Result<String> {
+    let automation = automation()?;
+    let window = HWND(window as _);
+    unsafe {
+        let top = automation.ElementFromHandle(window)?;
+        let find = Find::new(&automation)?;
+        let page = VARIANT::from(UIA_DocumentControlTypeId.0);
+        let is_page = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &page)?;
+        let start = Instant::now();
+        while start.elapsed() < PATIENCE * 2 {
+            if let Ok(page) = top.FindFirst(TreeScope_Subtree, &is_page) {
+                let lines = find.texts(&page).unwrap_or_default();
+                let edge = page.CurrentBoundingRectangle().unwrap_or_default().left;
+                // The menu on the side is one or two words a line
+                let is_menu = |l: &Line| l.text.split_whitespace().count() < 3 && l.right - edge < 260;
+                let text = plain(&lines.into_iter().filter(|l| !is_menu(l)).collect::<Vec<_>>());
+                if text.len() > 600 {
+                    return Ok(text.chars().take(most).collect());
+                }
+            }
+            wake(&automation, window, &top);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    bail!("I couldn't read your inbox. Check that you are signed in, then ask again")
+}
+
 /// The window in front, as a number that can go to other threads.
 pub fn front() -> isize {
     unsafe { GetForegroundWindow() }.0 as isize
+}
+
+/// So what is opened next comes to the front and does not only blink in the taskbar.
+pub fn let_others_to_front() {
+    press(&[(NO_KEY, true), (NO_KEY, false)]);
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 pub fn to_front(window: isize) -> bool {
@@ -203,8 +284,7 @@ pub fn look() -> Result<Option<Place>> {
     // Browsers only describe their pages once someone asks, so the first try can come too early
     let start = Instant::now();
     let element = loop {
-        let focused = unsafe { automation.GetFocusedElement() };
-        if let Ok(element) = focused {
+        if let Some(element) = focused(&automation, window) {
             if unsafe { element.CurrentIsPassword() }.is_ok_and(|p| p.as_bool()) {
                 bail!("This looks like a password box, so I stay out of it");
             }
@@ -221,16 +301,37 @@ pub fn look() -> Result<Option<Place>> {
     place(&automation, window, element).map(Some)
 }
 
+/// Where the cursor is. Some apps, like WhatsApp, are a web page inside of a normal window. They say that the window
+/// has the focus, and only the page knows which box it is.
+fn focused(automation: &IUIAutomation, window: HWND) -> Option<IUIAutomationElement> {
+    unsafe {
+        let element = automation.GetFocusedElement();
+        if element.as_ref().is_ok_and(|e| can_write(e) || e.CurrentIsPassword().is_ok_and(|p| p.as_bool())) {
+            return element.ok();
+        }
+        let is = |property, value: VARIANT| automation.CreatePropertyCondition(property, &value).ok();
+        let is_page = is(UIA_ControlTypePropertyId, VARIANT::from(UIA_DocumentControlTypeId.0))?;
+        let is_edit = is(UIA_ControlTypePropertyId, VARIANT::from(UIA_EditControlTypeId.0))?;
+        let has_focus = is(UIA_HasKeyboardFocusPropertyId, VARIANT::from(true))?;
+        let is_box = automation.CreateAndCondition(&has_focus, &is_edit).ok()?;
+        let inside = automation
+            .ElementFromHandle(window)
+            .and_then(|top| top.FindFirst(TreeScope_Subtree, &is_page))
+            .and_then(|page| page.FindFirst(TreeScope_Subtree, &is_box));
+        inside.or(element).ok()
+    }
+}
+
 fn place(automation: &IUIAutomation, window: HWND, element: IUIAutomationElement) -> Result<Place> {
     let area: Area = unsafe { element.CurrentBoundingRectangle() }.unwrap_or_default().into();
     let selected = selection(&element).unwrap_or_default();
     let written = written(&element).unwrap_or_default();
-    let mut around = text_around(automation, &element).unwrap_or_default();
+    let (mut around, said) = text_around(automation, &element).unwrap_or_default();
     if around.trim().chars().count() < 20 {
         // Some apps draw their own text, so read it off the screen like a person would
         around = text_on_screen(window, area).unwrap_or_default();
     }
-    Ok(Place { window, element, selected, written, around })
+    Ok(Place { window, element, selected, written, around, said })
 }
 
 #[cfg(test)]
@@ -328,35 +429,48 @@ fn written(element: &IUIAutomationElement) -> Option<String> {
 }
 
 /// What a window shows, or only what is selected in it. It does not have to be in front.
-pub fn read(window: isize) -> Result<String> {
+pub fn read(window: isize) -> Result<Page> {
     let automation = automation()?;
     let window = HWND(window as _);
     let start = Instant::now();
     unsafe {
         let top = automation.ElementFromHandle(window)?;
-        let names = automation.CreateCacheRequest()?;
-        names.AddProperty(UIA_NamePropertyId)?;
+        let find = Find::new(&automation)?;
         let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id));
-        let (is_text, is_page) = (kind(UIA_TextControlTypeId.0)?, kind(UIA_DocumentControlTypeId.0)?);
+        let (is_page, is_edit) = (kind(UIA_DocumentControlTypeId.0)?, kind(UIA_EditControlTypeId.0)?);
         while start.elapsed() < PATIENCE {
             if let Ok(page) = top.FindFirst(TreeScope_Subtree, &is_page) {
                 if let Some(selected) = selection(&page).filter(|s| s.split_whitespace().count() > 3) {
-                    return Ok(selected);
+                    return Ok(Page::Text(selected));
                 }
-                let text = texts(&page, &is_text, &names).unwrap_or_default();
+                // The message box is the last one, a search box comes before it
+                if let Ok(boxes) = page.FindAll(TreeScope_Subtree, &is_edit)
+                    && let Ok(last) = boxes.GetElement(boxes.Length().unwrap_or(0) - 1)
+                    && let Ok((_, said)) = text_around(&automation, &last)
+                    && !said.is_empty()
+                {
+                    return Ok(Page::Chat(said));
+                }
+                let text = plain(&find.texts(&page).unwrap_or_default());
                 if text.len() > 200 {
-                    return Ok(main_part(&text));
+                    return Ok(Page::Text(main_part(&text)));
                 }
             }
             wake(&automation, window, &top);
             std::thread::sleep(Duration::from_millis(200));
         }
-        let text = texts(&top, &is_text, &names).unwrap_or_default();
+        let text = plain(&find.texts(&top).unwrap_or_default());
         if text.len() > 200 {
-            return Ok(main_part(&text));
+            return Ok(Page::Text(main_part(&text)));
         }
     }
-    text_on_screen(window, Area::default()).map(|text| main_part(&text))
+    text_on_screen(window, Area::default()).map(|text| Page::Text(main_part(&text)))
+}
+
+pub enum Page {
+    Text(String),
+    /// An open chat, without the list of all the others next to it
+    Chat(Vec<Said>),
 }
 
 /// A long page without its menus and buttons, which are only a word or two. On a short one they can be names.
@@ -374,46 +488,87 @@ fn main_part(text: &str) -> String {
     format!("{start}\n...\n{end}")
 }
 
-/// Starts at the box and goes outwards, so what is closest to it comes first.
-fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Result<String> {
-    let start = Instant::now();
-    let (mut above, mut below) = (String::new(), String::new());
-    unsafe {
-        let walker = automation.ControlViewWalker()?;
-        // Also what is scrolled out of sight. The start of a long mail is up there.
-        let wanted =
-            automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0))?;
-        let names = automation.CreateCacheRequest()?;
-        names.AddProperty(UIA_NamePropertyId)?;
+/// Finds the texts in a part of a window.
+struct Find {
+    is_text: IUIAutomationCondition,
+    what: IUIAutomationCacheRequest,
+}
 
+impl Find {
+    fn new(automation: &IUIAutomation) -> Result<Self> {
+        unsafe {
+            // Also what is scrolled out of sight. The start of a long mail is up there.
+            let kind = VARIANT::from(UIA_TextControlTypeId.0);
+            let is_text = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind)?;
+            let what = automation.CreateCacheRequest()?;
+            what.AddProperty(UIA_NamePropertyId)?;
+            what.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            // Links and the messages in WhatsApp are only in the full view
+            what.SetTreeFilter(&automation.RawViewCondition()?)?;
+            Ok(Self { is_text, what })
+        }
+    }
+
+    fn texts(&self, element: &IUIAutomationElement) -> Result<Vec<Line>> {
+        let mut lines = Vec::new();
+        unsafe {
+            let found = element.FindAllBuildCache(TreeScope_Subtree, &self.is_text, &self.what)?;
+            for i in 0..found.Length()? {
+                let part = found.GetElement(i)?;
+                let text = part.CachedName()?.display().to_string().trim().to_string();
+                if !text.is_empty() {
+                    let area = part.CachedBoundingRectangle().unwrap_or_default();
+                    lines.push(Line { text, left: area.left, right: area.right, over: -area.top });
+                }
+            }
+        }
+        Ok(lines)
+    }
+}
+
+fn plain(lines: &[Line]) -> String {
+    lines.iter().map(|l| format!("{}\n", l.text)).collect()
+}
+
+/// Starts at the box and goes outwards, so what is closest to it comes first. In a chat it stops where the chat ends.
+fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Result<(String, Vec<Said>)> {
+    let start = Instant::now();
+    let (mut above, mut below): (Vec<Line>, Vec<Line>) = Default::default();
+    let mut said = Vec::new();
+    unsafe {
+        let area = element.CurrentBoundingRectangle().unwrap_or_default();
+        let walker = automation.RawViewWalker()?;
+        let find = Find::new(automation)?;
         let mut inner = element.clone();
-        for _ in 0..40 {
-            for (text, up) in [(&mut above, true), (&mut below, false)] {
+        for _ in 0..80 {
+            for (lines, up) in [(&mut above, true), (&mut below, false)] {
                 let (enough, longest) = if up { (ENOUGH, LONGEST) } else { (ENOUGH_BELOW, LONGEST_BELOW) };
-                if text.len() >= enough {
+                let mut size: usize = lines.iter().map(|l| l.text.len() + 1).sum();
+                if size >= enough {
                     continue;
                 }
                 // The paragraphs of a mail can stand side by side, so this goes on to the last one
                 let mut beside = inner.clone();
-                while text.len() < longest && start.elapsed() < PATIENCE {
+                while size < longest && start.elapsed() < PATIENCE {
                     let next = if up {
                         walker.GetPreviousSiblingElement(&beside)
                     } else {
                         walker.GetNextSiblingElement(&beside)
                     };
                     let Ok(next) = next else { break };
-                    let part = texts(&next, &wanted, &names).unwrap_or_default();
-                    if up {
-                        text.insert_str(0, &part)
-                    } else {
-                        text.push_str(&part)
-                    }
+                    let mut part = find.texts(&next).unwrap_or_default();
+                    part.iter_mut().for_each(|l| l.over += area.top);
+                    size += part.iter().map(|l| l.text.len() + 1).sum::<usize>();
+                    let at = if up { 0 } else { lines.len() };
+                    lines.splice(at..at, part);
                     beside = next;
                 }
             }
+            said = talk::messages(&above, (area.left, area.right));
             let Ok(outer) = walker.GetParentElement(&inner) else { break };
             // Around the page are only the tabs and buttons of the browser
-            if outer.CurrentControlType().is_ok_and(|kind| kind == UIA_DocumentControlTypeId)
+            if !said.is_empty()
+                || outer.CurrentControlType().is_ok_and(|kind| kind == UIA_DocumentControlTypeId)
                 || start.elapsed() > PATIENCE
             {
                 break;
@@ -421,7 +576,7 @@ fn text_around(automation: &IUIAutomation, element: &IUIAutomationElement) -> Re
             inner = outer;
         }
     }
-    Ok(join(&above, &below))
+    Ok((join(&plain(&above), &plain(&below)), said))
 }
 
 /// The newest text is next to the box, so what is too much goes from the far ends.
@@ -437,25 +592,6 @@ fn join(above: &str, below: &str) -> String {
         text.push_str(&format!("\nBelow the reply box:\n{}\n", below.trim()));
     }
     text
-}
-
-unsafe fn texts(
-    element: &IUIAutomationElement,
-    wanted: &IUIAutomationCondition,
-    names: &IUIAutomationCacheRequest,
-) -> Result<String> {
-    let mut text = String::new();
-    unsafe {
-        let found = element.FindAllBuildCache(TreeScope_Subtree, wanted, names)?;
-        for i in 0..found.Length()? {
-            let name = found.GetElement(i)?.CachedName()?.display().to_string();
-            if !name.trim().is_empty() {
-                text.push_str(name.trim());
-                text.push('\n');
-            }
-        }
-    }
-    Ok(text)
 }
 
 fn text_on_screen(window: HWND, place: Area) -> Result<String> {
@@ -523,8 +659,13 @@ fn picture(area: RECT) -> Result<DynamicImage> {
 pub fn paste_into(place: &Place, over_all: bool) -> bool {
     let is_same = || unsafe {
         let automation = automation().ok()?;
-        let focused = automation.GetFocusedElement().ok()?;
-        let same = automation.CompareElements(&place.element, &focused).ok()?.as_bool();
+        let now = focused(&automation, place.window)?;
+        let same = automation.CompareElements(&place.element, &now).ok()?.as_bool();
+        // In a page inside of a window the keys can still go to the window around it
+        if same && automation.GetFocusedElement().is_ok_and(|e| !can_write(&e)) {
+            place.element.SetFocus().ok()?;
+            std::thread::sleep(Duration::from_millis(120));
+        }
         Some(same && GetForegroundWindow() == place.window)
     };
     if is_same() != Some(true) {
@@ -546,24 +687,30 @@ pub fn paste_into(place: &Place, over_all: bool) -> bool {
 mod tests {
     use super::*;
 
-    /// Says what it finds in the window in front, without any of its text.
+    /// Says what it finds in a window, without any of its text. MAGIC_WINDOWS is its title.
     #[test]
-    #[ignore = "needs a window in front"]
-    fn the_window_in_front_is_read() {
+    #[ignore = "needs an open window"]
+    fn a_window_is_read() {
+        let title = std::env::var("MAGIC_WINDOWS").unwrap();
+        let window = find(|t| t == title).unwrap();
+        let sides = |said: &[Said]| {
+            said.iter()
+                .map(|s| format!("{}{}", if s.is_user { "you" } else { "them" }, s.text.len()))
+                .collect::<Vec<_>>()
+        };
         let start = Instant::now();
-        for woken in [false, true] {
-            if woken {
-                if let Ok(element) = unsafe { automation().unwrap().GetFocusedElement() } {
-                    println!("first {:?} {}", unsafe { element.CurrentControlType() }, can_write(&element));
-                }
-            }
-            match look() {
-                Ok(None) => println!("{:.1?} no box", start.elapsed()),
-                Ok(Some(place)) => {
-                    println!("{:.1?} box, {} letters around", start.elapsed(), place.around.len())
-                }
-                Err(error) => println!("{:.1?} {error}", start.elapsed()),
-            }
+        match read(window).unwrap() {
+            Page::Text(text) => println!("a page with {} letters", text.len()),
+            Page::Chat(said) => println!("a chat {:?}", sides(&said)),
         }
+        println!("read in {:.0?}", start.elapsed());
+        let automation = automation().unwrap();
+        let start = Instant::now();
+        let found = focused(&automation, HWND(window as _)).filter(can_write);
+        println!("box {} in {:.0?}", found.is_some(), start.elapsed());
+        let Some(found) = found else { return };
+        let start = Instant::now();
+        let place = place(&automation, HWND(window as _), found).unwrap();
+        println!("{} letters around in {:.0?}, {:?}", place.around.len(), start.elapsed(), sides(&place.said));
     }
 }

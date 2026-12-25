@@ -30,13 +30,20 @@ fn answer(state: &Pretend, target: &str) -> Value {
     if target.starts_with("/v1/chats?") {
         return json!({ "hasMore": false, "items": [{
             "id": CHAT, "title": "Raghunath K", "network": "WhatsApp", "lastActivity": state.activity,
-            "participants": { "items": [] }, "type": "single"
+            "participants": { "items": [{ "id": "1", "isSelf": true, "imgURL": "mxc://x/me" }, { "id": "2", "imgURL": "mxc://x/face" }] },
+            "type": "single"
         }]});
     }
     assert!(target.starts_with("/v1/chats/!whatsapp_1:local%2Fodd%20id/messages"), "{target}");
     let end = target.split_once("cursor=").map_or(state.messages.len(), |(_, c)| c.split('&').next().unwrap().parse().unwrap());
     let start = end.saturating_sub(2);
     json!({ "hasMore": start > 0, "items": state.messages[start..end], "oldestCursor": start.to_string(), "newestCursor": "x" })
+}
+
+fn photo() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(900, 600, image::Rgb([200, 60, 40])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
 }
 
 fn serve(state: Arc<Mutex<Pretend>>) -> String {
@@ -51,14 +58,18 @@ fn serve(state: Arc<Mutex<Pretend>>) -> String {
             let target = lines[0].split(' ').nth(1).unwrap().to_string();
             let mut state = state.lock().unwrap();
             state.requests.push(lines[0].clone());
-            let (status, body) =
-                if allowed { ("200 OK", answer(&state, &target).to_string()) } else { ("401 Unauthorized", "{}".into()) };
+            let (status, body) = match allowed {
+                false => ("401 Unauthorized", b"{}".to_vec()),
+                true if target == "/v1/assets/serve?url=mxc%3A%2F%2Fx%2Fphoto" => ("200 OK", photo()),
+                true => ("200 OK", answer(&state, &target).to_string().into_bytes()),
+            };
             write!(
                 stream,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             )
             .unwrap();
+            stream.write_all(&body).unwrap();
         }
     });
     address
@@ -118,20 +129,33 @@ async fn chats_are_read_updated_and_forgotten() {
         let mut state = state.lock().unwrap();
         state.activity = "two".into();
         state.messages[3]["isDeleted"] = json!(true);
-        state.messages.push(message(6, "Raghunath K", "The meeting moved to Friday"));
+        let mut newest = message(6, "Raghunath K", "The meeting moved to Friday");
+        newest["attachments"] = json!([{ "type": "img", "id": "mxc://x/photo", "srcURL": "https://example.com/seen.png" }]);
+        newest["links"] = json!([{ "title": "A site", "url": "https://example.com", "img": "https://example.com/x.png" }]);
+        state.messages.push(newest);
     }
     beeper::read_new(&core, "good", || true, &|| {}).await.unwrap();
     assert!(requests() <= 4);
     let newest = beeper::newest(&core.db, "draft a reply to raghunath").unwrap();
     let text = core.db.hit(newest[0]).unwrap().unwrap().text;
-    assert!(text.ends_with("Raghunath K: The meeting moved to Friday") && !text.contains("zebra"), "{text}");
+    assert!(text.ends_with("Raghunath K: The meeting moved to Friday (photo)") && !text.contains("zebra"), "{text}");
     let asked = beeper::unanswered(&core.db, "draft a reply to raghunath").unwrap();
-    assert_eq!(asked.as_deref(), Some("Raghunath K: The meeting moved to Friday"));
+    assert_eq!(asked.as_deref(), Some("Raghunath K: The meeting moved to Friday (photo)"));
+    let mut recent = core.db.recent_chats(Some("WhatsApp"), 5).unwrap();
+    // Pictures come from Beeper only, nothing is asked of a website
+    beeper::find_pictures(&core, "good", &mut recent).await.unwrap();
+    let last = recent[0].lines.last().unwrap();
+    assert!(last.text.contains("The meeting moved to Friday") && recent[0].is_waiting(), "{recent:?}");
+    assert_eq!((last.pictures.as_slice(), recent[0].face.as_deref()), (&["mxc://x/photo".to_string()][..], Some("mxc://x/face")));
+    let small = beeper::fetch_picture(&core, "good", &last.pictures[0], 300).await.unwrap();
+    let small = image::load_from_memory(&small).unwrap();
+    assert_eq!((small.width(), small.height()), (300, 200));
+    assert!(core.db.recent_chats(Some("Signal"), 5).unwrap().is_empty());
     let people = core.db.waiting_chats(5).unwrap();
     assert_eq!((people.len(), people[0].title.as_str(), people[0].network.as_str()), (1, "Raghunath K", "WhatsApp"));
-    assert_eq!(people[0].lines, ["Raghunath K: The meeting moved to Friday"]);
+    assert_eq!(people[0].lines, ["Raghunath K: The meeting moved to Friday (photo)"]);
     let waiting = beeper::waiting(&core.db, "any new messages?").unwrap().unwrap();
-    assert!(waiting.contains("Raghunath K: The meeting moved to Friday"), "{waiting}");
+    assert!(waiting.contains("Raghunath K: The meeting moved to Friday (photo)"), "{waiting}");
     assert!(beeper::waiting(&core.db, "when does the lease end").unwrap().is_none());
     assert!(beeper::newest(&core.db, "when does the lease end").unwrap().is_empty());
     assert_eq!(beeper::newest(&core.db, "any new messages?").unwrap(), newest);

@@ -1,7 +1,7 @@
 //! Tells taps on one key from holding it, and from using it together with another key.
 
 /// The longest a tap may take
-const TAP: u64 = 350;
+pub const TAP: u64 = 350;
 /// The longest from the end of the first tap to the start of the second
 const BETWEEN: u64 = 400;
 
@@ -34,6 +34,15 @@ impl Taps {
         let twice = self.last.is_some_and(|last| down.saturating_sub(last) <= BETWEEN);
         self.last = (!twice).then_some(at);
         Some(if twice { Tap::Twice } else { Tap::Once })
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.down.is_some()
+    }
+
+    /// If it has been down for too long to be a tap, with no other key.
+    pub fn is_held(&self, at: u64) -> bool {
+        self.down.is_some_and(|down| at.saturating_sub(down) >= TAP)
     }
 
     /// Any other key. Ctrl C twice is not a double tap.
@@ -70,7 +79,9 @@ mod tests {
         for at in [100, 200, 300, 400, 500] {
             taps.key(true, at);
         }
+        assert!(taps.is_held(450) && !taps.is_held(400));
         assert_eq!(taps.key(false, 520), None);
+        assert!(!taps.is_held(900));
         let mut taps = Taps::default();
         taps.key(true, 0);
         taps.other();

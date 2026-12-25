@@ -609,7 +609,11 @@ pub fn run() {
             #[cfg(windows)]
             magic::magic_copy,
             #[cfg(windows)]
-            magic::magic_height
+            magic::magic_size,
+            #[cfg(windows)]
+            magic::magic_picture,
+            #[cfg(windows)]
+            magic::magic_open
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

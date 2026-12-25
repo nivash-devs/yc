@@ -171,7 +171,7 @@ fn is_time(word: &str) -> bool {
 }
 
 /// A line with nothing but the time of a message.
-fn is_clock(line: &str) -> bool {
+pub fn is_clock(line: &str) -> bool {
     const BESIDE: &[&str] = &["am", "pm", "today", "yesterday", "edited", "read", "seen", "delivered", "sent"];
     let mut words = line.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
     words.all(|w| w.is_empty() || is_time(&w) || BESIDE.contains(&w.as_str()))

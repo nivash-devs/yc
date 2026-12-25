@@ -8,12 +8,14 @@ import { fileURLToPath } from "node:url"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13682"
+const WHISPER = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907"
 const PDFIUM = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230"
 
 const builds = {
   "win32-x64": {
     llama: ["llama-b13682-bin-win-vulkan-x64.zip", "16bca50d4a50a506355a1cbfda194ace59f7dded149c2efddf9d2d8a414a8621"],
     pdfium: ["pdfium-win-x64.tgz", "87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa"],
+    voice: ["whisper-bin-x64.zip", "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b"],
     server: "llama-server.exe",
     pdfiumLib: "bin/pdfium.dll",
   },
@@ -34,7 +36,7 @@ if (!build) {
 
 const engine = join(root, "engine")
 const stamp = join(engine, "version.txt")
-const version = `3 ${target} ${build.llama[1]} ${build.pdfium[1]}`
+const version = `4 ${target} ${build.llama[1]} ${build.pdfium[1]} ${build.voice?.[1]}`
 if (existsSync(stamp) && readFileSync(stamp, "utf8") === version) {
   console.log("Engine is already set up")
   process.exit(0)
@@ -68,14 +70,14 @@ function findDir(dir, file) {
 }
 
 /** The copies that Visual Studio and its Build Tools include for shipping with apps. */
-function runtimeFolder() {
+function runtimeFolder(kind) {
   const vswhere = join(process.env["ProgramFiles(x86)"], "Microsoft Visual Studio", "Installer", "vswhere.exe")
   const args = ["-products", "*", "-latest", "-property", "installationPath"]
   const studio = execFileSync(vswhere, args, { encoding: "utf8" }).trim()
   const redist = join(studio, "VC", "Redist", "MSVC")
   for (const version of readdirSync(redist).sort().reverse()) {
     const x64 = join(redist, version, "x64")
-    const crt = existsSync(x64) && readdirSync(x64).find((name) => /^Microsoft\.VC\d+\.CRT$/.test(name))
+    const crt = existsSync(x64) && readdirSync(x64).find((name) => new RegExp(`^Microsoft\\.VC\\d+\\.${kind}$`).test(name))
     if (crt) return join(x64, crt)
   }
   throw new Error("The Microsoft C++ Build Tools are missing")
@@ -86,6 +88,7 @@ rmSync(temp, { recursive: true, force: true })
 await Promise.all([
   fetchAndUnpack(LLAMA, build.llama, join(temp, "llama")),
   fetchAndUnpack(PDFIUM, build.pdfium, join(temp, "pdfium")),
+  build.voice && fetchAndUnpack(WHISPER, build.voice, join(temp, "voice")),
 ])
 
 rmSync(engine, { recursive: true, force: true })
@@ -98,10 +101,19 @@ renameSync(join(temp, "pdfium", "LICENSE"), join(engine, "PDFIUM-LICENSE"))
 renameSync(join(temp, "pdfium", "licenses"), join(engine, "pdfium-licenses"))
 if (process.platform === "win32") {
   // The engine needs Microsoft's C++ runtime, which not every PC has
-  const runtime = runtimeFolder()
+  const runtime = runtimeFolder("CRT")
+  const voice = join(engine, "voice")
+  mkdirSync(voice)
+  // Only what writes down speech, the download has a lot more
+  const from = findDir(join(temp, "voice"), "parakeet-cli.exe")
+  for (const file of readdirSync(from).filter((f) => /^(parakeet-cli\.exe|parakeet\.dll|ggml.*\.dll)$/.test(f))) {
+    copyFileSync(join(from, file), join(voice, file))
+  }
   for (const dll of ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]) {
     copyFileSync(join(runtime, dll), join(engine, "llama", dll))
+    copyFileSync(join(runtime, dll), join(voice, dll))
   }
+  copyFileSync(join(runtimeFolder("OpenMP"), "vcomp140.dll"), join(voice, "vcomp140.dll"))
 }
 writeFileSync(stamp, version)
 rmSync(temp, { recursive: true, force: true })

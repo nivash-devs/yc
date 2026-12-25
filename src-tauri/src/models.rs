@@ -62,6 +62,15 @@ const SMART_MODEL: Model = Model {
     url: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf",
 };
 
+/// Writes down what the user says, in about a second. Only Windows has the engine for it so far.
+#[cfg(windows)]
+pub const VOICE: Model = Model {
+    file: "ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
+    size: 415_611_879,
+    sha256: "8b205b8b39c6535e153de6fb11c51db46125d45c4f16ba496fe41a0fe71b885e",
+    url: "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
+};
+
 impl Model {
     pub fn path(&self, paths: &Paths) -> Option<PathBuf> {
         paths.find_model(self.file, self.size)
@@ -100,7 +109,20 @@ pub async fn download_missing(
     mind: &Mind,
     progress: impl Fn(u64, u64),
 ) -> Result<()> {
-    let missing = mind.missing(paths);
+    download_all(http, paths, mind.missing(paths), progress).await
+}
+
+#[cfg(windows)]
+pub async fn download_voice(http: &reqwest::Client, paths: &Paths, progress: impl Fn(u64, u64)) -> Result<()> {
+    download_all(http, paths, vec![&VOICE], progress).await
+}
+
+async fn download_all(
+    http: &reqwest::Client,
+    paths: &Paths,
+    missing: Vec<&Model>,
+    progress: impl Fn(u64, u64),
+) -> Result<()> {
     let total = missing.iter().map(|m| m.size).sum();
     let dir = paths.models_download_dir();
     tokio::fs::create_dir_all(&dir).await?;

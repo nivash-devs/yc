@@ -80,6 +80,25 @@ struct Chat {
     is_muted: Option<bool>,
     #[serde(default)]
     is_archived: Option<bool>,
+    #[serde(default, rename = "imgURL")]
+    picture: Option<String>,
+    #[serde(default)]
+    participants: Option<Participants>,
+}
+
+#[derive(Deserialize)]
+struct Participants {
+    #[serde(default)]
+    items: Vec<Person>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Person {
+    #[serde(default)]
+    is_self: Option<bool>,
+    #[serde(default, rename = "imgURL")]
+    picture: Option<String>,
 }
 
 /// Someone who wrote last and got no answer yet.
@@ -111,6 +130,14 @@ struct Message {
     text: Option<String>,
     #[serde(default)]
     attachments: Option<Vec<Attachment>>,
+    #[serde(default)]
+    links: Option<Vec<Link>>,
+}
+
+#[derive(Deserialize)]
+struct Link {
+    #[serde(default)]
+    img: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +151,14 @@ struct Attachment {
     is_voice_note: Option<bool>,
     #[serde(default)]
     transcription: Option<Transcription>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, rename = "srcURL")]
+    source: Option<String>,
+    #[serde(default)]
+    poster_img: Option<String>,
+    #[serde(default)]
+    is_sticker: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +198,10 @@ impl Beeper {
     }
 
     async fn get<T: DeserializeOwned>(&self, token: &str, path: &[&str], query: &[(&str, &str)]) -> Result<T> {
+        self.fetch(token, path, query).await?.json().await.context("Beeper sent something unexpected")
+    }
+
+    async fn fetch(&self, token: &str, path: &[&str], query: &[(&str, &str)]) -> Result<reqwest::Response> {
         let mut url = Url::parse(&address())?;
         url.path_segments_mut().ok().context("Bad address")?.extend(path);
         if !query.is_empty() {
@@ -176,7 +215,7 @@ impl Beeper {
         match answer.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => bail!("Beeper did not accept the token"),
             status if !status.is_success() => bail!("Beeper answered with an error ({status})"),
-            _ => answer.json().await.context("Beeper sent something unexpected"),
+            _ => Ok(answer),
         }
     }
 }
@@ -336,7 +375,9 @@ fn plain(text: &str) -> String {
     }
     out.push_str(rest);
     // The last one must come last, or "&amp;lt;" would turn into a tag
-    for (code, letter) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] {
+    for (code, letter) in
+        [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")]
+    {
         out = out.replace(code, letter);
     }
     out
@@ -365,15 +406,29 @@ fn conversations(lines: &[Line]) -> Vec<Section> {
 
 /// The chat whose title shares the most words with the message.
 fn named(chats: &[(String, String)], message: &str) -> Option<String> {
-    const COMMON: &[&str] =
-        &["the", "and", "for", "you", "chat", "group", "what", "with", "from", "whatsapp", "discord", "instagram", "new"];
+    const COMMON: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "you",
+        "chat",
+        "group",
+        "what",
+        "with",
+        "from",
+        "whatsapp",
+        "discord",
+        "instagram",
+        "new",
+    ];
     // A pasted message would name all kinds of people
     let said = words(cut(message, 300));
     let whole = format!(" {} ", said.join(" "));
     let mut best: Option<(usize, String)> = None;
     for (id, title) in chats {
         let names = words(title);
-        let score = names.iter().filter(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str()) && said.contains(w)).count();
+        let score =
+            names.iter().filter(|w| w.chars().count() > 2 && !COMMON.contains(&w.as_str()) && said.contains(w)).count();
         // Two people can share a first name
         let exact = score > 0 && whole.contains(&format!(" {} ", names.join(" ")));
         let score = if exact { score + 10 } else { score };
@@ -435,10 +490,167 @@ pub fn newest(db: &Db, message: &str) -> Result<Vec<i64>> {
     Ok(passages)
 }
 
+/// The newest messages of one chat, oldest first
+#[derive(Debug, Default)]
+pub struct Recent {
+    id: String,
+    pub title: String,
+    pub network: String,
+    /// With one person, not a group
+    pub direct: bool,
+    pub lines: Vec<Said>,
+    /// Where the picture of the person or group is
+    pub face: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Said {
+    id: String,
+    pub who: String,
+    pub text: String,
+    pub time: i64,
+    /// Where its pictures are
+    pub pictures: Vec<String>,
+}
+
+impl Recent {
+    /// Someone wrote to the user alone and got no answer yet.
+    pub fn is_waiting(&self) -> bool {
+        self.direct && self.lines.last().is_some_and(|l| l.who != "You")
+    }
+
+    /// For tests of the model, from lines like "Tara: hello".
+    #[cfg(test)]
+    pub fn made_up(title: &str, lines: &[&str]) -> Self {
+        let said = |line: &&str| {
+            let (who, text) = line.split_once(": ").unwrap();
+            Said { who: who.into(), text: text.into(), ..Default::default() }
+        };
+        Self { title: title.into(), lines: lines.iter().map(said).collect(), ..Default::default() }
+    }
+}
+
+/// Beeper keeps it on this computer or knows how to get it. Other addresses would tell a website that the user looked.
+fn is_beepers(address: &&str) -> bool {
+    ["mxc://", "localmxc://", "file://"].iter().any(|start| address.starts_with(start))
+}
+
+fn pictures_of(message: &Message) -> Vec<String> {
+    let attached = message.attachments.iter().flatten().filter(|a| a.is_sticker != Some(true)).filter_map(|a| {
+        let places = match a.kind.as_deref() {
+            Some("img") => [a.source.as_deref(), a.id.as_deref()],
+            Some("video") => [a.poster_img.as_deref(), None],
+            _ => return None,
+        };
+        places.into_iter().flatten().find(is_beepers)
+    });
+    let linked = message.links.iter().flatten().filter_map(|l| l.img.as_deref()).filter(is_beepers);
+    attached.chain(linked).map(String::from).collect()
+}
+
+/// Finds the pictures in these chats. They stay in Beeper and are only looked up, never stored.
+pub async fn add_pictures(core: &Core, recent: &mut [Recent]) -> Result<()> {
+    let token = keeper(core)?.get_password()?;
+    find_pictures(core, &token, recent).await
+}
+
+pub async fn find_pictures(core: &Core, token: &str, recent: &mut [Recent]) -> Result<()> {
+    let limit = CHATS.to_string();
+    let query = [("limit", limit.as_str())];
+    let list = core.beeper.get::<Page<Chat>>(token, &["v1", "chats"], &query);
+    let read = async |id: &str| core.beeper.get::<Page<Message>>(token, &["v1", "chats", id, "messages"], &[]).await;
+    let pages = futures_util::future::join_all(recent.iter().map(|chat| read(&chat.id)));
+    let (list, pages) = tokio::join!(list, pages);
+    for chat in list?.items {
+        let Some(known) = recent.iter_mut().find(|r| r.id == chat.id) else { continue };
+        let people = chat.participants.map(|p| p.items).unwrap_or_default();
+        let other = people.into_iter().filter(|p| known.direct && p.is_self != Some(true)).find_map(|p| p.picture);
+        let as_address = |place: String| match Url::from_file_path(&place) {
+            Ok(url) => url.to_string(),
+            Err(()) => place,
+        };
+        known.face = [chat.picture, other].into_iter().flatten().map(as_address).find(|p| is_beepers(&p.as_str()));
+    }
+    for (chat, page) in recent.iter_mut().zip(pages) {
+        for message in page.map(|p| p.items).unwrap_or_default() {
+            if let Some(said) = chat.lines.iter_mut().find(|l| l.id == message.id) {
+                said.pictures = pictures_of(&message);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One of those pictures, small enough for the screen.
+pub async fn picture(core: &Core, address: &str, longest: u32) -> Result<Vec<u8>> {
+    let token = keeper(core)?.get_password()?;
+    fetch_picture(core, &token, address, longest).await
+}
+
+pub async fn fetch_picture(core: &Core, token: &str, address: &str, longest: u32) -> Result<Vec<u8>> {
+    const MOST: usize = 30_000_000;
+    let mut answer = core.beeper.fetch(token, &["v1", "assets", "serve"], &[("url", address)]).await?;
+    let mut bytes = Vec::new();
+    while let Some(part) = answer.chunk().await? {
+        bytes.extend_from_slice(&part);
+        if bytes.len() > MOST {
+            bail!("That picture is too big");
+        }
+    }
+    tokio::task::spawn_blocking(move || crate::extract::smaller_picture(&bytes, longest)).await?
+}
+
+impl Beeper {
+    /// Looks for new messages now, and waits a moment for them.
+    pub async fn refresh(&self) {
+        if !self.connected.load(Ordering::SeqCst) {
+            return;
+        }
+        self.wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for _ in 0..25 {
+            if !self.syncing.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
 impl Db {
+    /// The chats with the newest messages, of one app if it is named. Muted ones are left out.
+    pub fn recent_chats(&self, network: Option<&str>, most: usize) -> Result<Vec<Recent>> {
+        const DAYS: i64 = 3 * 24 * 60 * 60 * 1000;
+        let db = self.lock();
+        let mut query = db.prepare_cached(
+            "SELECT c.id, c.title, c.network, c.direct, max(m.time) AS newest FROM beeper_chats c JOIN beeper_messages m ON m.chat_id = c.id
+             WHERE NOT c.quiet AND c.network <> 'Beeper' AND (?1 IS NULL OR c.network = ?1)
+             GROUP BY c.id HAVING newest > ?2 ORDER BY newest DESC LIMIT ?3",
+        )?;
+        let since = chrono::Utc::now().timestamp_millis() - DAYS;
+        let rows = query.query_map(params![network, since, most as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let chats: Vec<(String, String, String, bool)> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut last = db.prepare_cached(
+            "SELECT id, time, sender, text FROM (SELECT time, id, sender, text FROM beeper_messages WHERE chat_id = ?1 AND time > ?2
+             ORDER BY time DESC, id DESC LIMIT 12) ORDER BY time, id",
+        )?;
+        let mut recent = Vec::new();
+        for (id, title, network, direct) in chats {
+            let rows = last.query_map(params![id, since], |r| {
+                let sender: String = r.get(2)?;
+                let who = if sender == "Me" { "You".into() } else { sender };
+                Ok(Said { id: r.get(0)?, time: r.get(1)?, who, text: r.get(3)?, pictures: Vec::new() })
+            })?;
+            let lines = rows.collect::<rusqlite::Result<_>>()?;
+            recent.push(Recent { id, title, network, direct, lines, face: None });
+        }
+        Ok(recent)
+    }
+
     fn message_counts(&self) -> Result<(Vec<String>, i64, i64)> {
         let db = self.lock();
-        let mut query = db.prepare_cached("SELECT network, count(*) FROM beeper_chats GROUP BY network ORDER BY 2 DESC")?;
+        let mut query =
+            db.prepare_cached("SELECT network, count(*) FROM beeper_chats GROUP BY network ORDER BY 2 DESC")?;
         let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let networks: Vec<(String, i64)> = rows.collect::<rusqlite::Result<_>>()?;
         let messages = db.query_row("SELECT count(*) FROM beeper_messages", [], |r| r.get(0))?;
@@ -488,7 +700,8 @@ impl Db {
         for message in messages {
             let Ok(time) = DateTime::parse_from_rfc3339(&message.timestamp) else { continue };
             let Some(text) = text_of(message) else {
-                new += change.execute("DELETE FROM beeper_messages WHERE chat_id = ?1 AND id = ?2", [chat, &message.id])?;
+                new += change
+                    .execute("DELETE FROM beeper_messages WHERE chat_id = ?1 AND id = ?2", [chat, &message.id])?;
                 continue;
             };
             let sender = match (message.is_sender, message.sender_name.as_deref()) {
@@ -524,9 +737,12 @@ impl Db {
         let (name, lines) = {
             let db = self.lock();
             let name: String =
-                db.query_row("SELECT title || ' on ' || network FROM beeper_chats WHERE id = ?1", [chat], |r| r.get(0))?;
-            let mut query =
-                db.prepare_cached("SELECT time, sender, text FROM beeper_messages WHERE chat_id = ?1 ORDER BY time, id")?;
+                db.query_row("SELECT title || ' on ' || network FROM beeper_chats WHERE id = ?1", [chat], |r| {
+                    r.get(0)
+                })?;
+            let mut query = db.prepare_cached(
+                "SELECT time, sender, text FROM beeper_messages WHERE chat_id = ?1 ORDER BY time, id",
+            )?;
             let rows = query.query_map([chat], |r| Ok(Line { time: r.get(0)?, sender: r.get(1)?, text: r.get(2)? }))?;
             (name, rows.collect::<rusqlite::Result<Vec<_>>>()?)
         };
@@ -627,7 +843,13 @@ mod tests {
     fn a_long_silence_starts_a_new_conversation() {
         let line = |time, text: &str| Line { time, sender: "Me".into(), text: text.into() };
         let long = "x".repeat(800);
-        let pieces = conversations(&[line(0, "a"), line(1000, "b"), line(PAUSE + 2000, "c"), line(PAUSE + 3000, &long), line(PAUSE + 4000, &long)]);
+        let pieces = conversations(&[
+            line(0, "a"),
+            line(1000, "b"),
+            line(PAUSE + 2000, "c"),
+            line(PAUSE + 3000, &long),
+            line(PAUSE + 4000, &long),
+        ]);
         let texts: Vec<usize> = pieces.iter().map(|p| p.text.lines().count()).collect();
         assert_eq!(texts, [2, 2, 1]);
     }

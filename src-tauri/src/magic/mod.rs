@@ -1,28 +1,44 @@
 //! Magic Reply. One tap on the right Ctrl key and a drawer comes in from the left, two taps and a reply appears in the
 //! box the user is typing in. Only the window in front is read, only when asked, and nothing is ever sent or kept.
+mod cards;
+mod monitors;
+mod news;
+mod open;
+mod orders;
+mod plan;
 mod screen;
+mod talk;
 mod taps;
+mod voice;
 mod windows;
 
 use crate::chat;
 use crate::core::Core;
 use crate::engine::State;
+use crate::models::{self, VOICE};
 use crate::search::{harmless, words};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use cards::Card;
+use orders::Order;
 use screen::{Message, Screen};
 use serde::Serialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use talk::Said;
 use taps::Tap;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_opener::OpenerExt;
+use windows::Page;
 
 const PANEL: &str = "panel";
 const PANEL_WIDTH: f64 = 368.0;
+const DRAFT: &str = "Draft";
 /// Until then it could still become two taps
 const SECOND_TAP: Duration = Duration::from_millis(420);
 /// How long the drawer takes to slide out
@@ -93,6 +109,14 @@ pub struct Magic {
     typed: AtomicU64,
     /// Goes up with every note
     shown: AtomicU64,
+    /// It listens for as long as the key is down
+    listening: AtomicBool,
+    /// Where the pictures are that the drawer may ask for, under their numbers
+    pictures: Mutex<HashMap<u32, String>>,
+    /// What it heard, shown over the work on it
+    heard: Mutex<String>,
+    /// Everything the user asked for in one go, and what came out so far
+    steps: Mutex<(Vec<Step>, Vec<Note>)>,
 }
 
 /// What to do with the window the user is in.
@@ -102,18 +126,48 @@ enum Task {
     Correct,
     /// What the user typed into the drawer
     Say(String),
+    /// What they say while they hold the key
+    Listen,
+    /// Gets the model for that
+    GetVoice,
 }
 
 /// What the drawer shows.
 #[derive(Serialize, Clone, Default)]
 struct Note {
-    /// menu, reading, waking, writing, done, problem, result or closed
+    /// menu, offer, listening, reading, waking, writing, done, problem, result or closed
     state: &'static str,
     /// Over a result
     title: &'static str,
     text: String,
     /// Files the facts came from
     sources: Vec<String>,
+    /// What the user said, if they said it aloud
+    heard: String,
+    /// Chats or mails
+    cards: Vec<Card>,
+    /// Pages and pictures the answer came from
+    pages: Vec<Shown>,
+    /// If there is more than one thing to do
+    steps: Vec<Step>,
+    /// What the steps before found
+    parts: Vec<Note>,
+}
+
+#[derive(Serialize, Clone, Default)]
+struct Step {
+    text: String,
+    /// waiting, working, done or failed
+    state: &'static str,
+    /// What came of it, if that is one line
+    result: String,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct Shown {
+    name: String,
+    path: String,
+    page: Option<u32>,
 }
 
 pub fn is_on(core: &Core) -> bool {
@@ -147,8 +201,15 @@ pub fn listen(app: &AppHandle) -> Result<()> {
         windows::watch_keys(move |key| match key {
             windows::Key::Tapped(Tap::Once) => tapped(&app),
             windows::Key::Tapped(Tap::Twice) => start(&app, Task::Reply),
+            windows::Key::Held => held(&app),
+            windows::Key::Up => app.state::<Magic>().listening.store(false, Ordering::SeqCst),
             windows::Key::Other => {
-                app.state::<Magic>().typed.fetch_add(1, Ordering::Relaxed);
+                let magic = app.state::<Magic>();
+                magic.typed.fetch_add(1, Ordering::Relaxed);
+                // It was a shortcut like Ctrl C after all
+                if magic.listening.load(Ordering::SeqCst) {
+                    close(&app);
+                }
             }
         });
     });
@@ -174,7 +235,7 @@ fn tapped(app: &AppHandle) {
     if !is_on(&core) || magic.running.load(Ordering::SeqCst) {
         return;
     }
-    if ["menu", "result"].contains(&state(app)) {
+    if ["menu", "result", "offer"].contains(&state(app)) {
         return close(app);
     }
     magic.target.store(windows::front(), Ordering::SeqCst);
@@ -195,6 +256,20 @@ fn tapped(app: &AppHandle) {
         }
         if magic.typed.load(Ordering::Relaxed) == typed { take_focus(&app) } else { close(&app) }
     });
+}
+
+/// The key stays down, so the user wants to say something.
+fn held(app: &AppHandle) {
+    let magic = app.state::<Magic>();
+    if !is_on(app.state::<Arc<Core>>().inner()) || magic.running.load(Ordering::SeqCst) {
+        return;
+    }
+    if !is_panel_in_front(app) {
+        magic.target.store(windows::front(), Ordering::SeqCst);
+    }
+    magic.listening.store(true, Ordering::SeqCst);
+    move_panel(app);
+    start(app, Task::Listen);
 }
 
 fn take_focus(app: &AppHandle) {
@@ -222,6 +297,7 @@ fn left(app: &AppHandle) {
 pub fn close(app: &AppHandle) {
     let magic = app.state::<Magic>();
     magic.stop.notify_waiters();
+    magic.listening.store(false, Ordering::SeqCst);
     if is_panel_in_front(app) {
         windows::to_front(magic.target.load(Ordering::SeqCst));
     }
@@ -244,6 +320,7 @@ pub async fn magic_do(app: AppHandle, task: String, text: String) {
         "reply" => Task::Reply,
         "summary" => Task::Summary,
         "correct" => Task::Correct,
+        "voice" => Task::GetVoice,
         _ => Task::Say(text.trim().to_string()),
     };
     start(&app, task);
@@ -259,11 +336,33 @@ pub async fn magic_copy(app: AppHandle, text: String) -> Result<(), String> {
     copy(&app, &text).await.map_err(|e| e.to_string())
 }
 
-/// The drawer is as high as what it shows, so it never covers more than it has to.
+/// A picture from a chat on the cards.
 #[tauri::command]
-pub async fn magic_height(app: AppHandle, height: f64) {
+pub async fn magic_picture(app: AppHandle, id: u32, large: bool) -> Result<tauri::ipc::Response, String> {
+    let known = app.state::<Magic>().pictures.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned();
+    let address = known.ok_or("That picture is gone")?;
+    let core = app.state::<Arc<Core>>().inner().clone();
+    let picture = crate::beeper::picture(&core, &address, if large { 1200 } else { 320 }).await;
+    picture.map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+/// Opens the app a chat is in.
+#[tauri::command]
+pub async fn magic_open(app: AppHandle, name: String) -> Result<(), String> {
+    let open = move || {
+        let found = open::meant(&name, &open::all(Vec::new(), Vec::new()));
+        if found.is_empty() { bail!("I couldn't find {name}") } else { open::open(&found, None) }
+    };
+    tokio::task::spawn_blocking(open).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    close(&app);
+    Ok(())
+}
+
+/// The drawer is as big as what it shows, so it never covers more than it has to.
+#[tauri::command]
+pub async fn magic_size(app: AppHandle, width: f64, height: f64) {
     let Some(panel) = panel(&app) else { return };
-    let _ = panel.set_size(LogicalSize::new(PANEL_WIDTH, height));
+    let _ = panel.set_size(LogicalSize::new(width.clamp(PANEL_WIDTH, 2.0 * PANEL_WIDTH), height));
     if let Ok(Some(monitor)) = panel.current_monitor() {
         put(&panel, &monitor, height);
     }
@@ -299,13 +398,15 @@ fn start(app: &AppHandle, task: Task) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let magic = app.state::<Magic>();
+        magic.heard.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *magic.steps.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         let done = tokio::select! {
             done = run(&app, &core, task) => Some(done),
             _ = magic.stop.notified() => None,
         };
         match done {
             Some(Ok(note)) => {
-                let stays = note.state == "result";
+                let stays = ["result", "offer"].contains(&note.state);
                 show(&app, note);
                 if !stays {
                     hide_later(&app, Duration::from_secs(6));
@@ -355,19 +456,28 @@ fn hide_later(app: &AppHandle, after: Duration) {
 }
 
 /// Returns the number of this note, to see later if it is still the newest.
-fn show(app: &AppHandle, note: Note) -> u64 {
+fn show(app: &AppHandle, mut note: Note) -> u64 {
     let magic = app.state::<Magic>();
+    dress(&magic, &mut note);
     let shown = magic.shown.fetch_add(1, Ordering::SeqCst) + 1;
     *magic.state.lock().unwrap_or_else(|e| e.into_inner()) = note.state;
     if let Some(panel) = panel(app) {
         // Clicks go through it while there is nothing to click
-        let _ = panel.set_ignore_cursor_events(!["menu", "result"].contains(&note.state));
+        let has_clicks = ["menu", "result", "offer"].contains(&note.state) || !note.parts.is_empty();
+        let _ = panel.set_ignore_cursor_events(!has_clicks);
         if note.state != "closed" {
             let _ = panel.show();
         }
     }
     let _ = app.emit_to(PANEL, "note", note);
     shown
+}
+
+/// Adds what the user said and the steps of it.
+fn dress(magic: &Magic, note: &mut Note) {
+    note.heard = magic.heard.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let steps = magic.steps.lock().unwrap_or_else(|e| e.into_inner());
+    (note.steps, note.parts) = steps.clone();
 }
 
 fn say(app: &AppHandle, state: &'static str, text: &str) {
@@ -420,18 +530,404 @@ async fn wake_up(app: &AppHandle, core: &Core, then: &str) -> Result<()> {
 
 async fn run(app: &AppHandle, core: &Arc<Core>, task: Task) -> Result<Note> {
     let _busy = core.start_asking();
-    let order = match task {
-        Task::Summary => return sum_up(app, core).await,
-        Task::Say(said) if crate::replies::is_question(&said.to_lowercase()) => return answer(app, core, &said).await,
-        Task::Say(said) if said.is_empty() => None,
-        Task::Say(said) => Some(said),
-        Task::Correct => return change(app, core, None).await,
-        Task::Reply => None,
-    };
-    match order {
-        Some(order) => change(app, core, Some(&order)).await,
-        None => write(app, core).await,
+    match task {
+        Task::Reply => write(app, core).await,
+        Task::Summary => sum_up(app, core).await,
+        Task::Correct => change(app, core, None).await,
+        Task::Say(said) => obey(app, core, &said).await,
+        Task::GetVoice => get_voice(app, core).await,
+        Task::Listen => {
+            if VOICE.path(&core.paths).is_none() {
+                app.state::<Magic>().listening.store(false, Ordering::SeqCst);
+                return Ok(Note { state: "offer", ..Default::default() });
+            }
+            let said = hear(app, core).await?;
+            *app.state::<Magic>().heard.lock().unwrap_or_else(|e| e.into_inner()) = said.clone();
+            obey(app, core, &said).await
+        }
     }
+}
+
+/// Does everything the user asked for, however much that is.
+async fn obey(app: &AppHandle, core: &Arc<Core>, said: &str) -> Result<Note> {
+    if said.is_empty() {
+        return write(app, core).await;
+    }
+    let steps = match plan::plan(said) {
+        plan::Plan::Steps(steps) => steps,
+        plan::Plan::Unclear if !core.mind().is_present(&core.paths) => vec![said.to_string()],
+        plan::Plan::Unclear => {
+            say(app, "reading", "Working out what to do");
+            wake_up(app, core, "Working out what to do").await?;
+            let mut written = String::new();
+            core.engine.generate(&plan::ask(said), 900, Some(&plan::shape()), |text| written.push_str(text)).await?;
+            plan::read(&written, said)
+        }
+    };
+    match &steps[..] {
+        [one] => step(app, core, one, "").await,
+        _ => follow(app, core, steps).await,
+    }
+}
+
+/// One step after the other. If one doesn't work, the others still do.
+async fn follow(app: &AppHandle, core: &Arc<Core>, orders: Vec<String>) -> Result<Note> {
+    let magic = app.state::<Magic>();
+    let steps = || magic.steps.lock().unwrap_or_else(|e| e.into_inner());
+    steps().0 = orders.iter().map(|o| Step { text: o.clone(), state: "waiting", ..Default::default() }).collect();
+    let mut opened: Option<String> = None;
+    let mut known = String::new();
+    let mut has_failed = false;
+    for (i, order) in orders.iter().enumerate() {
+        steps().0[i].state = "working";
+        say(app, "reading", "");
+        let order = plan::about(order, opened.as_deref());
+        let before = windows::front();
+        let done = step(app, core, &order, &known).await;
+        let (state, result) = match done {
+            Ok(note) if note.state == "result" => {
+                known.push_str(&format!("{}\n", note.text));
+                let part = Note { steps: Vec::new(), parts: Vec::new(), heard: String::new(), ..note };
+                steps().1.push(part);
+                ("done", String::new())
+            }
+            Ok(note) => {
+                if let Some(names) = note.text.strip_prefix("Opened ") {
+                    opened = Some(names.to_string());
+                    if i + 1 < orders.len() {
+                        settle(app, before).await;
+                    }
+                }
+                ("done", note.text)
+            }
+            Err(error) => {
+                has_failed = true;
+                ("failed", error.to_string())
+            }
+        };
+        let mut steps = steps();
+        steps.0[i].state = state;
+        steps.0[i].result = result;
+    }
+    // Something to read stays, "Opened Chrome" goes away by itself
+    let has_parts = !steps().1.is_empty();
+    let text = steps().1.iter().map(|p| p.text.clone()).collect::<Vec<_>>().join("\n\n");
+    Ok(Note { state: if has_parts || has_failed { "result" } else { "done" }, text, ..Default::default() })
+}
+
+/// Waits for what was just opened, because the next step can be about it.
+async fn settle(app: &AppHandle, before: isize) {
+    let is_new = |front: isize| front != 0 && front != before && !is_panel_in_front(app);
+    for _ in 0..25 {
+        if is_new(windows::front()) {
+            // A page is there before its text is
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            app.state::<Magic>().target.store(windows::front(), Ordering::SeqCst);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+/// `known` is what the steps before found.
+async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Result<Note> {
+    if let Some((what, site)) = orders::to_search(said)
+        && let Some(found) = open::search(&what, &site)
+    {
+        let name = found.name.clone();
+        tokio::task::spawn_blocking(move || open::open(&[found], None)).await??;
+        return Ok(Note { state: "done", text: format!("Opened {name}"), ..Default::default() });
+    }
+    if let Some((what, is_sure)) = orders::to_open(said)
+        && let Some(note) = open_it(app, core, &what, is_sure).await?
+    {
+        return Ok(note);
+    }
+    match orders::order(said) {
+        Order::Reply => write(app, core).await,
+        Order::Summary => sum_up(app, core).await,
+        Order::Correct => change(app, core, None).await,
+        Order::Mails => mails(app, core).await,
+        Order::Chats(network) => chats(app, core, network).await,
+        Order::AskMails => ask_mails(app, core, said).await,
+        Order::AskChats(network) => ask_chats(app, core, network, said).await,
+        Order::Question => answer(app, core, said).await,
+        Order::Write if known.is_empty() => change(app, core, Some(said)).await,
+        Order::Write => {
+            let facts = crate::chat::cut(known.trim(), 2000);
+            change(app, core, Some(&format!("{said}\n\nWhat is known:\n{facts}"))).await
+        }
+    }
+}
+
+/// Opens apps, websites, folders and files. Nothing if there is no such thing and the user may mean something else.
+async fn open_it(app: &AppHandle, core: &Core, said: &str, is_sure: bool) -> Result<Option<Note>> {
+    if is_sure {
+        say(app, "reading", "Looking for it");
+    }
+    let here = app.state::<Magic>().target.load(Ordering::SeqCst);
+    let mut jobs = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for (what, which) in monitors::orders(said) {
+        let mut found = to_open(app, core, &what, is_sure).await?;
+        // One unknown name should not hold up the others
+        let parts = open::parts(&what);
+        if found.is_empty() && is_sure && parts.len() > 1 {
+            for part in parts {
+                let one = to_open(app, core, part, false).await?;
+                if one.is_empty() {
+                    missing.push(part.to_string());
+                }
+                found.extend(one);
+            }
+        }
+        if found.is_empty() {
+            if is_sure {
+                bail!("I couldn't find \"{what}\" on this computer");
+            }
+            return Ok(None);
+        }
+        jobs.push((found, which));
+    }
+    let mut texts = Vec::new();
+    for (found, which) in jobs {
+        let names = found.iter().map(open::short_name).collect::<Vec<_>>().join(" and ");
+        let monitor = which.map(|w| monitors::choose(w, here)).transpose()?;
+        if monitor.is_some() {
+            say(app, "reading", &format!("Opening {names}"));
+        }
+        let not_here =
+            found.iter().filter(|t| open::is_missing(t)).map(open::short_name).collect::<Vec<_>>().join(" and ");
+        let is_moved = tokio::task::spawn_blocking(move || open::open(&found, monitor.as_ref())).await??;
+        texts.push(match (which, is_moved) {
+            (None, _) => format!("Opened {names}"),
+            (_, true) => format!("Opened {names} on that monitor"),
+            (_, false) => format!("Opened {names}, but I couldn't move it to that monitor"),
+        });
+        if !not_here.is_empty() {
+            texts.push(format!("{not_here} isn't installed here, so that is the website"));
+        }
+    }
+    if !missing.is_empty() {
+        texts.push(format!("I couldn't find {}", missing.join(" and ")));
+    }
+    Ok(Some(Note { state: "done", text: texts.join(". "), ..Default::default() }))
+}
+
+/// What the user means with "whatsapp", "my downloads" or "the invoice from Kaveri".
+async fn to_open(app: &AppHandle, core: &Core, what: &str, is_sure: bool) -> Result<Vec<open::Thing>> {
+    let paths = app.path();
+    let known = [paths.desktop_dir(), paths.document_dir(), paths.download_dir(), paths.picture_dir()];
+    let mut places: Vec<std::path::PathBuf> =
+        known.into_iter().chain([paths.video_dir(), paths.audio_dir()]).flatten().collect();
+    places.extend(core.db.folders()?);
+    let files = core.db.stamps()?.into_keys().filter(|p| !p.starts_with("beeper:")).map(Into::into).collect();
+    let said = what.to_string();
+    let mut found = tokio::task::spawn_blocking(move || open::meant(&said, &open::all(places, files))).await?;
+    // No file has that name, but one can be about it
+    let asked: Vec<String> = words(what).into_iter().filter(|w| w.chars().count() > 3).collect();
+    if found.is_empty() && is_sure && asked.len() > 1 {
+        let hits = crate::search::find(core, what).await.unwrap_or_default();
+        let is_about = |hit: &&crate::db::Hit| {
+            let there = words(&format!("{} {}", hit.name, hit.text));
+            !hit.path.starts_with("beeper:") && asked.iter().all(|w| there.contains(w))
+        };
+        found.extend(
+            hits.iter()
+                .find(is_about)
+                .map(|hit| open::Thing { name: hit.name.clone(), place: open::Place::File(hit.path.clone().into()) }),
+        );
+    }
+    Ok(found)
+}
+
+/// Writes down what the user says until they let go of the key.
+async fn hear(app: &AppHandle, core: &Core) -> Result<String> {
+    // The drawer says so once the microphone is really on
+    say(app, "listening", "");
+    if core.engine.chat_state() == State::Off {
+        crate::warm_up(app.state::<Arc<Core>>().inner().clone());
+    }
+    let paths = core.paths.clone();
+    std::thread::spawn(move || voice::get_ready(&paths));
+    let listener = app.clone();
+    let sound = tokio::task::spawn_blocking(move || {
+        let magic = listener.state::<Magic>();
+        voice::record(&magic.listening, |level| {
+            let _ = listener.emit_to(PANEL, "level", level);
+        })
+    });
+    let sound = sound.await??;
+    say(app, "reading", "One moment");
+    let said = voice::write_down(&core.paths, &sound).await?;
+    if said.is_empty() {
+        bail!("I didn't hear anything. Hold right Ctrl while you talk");
+    }
+    Ok(said)
+}
+
+async fn get_voice(app: &AppHandle, core: &Core) -> Result<Note> {
+    let http = reqwest::Client::builder().read_timeout(Duration::from_secs(60)).build()?;
+    let last = AtomicU64::new(u64::MAX);
+    models::download_voice(&http, &core.paths, |done, total| {
+        let percent = done * 100 / total;
+        if last.swap(percent, Ordering::Relaxed) != percent {
+            say(app, "waking", &format!("Getting the voice model, {percent}%"));
+        }
+    })
+    .await?;
+    Ok(Note { state: "done", text: "Ready. Hold right Ctrl and talk".into(), ..Default::default() })
+}
+
+/// The cards of these chats. Their pictures get numbers the drawer can ask for.
+fn cards_of(app: &AppHandle, recent: &[crate::beeper::Recent]) -> Vec<Card> {
+    let magic = app.state::<Magic>();
+    let mut kept = magic.pictures.lock().unwrap_or_else(|e| e.into_inner());
+    // New numbers each time, so the drawer never gets a picture from another chat
+    let mut next = kept.keys().max().map_or(0, |n| n + 1);
+    // An earlier step can still show its own
+    if magic.steps.lock().unwrap_or_else(|e| e.into_inner()).1.is_empty() {
+        kept.clear();
+    }
+    cards::of_chats(recent, |address| {
+        kept.insert(next, address.to_string());
+        next += 1;
+        next - 1
+    })
+}
+
+async fn newest_chats(core: &Core, network: Option<&str>, most: usize) -> Result<Vec<crate::beeper::Recent>> {
+    let known = core.db.networks()?;
+    if known.is_empty() || network.is_some_and(|n| !known.iter().any(|k| k == n)) {
+        let which = network.unwrap_or("your chats");
+        bail!("I can't see {which} yet. Connect Beeper in Local Search first");
+    }
+    core.beeper.refresh().await;
+    core.db.recent_chats(network, most)
+}
+
+/// "Any meetings on WhatsApp today?" gets an answer, and only the chats it came from.
+async fn ask_chats(app: &AppHandle, core: &Core, network: Option<&str>, question: &str) -> Result<Note> {
+    say(app, "reading", "Looking through your chats");
+    let recent = newest_chats(core, network, 40).await?;
+    wake_up(app, core, "Looking through your chats").await?;
+    let mut recent = news::chosen(recent, question, 6500);
+    let mut note = Note { state: "result", title: "Messages", ..Default::default() };
+    if recent.is_empty() {
+        note.text = "Nothing new in the last three days.".into();
+        return Ok(note);
+    }
+    let mut whole = String::new();
+    core.engine
+        .generate(&news::find(&recent, question), 260, None, |text| {
+            whole.push_str(text);
+            note.text = chat::without_citations(&whole);
+            grow(app, &note);
+        })
+        .await?;
+    note.text = chat::without_citations(whole.trim()).replace("**", "");
+    let _ = tokio::time::timeout(Duration::from_secs(4), crate::beeper::add_pictures(core, &mut recent)).await;
+    note.cards = cards::named(cards_of(app, &recent), &whole);
+    Ok(note)
+}
+
+/// The newest messages of all chats that Beeper brings in.
+async fn chats(app: &AppHandle, core: &Core, network: Option<&str>) -> Result<Note> {
+    say(app, "reading", "Looking at your chats");
+    let mut recent = newest_chats(core, network, 6).await?;
+    if recent.is_empty() {
+        return Ok(Note {
+            state: "result",
+            title: "Messages",
+            text: "Nothing new in the last three days.".into(),
+            ..Default::default()
+        });
+    }
+    // Without Beeper open there are no pictures, but all the rest
+    let _ = tokio::time::timeout(Duration::from_secs(4), crate::beeper::add_pictures(core, &mut recent)).await;
+    recent.sort_by_key(|chat| !chat.is_waiting());
+    let mut note = Note { state: "result", title: "Messages", cards: cards_of(app, &recent), ..Default::default() };
+    if !core.mind().is_present(&core.paths) {
+        return Ok(note);
+    }
+    // The cards are there at once, the sentences follow one by one
+    show(app, note.clone());
+    core.engine.warm_chat(&chat::system(core)?).await?;
+    let mut told = String::new();
+    let written = core
+        .engine
+        .generate(&news::chats(&recent), 420, None, |text| {
+            told.push_str(text);
+            cards::fill(&mut note.cards, &told);
+            grow(app, &note);
+        })
+        .await;
+    if let Err(error) = written {
+        eprintln!("No sentences for the chats: {error:#}");
+    }
+    note.text = cards::as_text(&note.cards);
+    Ok(note)
+}
+
+async fn ask_mails(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
+    let inbox = read_inbox(app, 6000).await?;
+    wake_up(app, core, "Looking at your inbox").await?;
+    tell(app, core, "Emails", &news::find_mail(&inbox, question), 260).await
+}
+
+/// The text of the inbox in the browser, so no password is needed.
+async fn read_inbox(app: &AppHandle, most: usize) -> Result<String> {
+    say(app, "reading", "Looking at your inbox");
+    let is_inbox = |title: &str| {
+        let title = title.to_lowercase();
+        title.starts_with("inbox") && title.contains("gmail") || title.contains("outlook") && title.starts_with("mail")
+    };
+    let mut window = windows::find(is_inbox);
+    if window.is_none() {
+        app.opener().open_url("https://mail.google.com/mail/#inbox", None::<&str>)?;
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            window = windows::find(is_inbox);
+            if window.is_some() {
+                break;
+            }
+        }
+    }
+    let window = window.context("I couldn't find your inbox. Sign in to your mail in the browser, then ask again")?;
+    tokio::task::spawn_blocking(move || windows::read_start(window, most)).await?
+}
+
+/// The newest mails.
+async fn mails(app: &AppHandle, core: &Core) -> Result<Note> {
+    let inbox = read_inbox(app, 3200).await?;
+    wake_up(app, core, "Looking at your inbox").await?;
+    let mut note = Note { state: "result", title: "Emails", ..Default::default() };
+    core.engine
+        .generate(&news::mails(&inbox), 320, None, |text| {
+            note.text.push_str(text);
+            note.cards = cards::of_mails(&note.text);
+            if !note.cards.is_empty() {
+                grow(app, &note);
+            }
+        })
+        .await?;
+    if !note.cards.is_empty() {
+        note.text = cards::as_text(&note.cards);
+    }
+    Ok(note)
+}
+
+/// Shows an answer while it is being written.
+async fn tell(app: &AppHandle, core: &Core, title: &'static str, asked: &serde_json::Value, most: u32) -> Result<Note> {
+    let mut note = Note { state: "result", title, ..Default::default() };
+    core.engine
+        .generate(asked, most, None, |text| {
+            note.text.push_str(text);
+            grow(app, &note);
+        })
+        .await?;
+    note.text = note.text.trim().replace("**", "");
+    Ok(note)
 }
 
 /// Two taps, or "Reply" in the drawer.
@@ -444,7 +940,12 @@ async fn write(app: &AppHandle, core: &Arc<Core>) -> Result<Note> {
     };
     wake_up(app, core, "Reading the message").await?;
     let found = || say(app, "writing", "Writing");
-    let (reply, sources) = compose(core, &place.around, &place.selected, found).await?;
+    let (reply, sources) = if place.said.is_empty() {
+        compose(core, &place.around, &place.selected, found).await?
+    } else {
+        found();
+        chat_reply(core, &place.said, place.selected.trim()).await?
+    };
     paste(app, place, reply, false, before, sources).await
 }
 
@@ -459,9 +960,13 @@ async fn change(app: &AppHandle, core: &Arc<Core>, order: Option<&str>) -> Resul
         let Some(order) = order else { bail!("Click into the box with your text, then try again") };
         // Nowhere to put it, so the drawer shows it
         let target = app.state::<Magic>().target.load(Ordering::SeqCst);
-        let page = unseen(app, move || windows::read(target)).await.unwrap_or_default();
-        let (text, sources) = compose(core, &page, order, || say(app, "writing", "Writing")).await?;
-        return Ok(Note { state: "result", title: "Draft", text, sources });
+        let page = unseen(app, move || windows::read(target)).await.unwrap_or(Page::Text(String::new()));
+        say(app, "writing", "Writing");
+        let (text, sources) = match page {
+            Page::Text(text) => compose(core, &text, order, || ()).await?,
+            Page::Chat(said) => chat_reply(core, &said, order).await?,
+        };
+        return Ok(Note { state: "result", title: DRAFT, text, sources, ..Default::default() });
     };
     let selected = place.selected.trim();
     let over_all = selected.is_empty();
@@ -478,8 +983,12 @@ async fn change(app: &AppHandle, core: &Arc<Core>, order: Option<&str>) -> Resul
         let text = rewrite(core, old, order.unwrap_or(CORRECT)).await?;
         return paste(app, place, text, over_all, before, Vec::new()).await;
     }
-    let (reply, sources) =
-        compose(core, &place.around, order.unwrap_or_default(), || say(app, "writing", "Writing")).await?;
+    say(app, "writing", "Writing");
+    let order = order.unwrap_or_default();
+    let (reply, sources) = match place.said.is_empty() {
+        true => compose(core, &place.around, order, || ()).await?,
+        false => chat_reply(core, &place.said, order).await?,
+    };
     paste(app, place, reply, false, before, sources).await
 }
 
@@ -499,21 +1008,13 @@ async fn rewrite(core: &Core, text: &str, order: &str) -> Result<String> {
 async fn sum_up(app: &AppHandle, core: &Core) -> Result<Note> {
     say(app, "reading", "Reading the page");
     let target = app.state::<Magic>().target.load(Ordering::SeqCst);
-    let page = unseen(app, move || windows::read(target)).await?;
-    if words(&page).len() < 5 {
-        bail!("I couldn't find any text there");
-    }
+    let asked = match unseen(app, move || windows::read(target)).await? {
+        Page::Chat(said) => news::talk(&said),
+        Page::Text(page) if words(&page).len() < 5 => bail!("I couldn't find any text there"),
+        Page::Text(page) => summary_of(&page, &core.db.setting("name").unwrap_or_default()),
+    };
     wake_up(app, core, "Reading the page").await?;
-    let name = core.db.setting("name").unwrap_or_default();
-    let mut note = Note { state: "result", title: "Summary", ..Default::default() };
-    core.engine
-        .generate(&summary_of(&page, &name), 260, None, |text| {
-            note.text.push_str(text);
-            grow(app, &note);
-        })
-        .await?;
-    note.text = note.text.trim().replace("**", "");
-    Ok(note)
+    tell(app, core, "Summary", &asked, 260).await
 }
 
 fn summary_of(page: &str, name: &str) -> serde_json::Value {
@@ -580,12 +1081,21 @@ async fn answer(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
     note.text = chat::without_citations(whole.trim());
     note.sources = chat::named_sources(&whole, &prepared.sources).map(|s| s.name.clone()).collect();
     note.sources.dedup();
+    let asked_for = prepared.sources.iter().filter(|s| s.shown);
+    for hit in asked_for.chain(chat::named_sources(&whole, &prepared.sources)) {
+        let page = Shown { name: hit.name.clone(), path: hit.path.clone(), page: hit.page };
+        if !hit.path.starts_with(crate::beeper::PREFIX) && !note.pages.contains(&page) && note.pages.len() < 6 {
+            note.pages.push(page);
+        }
+    }
     Ok(note)
 }
 
 /// A result while it is still being written.
 fn grow(app: &AppHandle, note: &Note) {
     if state(app) == "result" {
+        let mut note = note.clone();
+        dress(&app.state::<Magic>(), &mut note);
         let _ = app.emit_to(PANEL, "note", note);
     } else if !note.text.trim().is_empty() {
         show(app, note.clone());
@@ -649,6 +1159,79 @@ async fn compose(core: &Arc<Core>, around: &str, selected: &str, found: impl Fn(
         return draft(core, &format!("{notes}{}", message.unwrap_or_default())).await;
     }
     Ok((write_out(core, message.as_ref(), notes).await?, Vec::new()))
+}
+
+/// If a file has most of the words that matter in a question.
+async fn is_in_files(core: &Core, question: &str) -> bool {
+    const COMMON: &[&str] = &[
+        "what",
+        "when",
+        "where",
+        "which",
+        "does",
+        "much",
+        "many",
+        "your",
+        "have",
+        "with",
+        "that",
+        "this",
+        "from",
+        "they",
+        "will",
+        "would",
+        "could",
+        "free",
+        "time",
+        "come",
+        "coming",
+        "want",
+        "need",
+        "send",
+        "tell",
+        "know",
+        "about",
+        "today",
+        "tomorrow",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "charge",
+    ];
+    let matters = |w: &String| w.chars().count() > 3 && !COMMON.contains(&w.as_str());
+    let asked: Vec<String> = words(question).into_iter().filter(matters).collect();
+    if asked.len() < 2 || core.db.counts().is_ok_and(|c| c.files == 0) {
+        return false;
+    }
+    let hits = crate::search::find(core, question).await.unwrap_or_default();
+    hits.iter().filter(|h| !h.path.starts_with("beeper:")).take(2).any(|hit| {
+        let there = words(&format!("{} {}", hit.name, hit.text));
+        let found = asked.iter().filter(|w| there.contains(w)).count();
+        found >= 2 && found * 2 >= asked.len()
+    })
+}
+
+/// The user's next message in an open chat, from the last few messages in it.
+async fn chat_reply(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(String, Vec<String>)> {
+    let newest: Vec<&str> = talk::unanswered(said).iter().map(|s| s.text.as_str()).collect();
+    if newest.is_empty() && notes.is_empty() {
+        bail!("You wrote last here. Tell me what to say");
+    }
+    // "How much was the invoice from March" is somewhere in the files, "r u coming" is not
+    let newest = newest.join("\n");
+    if notes.is_empty() && crate::replies::is_question(&newest.to_lowercase()) && is_in_files(core, &newest).await {
+        return draft(core, &format!("Reply to: {newest}")).await;
+    }
+    if chat::is_writing(notes) && words(notes).len() > 4 {
+        return draft(core, &format!("{notes}\n\nIt answers this message: \"{newest}\"")).await;
+    }
+    let mut written = String::new();
+    core.engine.generate(&news::chat_reply(said, notes), 200, None, |text| written.push_str(text)).await?;
+    Ok((written.trim().trim_start_matches("You:").trim().to_string(), Vec::new()))
 }
 
 async fn write_out(core: &Core, message: Option<&Message>, notes: &str) -> Result<String> {
@@ -758,12 +1341,130 @@ mod tests {
                 println!("--- found {:?}", newest_message(&core, &place.around).await.unwrap());
                 let page = windows::read(place.number()).unwrap();
                 let mut summary = String::new();
-                core.engine.generate(&summary_of(&page, ""), 260, None, |t| summary.push_str(t)).await.unwrap();
-                println!("--- {:.1?} summary of {} letters\n{summary}", start.elapsed(), page.len());
-                match compose(&core, &place.around, &place.selected, || {}).await {
+                let asked = match &page {
+                    Page::Text(text) => summary_of(text, ""),
+                    Page::Chat(said) => news::talk(said),
+                };
+                core.engine.generate(&asked, 260, None, |t| summary.push_str(t)).await.unwrap();
+                println!("--- {:.1?} summary\n{summary}", start.elapsed());
+                let reply = match place.said.is_empty() {
+                    true => compose(&core, &place.around, &place.selected, || {}).await,
+                    false => chat_reply(&core, &place.said, "").await,
+                };
+                match reply {
                     Ok((reply, sources)) => println!("--- {:.1?} from {sources:?}\n{reply}", start.elapsed()),
                     Err(error) => println!("--- {error}"),
                 }
+            }
+        });
+        core.engine.shutdown();
+    }
+
+    /// MAGIC_DATA is an index.
+    #[test]
+    #[ignore = "needs the models"]
+    fn long_sentences_are_understood() {
+        let core =
+            Arc::new(Core::new(crate::paths::Paths::new(std::env::var("MAGIC_DATA").unwrap().into(), None)).unwrap());
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            core.engine.warm_chat(&chat::system(&core).unwrap()).await.unwrap();
+            for said in [
+                "i want chrome, vs code and my mails, and whats new on whatsapp",
+                "Reply that I'm coming at 6 and open the calendar",
+                "ok jarvis so I need spotify open and also discord, tell me if anyone said anything about a meeting, then the lease, when does it end, and write Dev a message that the shelves are fine",
+                "yes that works, and I'll check my mail on the way",
+                "tell Meera to open the gate and find the keys",
+                "chrome on my second monitor, whatsapp on the laptop, summarize this page, any new mails, google the weather, open downloads, open bluetooth settings and then fix my text",
+            ] {
+                let start = std::time::Instant::now();
+                let plan = plan::plan(said);
+                let steps = match plan {
+                    plan::Plan::Steps(steps) => steps,
+                    plan::Plan::Unclear => {
+                        let mut written = String::new();
+                        let write = |text: &str| written.push_str(text);
+                        core.engine.generate(&plan::ask(said), 900, Some(&plan::shape()), write).await.unwrap();
+                        plan::read(&written, said)
+                    }
+                };
+                println!("### {said}\n{:.1?}", start.elapsed());
+                for step in steps {
+                    let open = orders::to_search(&step).map(|s| format!("{s:?}")).or(orders::to_open(&step).map(|o| format!("{o:?}")));
+                    println!("  - {step} => {}", open.unwrap_or_else(|| format!("{:?}", orders::order(&step))));
+                }
+            }
+            let recent = || {
+                let recent = crate::beeper::Recent::made_up;
+                vec![
+                    recent("Cricket", &["Dev: match moved to sunday", "Sana: who has the bat"]),
+                    recent("Think tank", &["Tara: sent the photos", "Kabir: is there a meet today?", "Tara: idk maybe at 8 ask Ravi"]),
+                    recent("Family", &["Uncle: good morning", "Aunt: nice video"]),
+                    recent("Ravi", &["Ravi: gmeet at 8:30 ok?", "You: ok"]),
+                ]
+            };
+            for question in ["Any speculated meetings on WhatsApp today?", "did anyone ask me for money?"] {
+                let start = std::time::Instant::now();
+                let mut written = String::new();
+                let asked = news::find(&news::chosen(recent(), question, 6500), question);
+                core.engine.generate(&asked, 260, None, |text| written.push_str(text)).await.unwrap();
+                println!("### {question}\n{:.1?} {written}", start.elapsed());
+            }
+        });
+        core.engine.shutdown();
+    }
+
+    /// MAGIC_DATA is an index.
+    #[test]
+    #[ignore = "needs the models"]
+    fn chats_are_understood() {
+        let core =
+            Arc::new(Core::new(crate::paths::Paths::new(std::env::var("MAGIC_DATA").unwrap().into(), None)).unwrap());
+        let said = |chat: &str| -> Vec<Said> {
+            let line = |l: &str| Said { is_user: l.starts_with("You: "), text: l.split_once(": ").unwrap().1.into() };
+            chat.lines().map(line).collect()
+        };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            core.engine.warm_chat(&chat::system(&core).unwrap()).await.unwrap();
+            for (chat, notes) in [
+                ("Them: u coming to practice\nYou: nah not today\nThem: y", ""),
+                ("You: got my marks\nThem: oh nice\nThem: wbu happy with it?", ""),
+                ("Them: bro r u still up\nThem: need the maths notes rn", ""),
+                ("Them: k ill be there at 6\nThem: ty for waiting", ""),
+                ("Them: idk what to get mom for her bday\nThem: any idea", ""),
+                ("Them: kal aa raha hai kya", ""),
+                ("Them: wyd", ""),
+                ("Them: ravi wanted to play\nThem: yes!! what time sunday and do i bring the bat", ""),
+                ("Them: hey what is the monthly rent for ur indiranagar office", ""),
+                ("Them: how much did you charge us for gst filing on FB-1041", ""),
+                ("Them: when does the office lease end and are u free monday", ""),
+                ("Them: can u send the notes tmrw", "yes after school"),
+                ("Them: party on saturday, u in?", "tell them no family dinner"),
+                ("Them: party on saturday, u in?", "Tell them yes, but I'll be late."),
+            ] {
+                let start = std::time::Instant::now();
+                let written = chat_reply(&core, &said(chat), notes).await.unwrap().0;
+                println!("### {} | {notes}\n{:.1?} {written}", chat.replace('\n', " / "), start.elapsed());
+            }
+            let recent = crate::beeper::Recent::made_up;
+            let group = "Them: Tara the bus leaves at 6:40 not 7\nThem: Dev whyyy\nYou: ok ill tell the others\n\
+                         Them: Tara also bring 200 for lunch\nThem: Dev u paying for me?";
+            let inbox = "Inbox\nPrimary\nPromotions\nMeera Pillai\nLift on Thursday\n-\nHi, the mechanic comes on Thursday at 11. \
+                         Can someone be there?\n7:41 pm\nCity Library\nBook due\n-\nYour book is due back on 28 December\n6:02 pm\n\
+                         Shoe Store\n40% off everything\n-\nOnly this weekend, shop the sale\n5:30 pm\nDev Shah\nRe: Shelves\n-\n\
+                         Sounds good, see you then!\n2:15 pm";
+            for asked in [
+                news::talk(&said(group)),
+                news::chats(&[
+                    recent("Bus trip", &["Tara: bus leaves at 6:40 not 7", "You: ok", "Tara: bring 200 for lunch"]),
+                    recent("Meera Pillai", &["You: is the lift working", "Meera Pillai: not yet, mechanic comes thursday"]),
+                    recent("Dev", &["Dev: u up", "Dev: need the maths notes rn"]),
+                    recent("Class group", &["Sana: exam moved to monday", "Ravi: finally", "Sana: hall 3"]),
+                ]),
+                news::mails(inbox),
+            ] {
+                let (start, mut told) = (std::time::Instant::now(), String::new());
+                core.engine.generate(&asked, 320, None, |t| told.push_str(t)).await.unwrap();
+                println!("=== {:.1?}\n{told}", start.elapsed());
             }
         });
         core.engine.shutdown();

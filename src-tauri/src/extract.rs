@@ -175,9 +175,13 @@ pub fn opening(path: &Path, sections: &[Section]) -> String {
 }
 
 fn open_image(path: &Path) -> Result<DynamicImage> {
+    decode_image(image::ImageReader::open(path)?)
+}
+
+fn decode_image<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<R>) -> Result<DynamicImage> {
     use image::ImageDecoder;
     let damaged = "The picture is damaged";
-    let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder().ok().context(damaged)?;
+    let mut decoder = reader.with_guessed_format()?.into_decoder().ok().context(damaged)?;
     // Phone photos are often stored sideways with a rotation note
     if decoder.total_bytes() > 512 * 1024 * 1024 {
         bail!("The picture is too large");
@@ -474,6 +478,16 @@ pub fn page_picture(path: &Path, page: Option<u32>, longest: u32, library: &Path
         }
         _ => bail!("This file has no picture"),
     };
+    as_jpeg(image)
+}
+
+/// A picture that came as bytes, as a JPEG that is not longer than `longest`.
+pub fn smaller_picture(bytes: &[u8], longest: u32) -> Result<Vec<u8>> {
+    let image = decode_image(image::ImageReader::new(std::io::Cursor::new(bytes)))?;
+    as_jpeg(if image.width().max(image.height()) > longest { image.thumbnail(longest, longest) } else { image })
+}
+
+fn as_jpeg(image: DynamicImage) -> Result<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(on_white(image)).write_to(&mut out, image::ImageFormat::Jpeg)?;
     Ok(out.into_inner())
