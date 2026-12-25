@@ -601,7 +601,15 @@ pub fn run() {
             use_mind,
             save_name,
             set_magic,
-            set_at_login
+            set_at_login,
+            #[cfg(windows)]
+            magic::magic_do,
+            #[cfg(windows)]
+            magic::magic_close,
+            #[cfg(windows)]
+            magic::magic_copy,
+            #[cfg(windows)]
+            magic::magic_height
         ])
         .build(tauri::generate_context!())
         .expect("the app could not start")

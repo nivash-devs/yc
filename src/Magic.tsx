@@ -65,6 +65,10 @@ export default function Magic({ status, onChange, onError }: Props) {
       )}
 
       <ul className="tips">
+        <li>
+          Tap right <kbd>Ctrl</kbd> once and a small drawer comes in from the left. Tell it what to write, or let it
+          sum up the page or fix your text.
+        </li>
         <li>Type a few words first and select them, like “yes but at 8”, and the reply says that.</li>
         <li>If you type or switch windows while it writes, it stays out of your way.</li>
         <li>It only looks at your screen when you tap, and it never sends anything.</li>

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "pill",
-  "description": "The Magic Reply note only listens",
-  "windows": ["pill"],
+  "identifier": "panel",
+  "description": "The Magic Reply drawer only listens and asks the app",
+  "windows": ["panel"],
   "platforms": ["windows"],
   "permissions": ["core:event:default"]
 }

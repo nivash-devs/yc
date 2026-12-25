@@ -1,5 +1,5 @@
 //! Everything Magic Reply needs from Windows: the shortcut, the text around the box, and typing into it.
-use super::taps::Taps;
+use super::taps::{Tap, Taps};
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, RgbaImage};
 use std::cell::RefCell;
@@ -19,8 +19,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
-    VK_V,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A,
+    VK_CONTROL, VK_V,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD,
@@ -28,7 +28,8 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowRect, HWND_MESSAGE,
-    MSG, OBJID_CLIENT, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WNDCLASSW,
+    MSG, OBJID_CLIENT, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, SetForegroundWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_INPUT, WNDCLASSW,
 };
 use windows::core::{Interface, w};
 
@@ -38,20 +39,23 @@ const ENOUGH_BELOW: usize = 900;
 /// What is found is kept whole up to here, so a long mail is not cut in the middle
 const LONGEST: usize = 14000;
 const LONGEST_BELOW: usize = 9000;
+/// How much of a page a summary is made from
+const PAGE: usize = 6000;
+/// A key no keyboard has. Windows lets an app come to the front after a key press.
+const NO_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// Huge pages can take ages to walk through
 const PATIENCE: Duration = Duration::from_millis(2500);
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Area {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
+/// Where a box starts and ends on the screen, from the top.
+#[derive(Clone, Copy, Default)]
+struct Area {
+    top: i32,
+    bottom: i32,
 }
 
 impl From<RECT> for Area {
     fn from(r: RECT) -> Self {
-        Self { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+        Self { top: r.top, bottom: r.bottom }
     }
 }
 
@@ -59,9 +63,10 @@ impl From<RECT> for Area {
 pub struct Place {
     window: HWND,
     element: IUIAutomationElement,
-    pub area: Area,
     /// Text the user selected in it, as notes for the reply
     pub selected: String,
+    /// All that stands in it
+    pub written: String,
     /// What stands around it, in reading order
     pub around: String,
 }
@@ -70,7 +75,7 @@ pub struct Place {
 unsafe impl Send for Place {}
 
 pub enum Key {
-    Asked,
+    Tapped(Tap),
     Other,
 }
 
@@ -115,8 +120,8 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
                 if is_down {
                     on_key(Key::Other);
                 }
-            } else if taps.key(is_down, at) {
-                on_key(Key::Asked);
+            } else if let Some(tap) = taps.key(is_down, at) {
+                on_key(Key::Tapped(tap));
             }
         });
     }
@@ -134,7 +139,7 @@ unsafe fn key_of(handle: HRAWINPUT) -> Option<(bool, bool)> {
     }
     let key = unsafe { input.data.keyboard };
     // 255 stands for half of a key that comes in two parts
-    if key.VKey == 255 {
+    if key.VKey == 255 || key.VKey == NO_KEY.0 {
         return None;
     }
     let is_right_ctrl = key.VKey == VK_CONTROL.0 && key.Flags as u32 & RI_KEY_E0 != 0;
@@ -151,16 +156,48 @@ fn automation() -> Result<IUIAutomation> {
     }
 }
 
-/// The window in front, for a note when there is no box.
-pub fn front_area() -> Area {
-    let mut area = RECT::default();
-    let _ = unsafe { GetWindowRect(GetForegroundWindow(), &mut area) };
-    // Low in its middle
-    let low = area.bottom - (area.bottom - area.top) / 5;
-    Area { top: low, bottom: low, ..area.into() }
+/// The window in front, as a number that can go to other threads.
+pub fn front() -> isize {
+    unsafe { GetForegroundWindow() }.0 as isize
 }
 
-pub fn look() -> Result<Place> {
+pub fn to_front(window: isize) -> bool {
+    let window = HWND(window as _);
+    unsafe {
+        if SetForegroundWindow(window).as_bool() {
+            return true;
+        }
+        press(&[(NO_KEY, true), (NO_KEY, false)]);
+        SetForegroundWindow(window).as_bool()
+    }
+}
+
+/// The middle of a window.
+pub fn middle(window: isize) -> (i32, i32) {
+    let mut area = RECT::default();
+    let _ = unsafe { GetWindowRect(HWND(window as _), &mut area) };
+    ((area.left + area.right) / 2, (area.top + area.bottom) / 2)
+}
+
+/// Presses keys and lets go of them, in this order.
+fn press(keys: &[(VIRTUAL_KEY, bool)]) -> bool {
+    let keys: Vec<INPUT> = keys
+        .iter()
+        .map(|(key, is_down)| {
+            let flags = if *is_down { KEYBD_EVENT_FLAGS::default() } else { KEYEVENTF_KEYUP };
+            let ki = KEYBDINPUT { wVk: *key, dwFlags: flags, ..Default::default() };
+            INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
+        })
+        .collect();
+    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+}
+
+fn press_ctrl(key: VIRTUAL_KEY) -> bool {
+    press(&[(VK_CONTROL, true), (key, true), (key, false), (VK_CONTROL, false)])
+}
+
+/// The box the user is in, if there is one.
+pub fn look() -> Result<Option<Place>> {
     let automation = automation()?;
     let window = unsafe { GetForegroundWindow() };
     // Browsers only describe their pages once someone asks, so the first try can come too early
@@ -177,22 +214,30 @@ pub fn look() -> Result<Place> {
             wake(&automation, window, &element);
         }
         if start.elapsed() > Duration::from_millis(3500) {
-            bail!("Click into the box where the reply should go, then try again");
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(150));
     };
-    place(&automation, window, element)
+    place(&automation, window, element).map(Some)
 }
 
 fn place(automation: &IUIAutomation, window: HWND, element: IUIAutomationElement) -> Result<Place> {
     let area: Area = unsafe { element.CurrentBoundingRectangle() }.unwrap_or_default().into();
     let selected = selection(&element).unwrap_or_default();
+    let written = written(&element).unwrap_or_default();
     let mut around = text_around(automation, &element).unwrap_or_default();
     if around.trim().chars().count() < 20 {
         // Some apps draw their own text, so read it off the screen like a person would
         around = text_on_screen(window, area).unwrap_or_default();
     }
-    Ok(Place { window, element, area, selected, around })
+    Ok(Place { window, element, selected, written, around })
+}
+
+#[cfg(test)]
+impl Place {
+    pub fn number(&self) -> isize {
+        self.window.0 as isize
+    }
 }
 
 /// The last box in a window, without it being in front.
@@ -270,6 +315,63 @@ fn selection(element: &IUIAutomationElement) -> Option<String> {
         }
         Some(parts.GetElement(0).ok()?.GetText(4000).ok()?.display().to_string())
     }
+}
+
+fn written(element: &IUIAutomationElement) -> Option<String> {
+    unsafe {
+        if let Some(text) = text_pattern(element) {
+            return Some(text.DocumentRange().ok()?.GetText(6000).ok()?.display().to_string());
+        }
+        let value: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+        Some(value.CurrentValue().ok()?.display().to_string())
+    }
+}
+
+/// What a window shows, or only what is selected in it. It does not have to be in front.
+pub fn read(window: isize) -> Result<String> {
+    let automation = automation()?;
+    let window = HWND(window as _);
+    let start = Instant::now();
+    unsafe {
+        let top = automation.ElementFromHandle(window)?;
+        let names = automation.CreateCacheRequest()?;
+        names.AddProperty(UIA_NamePropertyId)?;
+        let kind = |id: i32| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(id));
+        let (is_text, is_page) = (kind(UIA_TextControlTypeId.0)?, kind(UIA_DocumentControlTypeId.0)?);
+        while start.elapsed() < PATIENCE {
+            if let Ok(page) = top.FindFirst(TreeScope_Subtree, &is_page) {
+                if let Some(selected) = selection(&page).filter(|s| s.split_whitespace().count() > 3) {
+                    return Ok(selected);
+                }
+                let text = texts(&page, &is_text, &names).unwrap_or_default();
+                if text.len() > 200 {
+                    return Ok(main_part(&text));
+                }
+            }
+            wake(&automation, window, &top);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let text = texts(&top, &is_text, &names).unwrap_or_default();
+        if text.len() > 200 {
+            return Ok(main_part(&text));
+        }
+    }
+    text_on_screen(window, Area::default()).map(|text| main_part(&text))
+}
+
+/// A long page without its menus and buttons, which are only a word or two. On a short one they can be names.
+fn main_part(text: &str) -> String {
+    let long: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() > 2).collect();
+    let long = long.join("\n");
+    let text = if long.len() > 1500 { long } else { text.trim().to_string() };
+    let count = text.chars().count();
+    if count <= PAGE {
+        return text;
+    }
+    // What a page is about stands at the start, the newest messages of a chat at the end
+    let start: String = text.chars().take(PAGE / 2).collect();
+    let end: String = text.chars().skip(count - PAGE / 2).collect();
+    format!("{start}\n...\n{end}")
 }
 
 /// Starts at the box and goes outwards, so what is closest to it comes first.
@@ -417,7 +519,8 @@ fn picture(area: RECT) -> Result<DynamicImage> {
 }
 
 /// Pastes what was copied, but only if the user is still in the same box. False if they moved on.
-pub fn paste_into(place: &Place) -> bool {
+/// With `over_all` it replaces everything in the box.
+pub fn paste_into(place: &Place, over_all: bool) -> bool {
     let is_same = || unsafe {
         let automation = automation().ok()?;
         let focused = automation.GetFocusedElement().ok()?;
@@ -427,14 +530,16 @@ pub fn paste_into(place: &Place) -> bool {
     if is_same() != Some(true) {
         return false;
     }
-    let press = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() } },
-    };
-    let down = KEYBD_EVENT_FLAGS::default();
-    let keys =
-        [press(VK_CONTROL, down), press(VK_V, down), press(VK_V, KEYEVENTF_KEYUP), press(VK_CONTROL, KEYEVENTF_KEYUP)];
-    unsafe { SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32 }
+    if over_all {
+        press_ctrl(VK_A);
+        std::thread::sleep(Duration::from_millis(150));
+        // Some apps select more than the box, and that must not be replaced
+        let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        if selection(&place.element).is_none_or(|s| letters(&s) != letters(&place.written)) {
+            return false;
+        }
+    }
+    press_ctrl(VK_V)
 }
 
 #[cfg(test)]
@@ -453,8 +558,9 @@ mod tests {
                 }
             }
             match look() {
-                Ok(place) => {
-                    println!("{:.1?} box {:?}, {} letters around", start.elapsed(), place.area, place.around.len())
+                Ok(None) => println!("{:.1?} no box", start.elapsed()),
+                Ok(Some(place)) => {
+                    println!("{:.1?} box, {} letters around", start.elapsed(), place.around.len())
                 }
                 Err(error) => println!("{:.1?} {error}", start.elapsed()),
             }

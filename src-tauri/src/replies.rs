@@ -211,7 +211,7 @@ fn asks(sentence: &str) -> bool {
     is_question(&text) || signs.iter().any(|s| text.contains(s))
 }
 
-fn is_question(lower: &str) -> bool {
+pub fn is_question(lower: &str) -> bool {
     let starts = ["what", "whats", "what's", "when", "who", "how", "where", "which", "why", "does", "did", "is"];
     let first = lower.split_whitespace().find(|w| !["and", "also", "so", "but"].contains(w));
     lower.contains('?') || first.is_some_and(|w| starts.contains(&w))

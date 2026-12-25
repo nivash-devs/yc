@@ -508,7 +508,7 @@ pub fn is_writing(message: &str) -> bool {
 }
 
 /// A short order to change the text before it, like "make it shorter" or "more formal please".
-fn changes_text(message: &str) -> bool {
+pub fn changes_text(message: &str) -> bool {
     const HOW: &[&str] = &[
         "shorter",
         "shorten",

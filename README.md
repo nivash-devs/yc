@@ -22,6 +22,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 |---|---|---|
 | Open it from anywhere | `Ctrl Shift Space` | `Cmd Shift Space` |
 | Write a reply where the cursor is | right `Ctrl` twice | not yet |
+| Open the drawer to say what to write, sum up a page or fix your text | right `Ctrl` once | not yet |
 | Draft a reply to the message you copied | `Ctrl Alt R` | `Cmd Option R` |
 
 It never sends anything by itself.

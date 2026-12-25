@@ -5,10 +5,10 @@ import "@fontsource-variable/newsreader/opsz.css"
 import "./styles.css"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import App from "./App"
-import Pill from "./Pill"
+import Drawer from "./Drawer"
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    {getCurrentWindow().label === "pill" ? <Pill /> : <App />}
+    {getCurrentWindow().label === "panel" ? <Drawer /> : <App />}
   </StrictMode>,
 )
