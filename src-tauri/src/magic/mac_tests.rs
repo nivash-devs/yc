@@ -25,7 +25,14 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
             println!("{what} after {:.1?}", start.elapsed());
             return found;
         }
-        assert!(start.elapsed() < Duration::from_secs(40), "{what} never came");
+        if start.elapsed() > Duration::from_secs(40) {
+            let app = Element::app(mac::front_app().unwrap_or(1));
+            let it = app.element("AXFocusedUIElement");
+            let about = it.as_ref().map(|e| (e.text("AXRole"), can_write(e), e.can_set("AXValue"), is_in_page(e)));
+            println!("in focus {about:?}, asked {}", app.is("AXEnhancedUserInterface"));
+            println!("the page {:?}", system::snapshot(front()).map(|s| s.view.text(0..s.view.0.len())));
+            panic!("{what} never came");
+        }
         std::thread::sleep(Duration::from_millis(300));
     }
 }

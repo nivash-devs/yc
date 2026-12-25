@@ -50,11 +50,14 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --lib --tests --no-fail-fast 2>&1 | tee tries/tests.txt | tail -40
       - name: The app
         if: always()
-        run: npm run tauri build -- --debug --bundles app,dmg 2>&1 | tee tries/build.txt | tail -5
+        run: |
+          make() { npm run tauri build -- --debug --bundles app,dmg 2>&1 | tee -a tries/build.txt | tail -5; }
+          set -o pipefail
+          make || (sleep 20 && make)
       - name: The models
-        # Left out of a quick try
-        if: always() && !contains(github.event.head_commit.message, 'quick')
-        run: cargo run --example check --manifest-path src-tauri/Cargo.toml -- testdata 1/20 fast 2>&1 | tee tries/answers.txt | tail -20
+        # A quick try asks one question
+        if: always()
+        run: cargo run --example check --manifest-path src-tauri/Cargo.toml -- testdata ${{ contains(github.event.head_commit.message, 'quick') && '1/400' || '1/20' }} fast 2>&1 | tee tries/answers.txt | tail -20
       - name: Tries
         if: always()
         timeout-minutes: 20

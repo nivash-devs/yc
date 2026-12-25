@@ -73,16 +73,24 @@ const ASKED: &[&str] = &[
     "AXChildren",
 ];
 
-/// Browsers and apps made like web pages only describe a page once someone asks for it.
-pub fn wake(app: &Element, name: &str) {
-    if app.turn_on("AXManualAccessibility") {
-        return;
-    }
+/// Browsers and apps made like web pages only describe a page once someone asks for it. True while a browser is still
+/// getting ready for it.
+pub fn wake(app: &Element, process: i32, name: &str) -> bool {
     const LIKE_CHROME: &[&str] =
         &["Google Chrome", "Brave Browser", "Microsoft Edge", "Arc", "Vivaldi", "Opera", "Chromium"];
-    if LIKE_CHROME.iter().any(|n| name.starts_with(n)) {
-        app.turn_on("AXEnhancedUserInterface");
+    static ASKED: Mutex<Vec<(i32, Instant)>> = Mutex::new(Vec::new());
+    if !LIKE_CHROME.iter().any(|n| name.starts_with(n)) {
+        app.turn_on("AXManualAccessibility");
+        return false;
     }
+    // A browser waits two seconds before it does it, and starts to wait again each time it is asked
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, at)) = asked.iter().find(|(p, _)| *p == process) {
+        return at.elapsed() < Duration::from_secs(8);
+    }
+    asked.push((process, Instant::now()));
+    app.turn_on("AXEnhancedUserInterface");
+    true
 }
 
 /// Everything in a window, also while it is behind others.
@@ -94,17 +102,21 @@ pub fn snapshot(window: isize) -> Result<Snapshot> {
     let start = Instant::now();
     let listed = mac::listed_window(window as u32).context("That window is gone")?;
     let app = Element::app(listed.process);
-    wake(&app, &listed.app);
+    let is_waking = wake(&app, listed.process, &listed.app);
+    let most = Duration::from_secs(if is_waking { 8 } else { 3 });
     let names = Names::new(ASKED);
     loop {
         if let Some(top) = mac::window(window as u32) {
-            let top = page_of(&top, 0).unwrap_or(top);
+            let page = page_of(&top, 0);
+            // Until then a browser only shows its own buttons
+            let is_ready = page.is_some() || !is_waking;
+            let top = page.unwrap_or(top);
             let mut snapshot = Snapshot { view: View::default(), scale: 1.0, elements: Vec::new() };
-            collect(&top, 0, &names, start, &mut snapshot);
-            if snapshot.view.0.len() > FEW || start.elapsed() > Duration::from_secs(3) {
+            collect(&top, 0, &names, Instant::now(), &mut snapshot);
+            if is_ready && snapshot.view.0.len() > FEW || start.elapsed() > most {
                 return Ok(snapshot);
             }
-        } else if start.elapsed() > Duration::from_secs(3) {
+        } else if start.elapsed() > most {
             bail!("That window could not be read");
         }
         std::thread::sleep(Duration::from_millis(250));

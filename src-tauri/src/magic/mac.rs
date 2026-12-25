@@ -160,6 +160,7 @@ pub fn look() -> Result<Option<Place>> {
     }
     let start = Instant::now();
     let (window, element) = loop {
+        let is_waking = wake_front();
         if let Some((window, element)) = focused() {
             if element.text("AXSubrole") == "AXSecureTextField" {
                 bail!("This looks like a password box, so I stay out of it");
@@ -169,7 +170,7 @@ pub fn look() -> Result<Option<Place>> {
             }
         }
         // Browsers only describe their pages once someone asks, so the first try can come too early
-        if start.elapsed() > Duration::from_millis(3500) {
+        if start.elapsed() > Duration::from_millis(if is_waking { 8000 } else { 3500 }) {
             return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -183,10 +184,12 @@ fn focused() -> Option<(isize, Element)> {
         return None;
     }
     let app = Element::app(process);
-    let window = front();
-    let name = mac::listed_window(window as u32).map(|w| w.app).unwrap_or_default();
-    system::wake(&app, &name);
-    Some((window, app.element("AXFocusedUIElement")?))
+    Some((front(), app.element("AXFocusedUIElement")?))
+}
+
+fn wake_front() -> bool {
+    let Some(window) = mac::listed_window(front() as u32) else { return false };
+    window.process != std::process::id() as i32 && system::wake(&Element::app(window.process), window.process, &window.app)
 }
 
 fn can_write(element: &Element) -> bool {

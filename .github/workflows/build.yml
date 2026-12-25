@@ -42,7 +42,9 @@ jobs:
           $ocr = Get-WindowsCapability -Online -Name 'Language.OCR*en-US*'
           if ($ocr.State -ne 'Installed') { $ocr | Add-WindowsCapability -Online }
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --tests --no-fail-fast
-      - run: npm run tauri build
+      # The tool for disk images on a Mac is busy at times
+      - run: npm run tauri build || (sleep 20 && npm run tauri build)
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: ardent-${{ runner.os }}
