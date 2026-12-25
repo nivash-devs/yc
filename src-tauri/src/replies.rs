@@ -96,6 +96,29 @@ impl Open {
         self.facts = (self.gaps.is_empty() || kept.iter().any(|k| asks(k))).then(|| kept.join(" "));
     }
 
+    /// News, thanks and the like. There is nothing to look up, but it still deserves a reply.
+    pub fn asks_nothing(&self) -> bool {
+        self.gaps.is_empty() && self.facts.as_ref().is_some_and(|f| !sentences(f).into_iter().any(wants_answer))
+    }
+
+    /// The reply to news. What the user will do is not for the model to say.
+    pub fn react(&self, answer: &str) -> String {
+        const PROMISES: &[&str] = &["i'll ", "i will ", "we'll ", "we will ", "i can ", "we can ", "i have ", "i've "];
+        const HARMLESS: &[&str] = &["keep an eye", "look out", "look forward", "wait", "be waiting"];
+        let answer = answer.trim().replace('\u{2019}', "'");
+        let is_fine = |sentence: &&str| {
+            let said = sentence.to_lowercase();
+            !PROMISES.iter().any(|p| said.contains(p)) || HARMLESS.iter().any(|h| said.contains(h))
+        };
+        let kept: Vec<&str> = sentences(&answer).into_iter().filter(is_fine).collect();
+        let kept = kept.join(" ");
+        if self.is_only_greeting(&kept) { format!("{} thank you for letting me know.", self.greeting()) } else { kept }
+    }
+
+    pub fn is_only_greeting(&self, answer: &str) -> bool {
+        answer.split_whitespace().count() <= self.greeting().split_whitespace().count()
+    }
+
     pub fn greeting(&self) -> String {
         let first = self.name.as_deref().and_then(|n| n.split_whitespace().next());
         match first.filter(|n| n.chars().all(char::is_alphabetic) && *n != "Someone") {
@@ -168,16 +191,30 @@ fn is_name(text: &str) -> bool {
         && words.all(|w| w.starts_with(char::is_uppercase) && w.chars().all(char::is_alphabetic))
 }
 
+/// "Please keep an eye on your inbox" needs no answer, "please send the invoice" does.
+fn wants_answer(sentence: &str) -> bool {
+    const WANTED: &[&str] =
+        &["send", "share", "confirm", "tell", "remind", "reply", "answer", "give", "provide", "let"];
+    let text = sentence.to_lowercase();
+    let words: Vec<&str> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).collect();
+    let wanted = |at: usize| words.get(at).is_some_and(|w| WANTED.contains(w));
+    let asked = words.iter().position(|w| ["please", "pls", "plz", "kindly"].contains(w));
+    wanted(0)
+        || asked.is_some_and(|at| wanted(at + 1))
+        || ["let me know", "let us know", "tell me", "waiting"].iter().any(|s| text.contains(s))
+        || is_question(&text)
+}
+
 fn asks(sentence: &str) -> bool {
     let signs = ["let me know", "tell me", "please", "share", "confirm", "remind"];
-    let starts = ["what", "whats", "what's", "when", "who", "how", "where", "which", "why", "does", "did", "is"];
     let text = sentence.to_lowercase();
-    text.contains('?')
-        || signs.iter().any(|s| text.contains(s))
-        || text
-            .split_whitespace()
-            .find(|w| !["and", "also", "so", "but"].contains(w))
-            .is_some_and(|w| starts.contains(&w))
+    is_question(&text) || signs.iter().any(|s| text.contains(s))
+}
+
+fn is_question(lower: &str) -> bool {
+    let starts = ["what", "whats", "what's", "when", "who", "how", "where", "which", "why", "does", "did", "is"];
+    let first = lower.split_whitespace().find(|w| !["and", "also", "so", "but"].contains(w));
+    lower.contains('?') || first.is_some_and(|w| starts.contains(&w))
 }
 
 /// The answer to a question only the user can decide, with a gap where the decision goes.
@@ -495,6 +532,33 @@ mod tests {
             open.drop_unknown("Tax Invoice FB-1041, total 84,960");
             assert_eq!(open.facts.as_deref(), Some(left));
             assert!(open.gaps[0].starts_with("For FB-7777 it is [not found]"));
+        }
+    }
+
+    #[test]
+    fn news_gets_a_reply_too() {
+        let news = "Hey Arvind,\nAll places are taken, so we can't confirm yours yet.\nYou don't need to do anything.\n\
+                    We'll email you as soon as we know more.\nPlease keep an eye on your inbox.\nThanks,\nLena";
+        let open = Open::new(news, false);
+        assert!(open.asks_nothing());
+        assert_eq!(open.greeting(), "Hi Lena,");
+        assert!(open.is_only_greeting("Hi Lena,"));
+        assert_eq!(open.react("Hi Lena,"), "Hi Lena, thank you for letting me know.");
+        let fine = "Hi Lena, thank you for the update. I'll keep an eye on my inbox.";
+        assert_eq!(open.react(fine), fine);
+        assert_eq!(
+            open.react("Hi Lena, thanks for telling me. I'll take the stairs."),
+            "Hi Lena, thanks for telling me."
+        );
+        for asked in [
+            "What is the rent?",
+            "whats the total on FB-1041",
+            "Please send me the invoice number",
+            "let me know the rent",
+            "still waiting on the logo",
+            "The mail came. Can we meet at 5?",
+        ] {
+            assert!(!Open::new(asked, false).asks_nothing(), "{asked}");
         }
     }
 
