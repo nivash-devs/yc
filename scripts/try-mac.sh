@@ -47,7 +47,9 @@ if [[ -x "$app" ]]; then
   open -a "Google Chrome" src-tauri/tests/pages/mail.html; sleep 3
   MAGIC_PRESS=once tests press_the_key > /dev/null 2>&1; sleep 2; shot drawer
   osascript -e 'tell application "System Events" to key code 53'; sleep 1
-  MAGIC_PRESS=twice tests press_the_key > /dev/null 2>&1; sleep 4; shot reply-1; sleep 40; shot reply-2
+  MAGIC_PRESS=twice tests press_the_key > /dev/null 2>&1; sleep 4; shot reply-1
+  # There is no graphics chip here, so it takes its time
+  for at in 2 3 4 5; do sleep 40; shot "reply-$at"; done
   kill -0 $running && echo "app: runs" | tee -a "$out/summary.txt" || echo "app: closed by itself" | tee -a "$out/summary.txt"
   kill $running
 fi
