@@ -56,7 +56,7 @@ h2 { font-size: clamp(38px, 5vw, 72px) }
 /* The product */
 .demo { padding-block: clamp(64px, 8vw, 112px) clamp(72px, 9vw, 128px) }
 .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--line) }
-.tabs button { position: relative; display: grid; gap: 2px; padding: 0 0 20px; border: 0; background: none; text-align: left; color: var(--soft); font-size: 16px }
+.tabs button { position: relative; display: grid; align-content: start; gap: 2px; padding: 0 0 20px; border: 0; background: none; text-align: left; color: var(--soft); font-size: 16px }
 .tabs b { font-weight: 500; font-size: clamp(20px, 2.2vw, 28px); letter-spacing: -0.03em; line-height: 1.2; color: #8a8a8f; transition: color 150ms }
 .tabs button:hover b, .tabs [aria-pressed="true"] b { color: var(--ink) }
 .tabs [aria-pressed="true"]::after { content: ""; position: absolute; left: 0; right: 24px; bottom: -1px; height: 2px; background: var(--red) }
@@ -213,7 +213,7 @@ footer nav { display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 15px }
   .download { display: flex; flex-direction: column }
   .download h2, .systems { margin-left: 0 }
   .card .dim { display: block }
-  .download > img { position: static; order: 2; width: 100%; aspect-ratio: 1.25; object-fit: cover; object-position: 62% 100% }
+  .download > img { position: static; order: 2; width: 100%; height: auto; margin-top: -40px; aspect-ratio: 1.25; object-fit: cover; object-position: 62% 100% }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto }

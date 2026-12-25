@@ -745,6 +745,12 @@ section.reading > div {
   color: var(--accent);
 }
 
+.updates {
+  display: grid;
+  gap: 10px;
+  margin-top: 32px;
+}
+
 .starters {
   display: flex;
   flex-wrap: wrap;

@@ -79,19 +79,21 @@ export default function Speed({ status, onChange }: { status: Status; onChange: 
           )
         })}
       </ul>
-      <h2>Updates</h2>
-      <label className="switch">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={status.updates}
-          onChange={(event) => api.setUpdates(event.target.checked).then(onChange)}
-        />
-        Look for new versions
-      </label>
-      <p className="small">
-        You have {status.version}. It only asks GitHub for the newest version number and sends nothing about you.
-      </p>
+      <div className="updates">
+        <h2>Updates</h2>
+        <label className="switch">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={status.updates}
+            onChange={(event) => api.setUpdates(event.target.checked).then(onChange)}
+          />
+          Look for new versions
+        </label>
+        <p className="small">
+          You have {status.version}. It only asks GitHub for the newest version number and sends nothing about you.
+        </p>
+      </div>
       {error && (
         <p className="error" role="alert">
           {error}
