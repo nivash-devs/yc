@@ -117,7 +117,7 @@ fn on_a_mac_the_key_is_noticed() {
     });
     let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
     let heard = || receive.try_iter().collect::<Vec<_>>();
-    wait(300);
+    wait(2000);
     mac::hold_right_option(true);
     wait(60);
     mac::hold_right_option(false);

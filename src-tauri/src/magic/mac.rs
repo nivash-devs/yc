@@ -47,6 +47,7 @@ pub enum Key {
 /// Runs until the app ends. It asks for this one key many times a second, which costs next to nothing, needs no
 /// permission and cannot slow down or change what the user types.
 pub fn watch_keys(mut on_key: impl FnMut(Key) + 'static) {
+    mac::stay_quick();
     let (mut taps, start) = (Taps::default(), Instant::now());
     let (mut count, mut is_held) = (mac::count_of_keys(), false);
     loop {

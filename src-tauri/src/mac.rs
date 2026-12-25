@@ -160,7 +160,8 @@ impl PartialEq for Cf {
 impl Cf {
     /// Something that has to be given back.
     fn made(it: Ref) -> Option<Self> {
-        (!it.is_null()).then_some(Self(it))
+        // Not `then_some`, that makes one from nothing and lets go of it, and the system ends every app that does
+        (!it.is_null()).then(|| Self(it))
     }
 
     /// Something that belongs to something else.
@@ -528,6 +529,25 @@ pub fn scroll(at: Point, lines: i32) -> bool {
     true
 }
 
+/// Macs slow down apps nobody looks at, and then a short tap would be missed. The Mac itself may still go to sleep.
+pub fn stay_quick() {
+    const ON_REQUEST: u64 = 0x00EF_FFFF;
+    const FOR_A_PERSON: u32 = 0x21;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(class: u32, less: i32) -> i32;
+    }
+    objc2::rc::autoreleasepool(|_| unsafe {
+        pthread_set_qos_class_self_np(FOR_A_PERSON, 0);
+        let info: Option<Retained<AnyObject>> = msg_send![class!(NSProcessInfo), processInfo];
+        let why = objc2_foundation::NSString::from_str("Waits for the right Option key");
+        let Some(info) = info else { return };
+        let activity: Option<Retained<AnyObject>> =
+            msg_send![&*info, beginActivityWithOptions: ON_REQUEST, reason: &*why];
+        // It ends when this is let go of, so it never is
+        std::mem::forget(activity);
+    })
+}
+
 /// How long nobody touched the keyboard, the mouse or the trackpad, in seconds.
 pub fn idle() -> f64 {
     const ANYTHING: u32 = u32::MAX;
@@ -660,6 +680,8 @@ mod tests {
     #[test]
     fn the_computer_can_be_asked() {
         assert!(idle() >= 0.0);
+        stay_quick();
+        assert!(Element::app(1).get("AXNothing").is_none());
         let _ = (is_right_option_down(), count_of_keys(), is_locked(), is_watching(), is_screen_on());
         let _ = (on_screen(), everywhere(), front(), cursor(), may_read_windows(), may_see_screen());
         for display in displays() {

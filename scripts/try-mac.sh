@@ -42,8 +42,9 @@ if [[ -x "$app" ]]; then
   running=$!
   sleep 15
   shot app
-  open -a "Google Chrome" src-tauri/tests/pages/mail.html
-  sleep 6
+  open -a "Google Chrome" src-tauri/tests/pages/mail.html; sleep 6
+  # The first start shows news in front of the page
+  open -a "Google Chrome" src-tauri/tests/pages/mail.html; sleep 3
   MAGIC_PRESS=once tests press_the_key > /dev/null 2>&1; sleep 2; shot drawer
   osascript -e 'tell application "System Events" to key code 53'; sleep 1
   MAGIC_PRESS=twice tests press_the_key > /dev/null 2>&1; sleep 4; shot reply-1; sleep 40; shot reply-2
