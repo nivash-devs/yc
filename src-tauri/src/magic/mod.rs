@@ -5,7 +5,7 @@ mod cards;
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 mod desktop;
 mod monitors;
-mod news;
+pub mod news;
 mod open;
 mod orders;
 mod page;
@@ -798,6 +798,9 @@ async fn newest_chats(core: &Core, network: Option<&str>, most: usize) -> Result
 
 /// "Any meetings on WhatsApp today?" gets an answer, and only the chats it came from.
 async fn ask_chats(app: &AppHandle, core: &Core, network: Option<&str>, question: &str) -> Result<Note> {
+    if let Some(text) = crate::calendar::am_i_free(&core.db, question)? {
+        return Ok(Note { state: "result", title: "Calendar", text, ..Default::default() });
+    }
     say(app, "reading", "Looking through your chats");
     let recent = newest_chats(core, network, 40).await?;
     wake_up(app, core, "Looking through your chats").await?;
@@ -816,7 +819,7 @@ async fn ask_chats(app: &AppHandle, core: &Core, network: Option<&str>, question
             grow(app, &note);
         })
         .await?;
-    note.text = chat::without_citations(whole.trim()).replace("**", "");
+    note.text = crate::calendar::without_marks(&chat::without_citations(whole.trim())).replace("**", "");
     note.cards = cards::named(cards_of(app, &recent), &whole);
     Ok(note)
 }

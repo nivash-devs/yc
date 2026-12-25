@@ -148,6 +148,9 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     }
     let folders = core.db.folder_list(&core.missing_folders())?;
     let writing = is_writing(message);
+    if !writing && let Some(text) = crate::calendar::am_i_free(&core.db, message)? {
+        return Ok(Prepared { ready: Some(text), ..Prepared::default() });
+    }
     let follows = history.last().filter(|_| follows_up(message));
     // "What is written on it" is about the pictures on the screen, a search would only bring other things
     let on_screen: Vec<Hit> = match follows {

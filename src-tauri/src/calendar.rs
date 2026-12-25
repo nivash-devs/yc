@@ -530,9 +530,10 @@ pub fn clock_text(time: i64) -> String {
 
 fn event_text(event: &Event) -> String {
     let place = if event.place.is_empty() { String::new() } else { format!(" ({})", event.place) };
+    // In quotes, or "12:00 GST review" sounds like a time zone
     match event.all_day {
-        true => format!("all day {}{place}", event.title),
-        false => format!("{} to {} {}{place}", clock_text(event.start), clock_text(event.end), event.title),
+        true => format!("all day \"{}\"{place}", event.title),
+        false => format!("{} to {} \"{}\"{place}", clock_text(event.start), clock_text(event.end), event.title),
     }
 }
 
@@ -598,6 +599,33 @@ pub fn hint(db: &Db, message: &str) -> Result<Option<String>> {
     Ok(Some(hints.join(". ")))
 }
 
+/// "Am I free tomorrow at 11" is looked up. A small model reads the right line and still says yes.
+pub fn am_i_free(db: &Db, question: &str) -> Result<Option<String>> {
+    let said = words(question);
+    let asks = said.iter().any(|w| ["free", "busy", "available"].contains(&w.as_str())) && said.iter().any(|w| w == "i");
+    if !asks {
+        return Ok(None);
+    }
+    // Without a day it is about today
+    let has_day = !when(question, Local::now().date_naive()).days.is_empty();
+    let question = if has_day { question.to_string() } else { format!("{question} today") };
+    Ok(hint(db, &question)?.map(|h| format!("{h}.")))
+}
+
+/// Small models point to the calendar like to a file.
+pub fn without_marks(text: &str) -> String {
+    let mut left = text.to_string();
+    let days = DAYS.iter().map(|d| d.1);
+    for name in days.chain(["calendar", "the user's calendar", "today", "tomorrow"]) {
+        while let Some(start) = left.to_lowercase().find(&format!("[{name}")).filter(|s| left.is_char_boundary(*s)) {
+            let Some(end) = left[start..].find(']') else { break };
+            let from = left[..start].trim_end().len();
+            left.replace_range(from..start + end + 1, "");
+        }
+    }
+    left
+}
+
 /// What is left of today, for the start page.
 pub fn today(db: &Db) -> Result<Vec<Event>> {
     let (_, end) = span(Local::now().date_naive());
@@ -649,6 +677,51 @@ END:VCALENDAR\r\n";
         assert!(read("<html>", 0, 1).is_err());
     }
 
+    /// CALENDAR is a link or a file.
+    #[tokio::test]
+    #[ignore = "needs a real calendar"]
+    async fn a_real_calendar_is_read() {
+        let place = std::env::var("CALENDAR").unwrap();
+        let file = if place.starts_with("https") { download(&place).await } else { Ok(std::fs::read_to_string(&place).unwrap()) };
+        let now = chrono::Utc::now().timestamp_millis();
+        let (name, events) = read(&file.unwrap(), now, now + AHEAD * 24 * HOUR).unwrap();
+        println!("{} has {} events", name.len(), events.len());
+        events.iter().take(3).for_each(|e| println!("{} {}", local(e.start), event_text(e)));
+        assert!(!events.is_empty());
+    }
+
+    /// MAGIC_DATA has the models.
+    #[tokio::test]
+    #[ignore = "needs the models"]
+    async fn meetings_are_answered() {
+        use crate::{chat, magic::news};
+        let core = Core::new(crate::paths::Paths::new(std::env::var("MAGIC_DATA").unwrap().into(), None)).unwrap();
+        let day = |ahead: i64| (Local::now() + Duration::days(ahead)).format("%Y%m%d").to_string();
+        let event = |ahead, from: &str, to: &str, title: &str| {
+            format!("BEGIN:VEVENT\r\nUID:{title}\r\nDTSTART:{0}T{from}\r\nDTEND:{0}T{to}\r\nSUMMARY:{title}\r\nEND:VEVENT\r\n", day(ahead))
+        };
+        let file = tempfile::NamedTempFile::with_suffix(".ics").unwrap();
+        let events = event(0, "100000", "103000", "Stand up") + &event(0, "160000", "170000", "Printer visit")
+            + &event(1, "110000", "120000", "GST review with Raghunath");
+        std::fs::write(file.path(), format!("BEGIN:VCALENDAR\r\n{events}END:VCALENDAR\r\n")).unwrap();
+        let place = file.path().to_str().unwrap();
+        add(&core, place).await.unwrap();
+        core.engine.warm_chat(&chat::system(&core).unwrap()).await.unwrap();
+        let today = Local::now().format("%A, %-d %B %Y").to_string();
+        for asked in ["what meetings do I have today?", "am I free tomorrow at 11?", "whats my plan for tmrw", "when does the office lease end?"] {
+            let prepared = chat::prepare(&core, &[], asked, &today).await.unwrap();
+            let mut told = String::new();
+            chat::reply(&core, &prepared, |t| told.push_str(t)).await.unwrap();
+            println!("### {asked}\n{}", told.trim());
+            let calendar = about(&core.db, asked).unwrap().unwrap_or_default();
+            let mut told = String::new();
+            core.engine.generate(&news::find(&[], &calendar, asked), 200, None, |t| told.push_str(t)).await.unwrap();
+            println!("drawer: {}", told.trim());
+        }
+        core.db.forget_calendar(place).unwrap();
+        core.engine.shutdown();
+    }
+
     #[test]
     fn days_and_times_are_found() {
         // A Saturday
@@ -688,9 +761,14 @@ END:VCALENDAR\r\n";
         let say = |text: &str| hint(&db, text).unwrap();
         assert_eq!(say("are you free tomorrow at 11:30?").unwrap(), "Tomorrow at 11:30 you have GST review until 12:00");
         assert_eq!(say("call tomorrow at 5?").unwrap(), "Tomorrow at 17:00 is free");
-        assert_eq!(say("any time tomorrow to meet?").unwrap(), "Tomorrow you have 11:00 to 12:00 GST review (Room 2)");
+        assert_eq!(say("any time tomorrow to meet?").unwrap(), "Tomorrow you have 11:00 to 12:00 \"GST review\" (Room 2)");
         assert_eq!(say("the invoice is wrong"), None);
-        assert!(about(&db, "what meetings do I have tomorrow").unwrap().unwrap().contains("11:00 to 12:00 GST review"));
+        assert!(about(&db, "what meetings do I have tomorrow").unwrap().unwrap().contains("11:00 to 12:00 \"GST review\""));
+        let free = |text: &str| am_i_free(&db, text).unwrap();
+        assert_eq!(free("am I free tomorrow at 11?").unwrap(), "Tomorrow at 11:00 you have GST review until 12:00.");
+        assert_eq!(free("am i busy").unwrap(), "Today is free.");
+        assert_eq!(free("is the parking free on monday"), None);
+        assert_eq!(without_marks("At 11:00 [Calendar]. Ok [Sunday 27 December] [1]"), "At 11:00. Ok [1]");
         assert_eq!(about(&db, "when does the lease end").unwrap(), None);
         db.forget_calendar(&place).unwrap();
         assert!(db.events(0, i64::MAX).unwrap().is_empty());
