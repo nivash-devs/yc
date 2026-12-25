@@ -7,12 +7,21 @@ out="$PWD/tries"
 mkdir -p "$out"
 tests() { cargo test --manifest-path src-tauri/Cargo.toml --lib "$1" -- --ignored --nocapture --test-threads=1; }
 shot() { screencapture -x "$out/$1.png"; }
+# This Mac is thrown away after the tries, and nobody is there to answer the question of a browser that starts first
+xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" 2>/dev/null
+open -a "Google Chrome" --args --no-first-run --no-default-browser-check; sleep 8; pkill -f "Google Chrome"
 
-for name in the_key_is_noticed a_note_is_read chrome_is_read safari_is_read apps_are_found a_picture_of; do
+for name in the_lock_key_is_kept the_key_is_noticed a_note_is_read chrome_is_read safari_is_read apps_are_found a_picture_of; do
   (tests "on_a_mac_$name" & running=$!; (sleep 170; kill $running) 2>/dev/null & wait $running) > "$out/$name.txt" 2>&1
   echo "$name: $(grep 'test result' "$out/$name.txt" || echo 'did not end')" | tee -a "$out/summary.txt"
   shot "$name"
   pkill -x TextEdit; pkill -x Calculator; pkill -x Safari; pkill -f "Google Chrome"; sleep 1
+done
+
+# Where something crashed, if it did
+sleep 8
+for report in ~/Library/Logs/DiagnosticReports/ardent*.ips; do
+  [[ -e "$report" ]] && cp "$report" "$out/"
 done
 
 disk="$(ls "$PWD"/src-tauri/target/debug/bundle/dmg/*.dmg 2>/dev/null | head -1)"

@@ -52,7 +52,8 @@ jobs:
         if: always()
         run: npm run tauri build -- --debug --bundles app,dmg 2>&1 | tee tries/build.txt | tail -5
       - name: The models
-        if: always()
+        # Left out of a quick try
+        if: always() && !contains(github.event.head_commit.message, 'quick')
         run: cargo run --example check --manifest-path src-tauri/Cargo.toml -- testdata 1/20 fast 2>&1 | tee tries/answers.txt | tail -20
       - name: Tries
         if: always()

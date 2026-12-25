@@ -136,6 +136,8 @@ export const learn = (start: boolean) => invoke<void>("learn", { start })
 export const apps = () => invoke<AppState[]>("apps")
 export const appChats = (app: string) => invoke<Pick[]>("app_chats", { app })
 export const readApp = (app: string, chats: string[], never: string[]) => invoke<void>("read_app", { app, chats, never })
+/** Opens the app, or its website if it is not installed. */
+export const openApp = (name: string) => invoke<void>("magic_open", { name })
 export const stopReading = () => invoke<void>("stop_reading")
 export const switchApp = (app: string, on: boolean) => invoke<void>("switch_app", { app, on })
 export const knownChats = () => invoke<Known[]>("known_chats")

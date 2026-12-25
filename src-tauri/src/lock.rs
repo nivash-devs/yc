@@ -29,21 +29,73 @@ impl Key {
             Self::Fixed(key) => return Ok(key.clone()),
             Self::System(place) => place,
         };
-        let entry = keyring::Entry::new("Ardent", place)?;
-        match entry.get_password() {
-            Ok(key) => Ok(key),
-            Err(keyring::Error::NoEntry) if may_make => {
+        match store::read(place).context("The key for your data could not be read")? {
+            Some(key) => Ok(key),
+            None if may_make => {
                 let key = new_key()?;
-                entry.set_password(&key).context("The key for your data could not be stored safely")?;
+                store::write(place, &key).context("The key for your data could not be stored safely")?;
                 // Losing it would lose everything, so better know now
-                if entry.get_password()? != key {
+                if store::read(place)?.as_ref() != Some(&key) {
                     bail!("The key for your data could not be stored safely");
                 }
                 Ok(key)
             }
-            Err(keyring::Error::NoEntry) => bail!("The key for your data is gone"),
-            Err(error) => Err(error).context("The key for your data could not be read"),
+            None => bail!("The key for your data is gone"),
         }
+    }
+}
+
+#[cfg(windows)]
+mod store {
+    use anyhow::Result;
+    use keyring::{Entry, Error};
+
+    pub fn read(place: &str) -> Result<Option<String>> {
+        match Entry::new("Ardent", place)?.get_password() {
+            Ok(key) => Ok(Some(key)),
+            Err(Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn write(place: &str, key: &str) -> Result<()> {
+        Ok(Entry::new("Ardent", place)?.set_password(key)?)
+    }
+}
+
+/// The keychain, through the tool that comes with every Mac. It remembers which program stored a key, and for a program
+/// without a certificate from Apple every update is a new one, so the user would have to type their password each time.
+#[cfg(target_os = "macos")]
+mod store {
+    use anyhow::{Result, bail};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    const TOOL: &str = "/usr/bin/security";
+
+    pub fn read(place: &str) -> Result<Option<String>> {
+        const NOT_THERE: i32 = 44;
+        let said = Command::new(TOOL).args(["find-generic-password", "-s", "Ardent", "-a", &name(place), "-w"]).output()?;
+        match said.status.code() {
+            Some(0) => Ok(Some(String::from_utf8(said.stdout)?.trim().to_string())),
+            Some(NOT_THERE) => Ok(None),
+            _ => bail!("{}", String::from_utf8_lossy(&said.stderr).trim()),
+        }
+    }
+
+    pub fn write(place: &str, key: &str) -> Result<()> {
+        // Everyone can see what a program was started with, so the key goes in another way
+        let mut tool = Command::new(TOOL).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+        let order = format!("add-generic-password -U -s Ardent -a \"{}\" -w {key}\n", name(place));
+        tool.stdin.take().expect("it was asked for").write_all(order.as_bytes())?;
+        if !tool.wait()?.success() {
+            bail!("The keychain said no");
+        }
+        Ok(())
+    }
+
+    fn name(place: &str) -> String {
+        place.replace(['"', '\\', '\n'], "_")
     }
 }
 
@@ -493,6 +545,17 @@ mod tests {
         let mut open = [0u8; 16];
         assert!(unsafe { system::cipher(false, &key, &iv, locked.as_ptr(), 16, open.as_mut_ptr()) });
         assert_eq!(open, text);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "needs a Mac with a keychain"]
+    fn on_a_mac_the_lock_key_is_kept() {
+        let place = format!("/tmp/a try \"{}\"", std::process::id());
+        assert_eq!(store::read(&place).unwrap(), None);
+        let key = Key::System(place.clone()).get(true).unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(Key::System(place).get(false).unwrap(), key);
     }
 
     #[test]

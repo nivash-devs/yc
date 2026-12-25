@@ -84,9 +84,13 @@ export default function Apps({ reading, onChange, onError }: Props) {
                   Keep up to date
                 </label>
               )}
-              <button disabled={busy || !(app.isOpen || app.fromFiles)} onClick={() => read(app)}>
-                {app.read > 0 ? "Read again" : `Read my ${app.name}`}
-              </button>
+              {app.isOpen || app.fromFiles || app.needs ? (
+                <button disabled={busy} onClick={() => read(app)}>
+                  {app.read > 0 ? "Read again" : `Read my ${app.name}`}
+                </button>
+              ) : (
+                <button onClick={() => act(api.openApp(app.name))}>Open {app.name}</button>
+              )}
             </li>
           ))}
         </ul>
@@ -103,7 +107,7 @@ function about(app: AppState) {
     app.messages > 0 ? `${some(app.messages, "message")} from ${some(app.chats, app.isMail ? "mail" : "chat")}` : ""
   if (has) return has
   if (app.fromFiles) return "Read straight from this computer"
-  if (!app.isOpen) return app.site ? "Open the app or its website first" : "Open the app first"
+  if (!app.isOpen) return "Not open yet"
   return app.opens ? "Open and ready" : "It saves the chats you open and scroll through yourself"
 }
 

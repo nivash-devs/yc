@@ -54,6 +54,9 @@ pub async fn run(core: &Core, changed: impl Fn()) {
     if cfg!(debug_assertions) {
         return;
     }
+    // By now the installer that opened this version is done
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let _ = tokio::fs::remove_dir_all(core.paths.data.join("update")).await;
     loop {
         if is_on(core) && let Ok(http) = client() && let Ok(release) = newest(&http, RELEASES).await {
             let found = is_newer(&release.version, env!("CARGO_PKG_VERSION")).then_some(release);

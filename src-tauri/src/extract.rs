@@ -49,6 +49,7 @@ pub enum Kind {
     Html,
     Mail,
     Chat,
+    ChatList,
 }
 
 pub fn kind_of(path: &Path) -> Option<Kind> {
@@ -68,6 +69,8 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "eml" => Kind::Mail,
         // Other zip files are not documents
         "zip" if chat_name(path).is_some() => Kind::Chat,
+        // What Telegram and Instagram call the chats they hand out
+        "json" if is_chat_list(path) => Kind::ChatList,
         _ => return None,
     })
 }
@@ -75,7 +78,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
 /// What the file really is. Banks send web pages called .xls, and people rename files.
 fn real_kind(path: &Path) -> Result<Kind> {
     let named = kind_of(path).context("This file type is not supported")?;
-    if matches!(named, Kind::Csv | Kind::Text | Kind::Html | Kind::Mail | Kind::Chat) {
+    if matches!(named, Kind::Csv | Kind::Text | Kind::Html | Kind::Mail | Kind::Chat | Kind::ChatList) {
         return Ok(named);
     }
     let mut start = Vec::new();
@@ -157,13 +160,14 @@ pub fn passages(path: &Path, pdfium: &Path) -> Result<Vec<Section>> {
         Kind::Html => whole(html(&read_text(path)?)),
         Kind::Mail => whole(mail(&std::fs::read(path)?)?),
         Kind::Chat => zipped_chat(path)?,
+        Kind::ChatList => chat_list(&read_text(path)?)?,
     };
     Ok(sections.into_iter().flat_map(split).collect())
 }
 
 /// How a document starts. Later pages rarely say which contract or client they belong to, the start does.
 pub fn opening(path: &Path, sections: &[Section]) -> String {
-    let prose = !matches!(kind_of(path), None | Some(Kind::Image | Kind::Sheet | Kind::Csv | Kind::Chat));
+    let prose = !matches!(kind_of(path), None | Some(Kind::Image | Kind::Sheet | Kind::Csv | Kind::Chat | Kind::ChatList));
     match sections {
         // Every part of a chat already says whose it is
         [first, _, ..] if prose && !first.text.starts_with(CHAT) => {
@@ -1771,19 +1775,77 @@ fn chat(text: &str, name: &str) -> Option<Vec<Section>> {
             }
         };
         let Some(day) = day.filter(|_| !noise) else { continue };
-        let line = format!("[{}, {}] {}", day.format("%-d %b %Y"), time.format("%H:%M"), text.trim());
-        match sections.last_mut() {
-            Some(last) if last.text.chars().count() + line.chars().count() < PASSAGE => {
-                last.text.push('\n');
-                last.text.push_str(&line);
-            }
-            _ => {
-                let label = format!("{}, {}", day.format("%-d %B %Y"), time.format("%H:%M"));
-                sections.push(Section { page: None, label, text: format!("{heading}\n{line}") });
-            }
-        }
+        add_message(&mut sections, &heading, day.and_time(time), &text);
     }
     Some(sections)
+}
+
+fn add_message(sections: &mut Vec<Section>, heading: &str, at: chrono::NaiveDateTime, text: &str) {
+    let line = format!("[{}] {}", at.format("%-d %b %Y, %H:%M"), text.trim());
+    match sections.last_mut() {
+        Some(last) if last.text.starts_with(heading) && last.text.chars().count() + line.chars().count() < PASSAGE => {
+            last.text.push('\n');
+            last.text.push_str(&line);
+        }
+        _ => {
+            let label = at.format("%-d %B %Y, %H:%M").to_string();
+            sections.push(Section { page: None, label, text: format!("{heading}\n{line}") });
+        }
+    }
+}
+
+/// `result.json` from Telegram and `message_1.json` from Instagram. Other files like that belong to programs.
+fn is_chat_list(path: &Path) -> bool {
+    let Some(name) = path.file_stem().and_then(|n| n.to_str()) else { return false };
+    let is_numbered = name.strip_prefix("message_").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    name == "result" || is_numbered
+}
+
+/// The chats that Telegram Desktop or Instagram gave the user as a file.
+fn chat_list(file: &str) -> Result<Vec<Section>> {
+    const NONE: &str = "There are no chats in this file";
+    let file: serde_json::Value = serde_json::from_str(file.trim_start_matches('\u{feff}')).context(NONE)?;
+    let mut sections = Vec::new();
+    if let Some(messages) = file["messages"].as_array().filter(|_| file["participants"].is_array()) {
+        let heading = format!("{HEADING}Instagram chat with {}", mended(file["title"].as_str().unwrap_or("someone")));
+        // The newest comes first there
+        for message in messages.iter().rev() {
+            let at = message["timestamp_ms"].as_i64().and_then(chrono::DateTime::from_timestamp_millis);
+            let (Some(at), Some(text)) = (at, message["content"].as_str()) else { continue };
+            let line = format!("{}: {}", mended(message["sender_name"].as_str().unwrap_or("Someone")), mended(text));
+            add_message(&mut sections, &heading, at.with_timezone(&chrono::Local).naive_local(), &line);
+        }
+        return Ok(sections);
+    }
+    // Everything at once has a list, one chat stands alone
+    let one = std::slice::from_ref(&file);
+    let chats = file["chats"]["list"].as_array().map_or(one, Vec::as_slice);
+    if !chats.iter().any(|c| c["messages"].is_array()) {
+        bail!(NONE);
+    }
+    for chat in chats {
+        let heading = format!("{HEADING}Telegram chat with {}", chat["name"].as_str().unwrap_or("someone"));
+        for message in chat["messages"].as_array().into_iter().flatten().filter(|m| m["type"] == "message") {
+            // A text with a link in it comes in pieces
+            let text = match &message["text"] {
+                serde_json::Value::Array(pieces) => {
+                    pieces.iter().filter_map(|p| p.as_str().or(p["text"].as_str())).collect::<String>()
+                }
+                text => text.as_str().unwrap_or_default().to_string(),
+            };
+            let at = message["date"].as_str().and_then(|d| chrono::NaiveDateTime::parse_from_str(d, "%Y-%m-%dT%H:%M:%S").ok());
+            let Some(at) = at.filter(|_| !text.trim().is_empty()) else { continue };
+            let line = format!("{}: {text}", message["from"].as_str().unwrap_or("Someone"));
+            add_message(&mut sections, &heading, at, &line);
+        }
+    }
+    Ok(sections)
+}
+
+/// Instagram writes every byte of an emoji as a letter of its own.
+fn mended(text: &str) -> String {
+    let bytes: Option<Vec<u8>> = text.chars().map(|c| u8::try_from(c as u32).ok()).collect();
+    bytes.and_then(|b| String::from_utf8(b).ok()).unwrap_or_else(|| text.to_string())
 }
 
 /// Reads "12/03/26, 9:41 pm - Name: text" and "[12/03/26, 9:41:05 PM] Name: text".
@@ -2319,6 +2381,31 @@ fn break_point(text: &[char], low: usize, high: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chats_handed_out_by_telegram_and_instagram_are_read() {
+        let telegram = r#"{"chats":{"list":[{"name":"Tara","type":"personal_chat","messages":[
+            {"type":"service","date":"2026-03-05T09:00:00","text":""},
+            {"type":"message","date":"2026-03-05T09:14:02","from":"Tara","text":["Rate is on ",{"type":"link","text":"falcon.test"}]}]},
+            {"name":"Kiran","messages":[{"type":"message","date":"2026-03-06T10:00:00","from":"Kiran","text":"Paid"}]}]}}"#;
+        let found = chat_list(telegram).unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found[0].text.ends_with("Telegram chat with Tara\n[5 Mar 2026, 09:14] Tara: Rate is on falcon.test"));
+        assert!(found[1].text.ends_with("Telegram chat with Kiran\n[6 Mar 2026, 10:00] Kiran: Paid"));
+
+        let instagram = r#"{"participants":[{"name":"Sana"}],"title":"Sana","messages":[
+            {"sender_name":"Dev","timestamp_ms":1772700000000,"content":"Second"},
+            {"sender_name":"Sana","timestamp_ms":1772600000000,"content":"First \u00f0\u009f\u0091\u008d"},
+            {"sender_name":"Sana","timestamp_ms":1772500000000,"photos":[]}]}"#;
+        let found = chat_list(instagram).unwrap();
+        assert_eq!(found.len(), 1);
+        let text = &found[0].text;
+        assert!(text.contains("Instagram chat with Sana") && text.find("Sana: First 👍") < text.find("Dev: Second"));
+
+        assert!(chat_list(r#"{"score": 3}"#).is_err());
+        assert!(is_chat_list(Path::new("message_12.json")) && is_chat_list(Path::new("result.json")));
+        assert!(!is_chat_list(Path::new("package.json")) && !is_chat_list(Path::new("message_a.json")));
+    }
 
     #[test]
     fn words_broken_across_lines_are_joined() {

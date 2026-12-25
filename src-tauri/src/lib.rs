@@ -605,9 +605,14 @@ fn show_window(app: &AppHandle) {
 fn forget_old_token(data: &std::path::Path) {
     let place = data.to_string_lossy().into_owned();
     std::thread::spawn(move || {
+        #[cfg(windows)]
         if let Ok(entry) = keyring::Entry::new("Local Search Beeper", &place) {
             let _ = entry.delete_credential();
         }
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", "Local Search Beeper", "-a", &place])
+            .output();
     });
 }
 

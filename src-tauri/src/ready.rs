@@ -158,8 +158,14 @@ pub async fn prepare(core: &Arc<Core>, changed: &impl Fn()) -> Result<()> {
             core.db.save_reply(&chat, "no", "", &[])?;
             continue;
         }
-        let (reply, sources) = write(core, &chat, "").await?;
-        core.db.save_written(&chat, &reply, &sources)?;
+        match write(core, &chat, "").await {
+            Ok((reply, sources)) => core.db.save_written(&chat, &reply, &sources)?,
+            // Not again every minute for the whole night. The button for it stays.
+            Err(error) => {
+                eprintln!("No reply: {error:#}");
+                core.db.save_reply(&chat, "failed", "", &[])?;
+            }
+        }
         written += 1;
         changed();
     }
