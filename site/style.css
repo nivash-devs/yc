@@ -127,20 +127,20 @@ h2 { font-size: clamp(38px, 5vw, 72px) }
 .files { padding-bottom: clamp(80px, 10vw, 144px) }
 .head { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 24px 72px; align-items: end }
 .head p { font-size: 18px; color: #3a3a3e }
-.sheet { display: grid; grid-template-columns: 1fr 1fr; gap: 0 64px; margin-top: 52px; height: 560px; padding: 0 64px; border-radius: 18px; background: var(--plate); overflow: hidden }
+.sheet { display: grid; grid-template-columns: 1fr 1fr; gap: 0 64px; margin-top: 52px; height: 440px; padding: 0 64px; border-radius: 18px; background: var(--plate); overflow: hidden }
 .ask { align-self: center; display: grid; gap: 18px }
 .q { justify-self: end; max-width: 88%; padding: 12px 18px; border-radius: 16px; background: #fff }
-.a { font-size: clamp(20px, 1.9vw, 25px); line-height: 1.38; letter-spacing: -0.018em }
+.a { font-size: clamp(30px, 3.4vw, 48px); line-height: 1.1; letter-spacing: -0.035em }
 .source { display: inline-flex; align-items: center; gap: 10px; justify-self: start; padding: 9px 14px; border: 1px solid #cfceca; border-radius: 9px; font-size: 14.5px; overflow-wrap: anywhere }
 .source span { flex: none; width: 13px; height: 16px; border-radius: 2.5px; background: var(--red) }
-.page { align-self: end; display: grid; gap: 17px; height: 486px; padding: 50px 52px 0; background: #fff; box-shadow: 0 30px 60px -20px rgb(20 22 30 / 0.28); font: 18px/1.6 Newsreader, Georgia, serif; overflow: hidden; align-content: start }
+.page { align-self: end; display: grid; gap: 17px; height: 366px; padding: 50px 52px 0; background: #fff; box-shadow: 0 30px 60px -20px rgb(20 22 30 / 0.28); font: 18px/1.6 Newsreader, Georgia, serif; overflow: hidden; align-content: start }
 .page h3 { font: 500 28px/1.2 Newsreader, Georgia, serif }
 mark { background: #ffd9cd; color: inherit; padding: 1px 0; box-decoration-break: clone; -webkit-box-decoration-break: clone }
 
 /* Messages */
 .messages { display: grid; grid-template-columns: minmax(0, 600px) minmax(0, 1fr); gap: clamp(40px, 7vw, 120px); align-items: center; padding: clamp(72px, 8vw, 120px) max(20px, 4vw) clamp(72px, 8vw, 120px) 0; background: var(--red); color: #fff }
 .words { display: grid; gap: 24px; max-width: 600px }
-.words p { font-size: 19px }
+.words p { font-size: 21px }
 .words .fine { font-size: 14.5px; color: #fff }
 .still { width: 100%; font-size: 17px }
 .still .pad { gap: 10px; padding: 32px 34px 26px max(28px, 4vw) }
@@ -151,13 +151,7 @@ mark { background: #ffd9cd; color: inherit; padding: 1px 0; box-decoration-break
 
 /* Privacy */
 .private { padding-block: clamp(88px, 11vw, 168px) }
-.private .wrap { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 48px 72px }
-.rows > p:first-child { font-size: 18px; color: #3a3a3e }
-dl { margin: 28px 0 }
-dl div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 4px 20px; padding: 20px 0; border-top: 1px solid var(--line) }
-dl div:last-child { border-bottom: 1px solid var(--line) }
-dt { color: var(--soft) }
-dd { margin: 0; font-size: 20px; line-height: 1.35; letter-spacing: -0.015em }
+.private h2 { font-size: clamp(44px, 7.6vw, 112px) }
 
 /* Download */
 .download { position: relative; min-height: min(820px, 58vw); overflow: hidden; background: var(--plate) }
@@ -184,11 +178,11 @@ footer nav { display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 15px }
   .mail-in { grid-template-columns: 1fr }
   .list { display: none }
   .sheet { grid-template-columns: 1fr; height: auto; gap: 40px; padding: 48px 40px 0 }
-  .page { height: 330px }
+  .page { height: 300px }
   .messages { grid-template-columns: 1fr; padding-right: 0 }
   .words { order: -1; padding-inline: max(20px, 4vw) }
   .still { max-width: calc(100% - 20px) }
-  .private .wrap, .questions { grid-template-columns: 1fr }
+  .questions { grid-template-columns: 1fr }
 }
 @media (max-width: 760px) {
   .top .wrap { grid-template-columns: 1fr auto; height: 58px }
@@ -209,7 +203,6 @@ footer nav { display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 15px }
   .still .pad { padding: 24px 20px 18px }
   .still .card img { width: 96px; height: 76px }
   .words { gap: 18px }
-  dl div { grid-template-columns: 1fr }
   .download { display: flex; flex-direction: column }
   .download h2, .systems { margin-left: 0 }
   .card .dim { display: block }

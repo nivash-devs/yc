@@ -8,9 +8,9 @@ for (const place of document.querySelectorAll("[data-name]")) place.textContent 
 
 const REPLY = "Hi Meera,\n\nThe rent is Rs 84,500 and it is due by the 5th of every month. The agreement says the landlord pays for the lift.\n\nArvind"
 const CARDS = [
-  { who: "Raghunath K", when: "WhatsApp, 18:02", text: "Asks if your team can come at 5 pm on Monday instead of 11, and how many gate passes to arrange.", waits: true, photo: "rack", alt: "A rack full of books" },
-  { who: "Meera Pillai", when: "WhatsApp, 16:41", text: "The lift mechanic comes on Thursday at 11 and someone has to be there.", waits: true, photo: "lift", alt: "A note on a lift door" },
-  { who: "Hackathon squad", when: "Telegram, yesterday", text: "Tara has finished the slides and still needs the logo by Sunday." },
+  { who: "Raghunath K", when: "WhatsApp, 18:02", text: "Can your team come at 5 on Monday?", waits: true, photo: "rack", alt: "A rack full of books" },
+  { who: "Meera Pillai", when: "WhatsApp, 16:41", text: "The lift mechanic comes Thursday at 11.", waits: true, photo: "lift", alt: "A note on a lift door" },
+  { who: "Hackathon squad", when: "Telegram, yesterday", text: "Tara needs the logo by Sunday." },
 ]
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches
 const find = (id) => document.getElementById(id)
