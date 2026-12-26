@@ -6,7 +6,16 @@ const KEY = isMac ? "Option" : "Ctrl"
 for (const place of document.querySelectorAll("[data-key]")) place.textContent = KEY
 for (const place of document.querySelectorAll("[data-name]")) place.textContent = NAME
 
-const REPLY = "Hi Meera,\n\nThe rent is Rs 84,500 and it is due by the 5th of every month. The agreement says the landlord pays for the lift.\n\nArvind"
+// The made-up inbox. Every mail has its answer
+const MAILS = [
+  { who: "Meera Pillai", about: "Rent and the lift", when: "16:41", text: "Hi Arvind, how much is the rent again and when is it due? Also, who pays for the lift?", reply: "Hi Meera,\n\nThe rent is Rs 84,500 and it is due by the 5th of every month. The agreement says the landlord pays for the lift.\n\nArvind" },
+  { who: "Kaveri Traders", about: "Invoice for December", when: "15:20", text: "Hello, we can't find what we billed you for FB-1042. Could you send the amount and the date?", reply: "Hello,\n\nFB-1042 came to Rs 29,500 and is dated 11 December.\n\nArvind" },
+  { who: "Raghunath K", about: "Gate passes for Monday", when: "14:02", text: "How many people are coming on Monday, and which gate do they need?", reply: "Hi Raghunath,\n\nFour of us are coming on Monday. We need gate 2, the van doesn't fit through gate 1.\n\nArvind" },
+  { who: "Dev Shah", about: "Re: Shelves", when: "11:37", text: "Do the new shelves fit next to the window? I forgot how wide that wall is.", reply: "Hi Dev,\n\nThey fit. The wall is 3.2 m wide and the shelves need 2.7 m.\n\nArvind" },
+  { who: "City Library", about: "Your book is due", when: "09:15", text: "Your book is due tomorrow. Would you like to keep it for two more weeks?", reply: "Hello,\n\nYes please, I'd like to keep it for two more weeks.\n\nArvind" },
+  { who: "Tara Menon", about: "Offer letter, signed", when: "Friday", text: "Signed and attached. When do I start, and who do I ask for on the first day?", reply: "Hi Tara,\n\nYou start on 4 January at 9:30. Ask for Meera at the front desk.\n\nArvind" },
+]
+let mail = MAILS[0]
 const CARDS = [
   { who: "Raghunath K", when: "WhatsApp, 18:02", text: "Can your team come at 5 on Monday?", waits: true, photo: "rack", alt: "A rack full of books" },
   { who: "Meera Pillai", when: "WhatsApp, 16:41", text: "The lift mechanic comes Thursday at 11.", waits: true, photo: "lift", alt: "A note on a lift door" },
@@ -16,6 +25,21 @@ const calm = matchMedia("(prefers-reduced-motion: reduce)").matches
 const moves = document.documentElement.classList.contains("moves")
 const find = (id) => document.getElementById(id)
 const [drawer, typed, key] = [find("drawer"), find("typed"), find("key")]
+const plain = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+function openMail(next) {
+  mail = next
+  const texts = { subject: mail.about, face: mail.who[0], from: mail.who, when: mail.when, body: mail.text, typed: "" }
+  for (const [id, text] of Object.entries(texts)) find(id).textContent = text
+  find("list").replaceChildren(...MAILS.map((m) => {
+    const row = document.createElement("li")
+    row.innerHTML = `<button type="button" ${m === mail ? 'aria-current="true"' : ""}><b>${m.who}</b><span>${m.about}</span></button>`
+    row.firstChild.addEventListener("click", () => {
+      stop()
+      openMail(m)
+    })
+    return row
+  }))
+}
 const pressed = (is) => {
   find("down").hidden = !is
 }
@@ -55,8 +79,7 @@ const ways = {
     await wait(1000)
     if (!alive()) return
     show(note("Writing", true))
-    const words = REPLY.split(/(?<=\s)/)
-    for (const word of calm ? [REPLY] : words) {
+    for (const word of calm ? [mail.reply] : mail.reply.split(/(?<=\s)/)) {
       if (!alive()) return
       typed.textContent += word
       await wait(48)
@@ -80,12 +103,140 @@ const ways = {
   async once() {
     show(menu)
   },
+  // It moves the mouse to what you name. What can't be undone is only pointed at
+  async click(alive) {
+    show(listening)
+    await wait(1500)
+    if (!alive()) return
+    pressed(false)
+    // Phones have no room for the list
+    if (find("list").offsetWidth) {
+      await pointAt(find("list").children[1].firstChild, "Click the invoice from Kaveri", alive, () => openMail(MAILS[1]))
+      await wait(500)
+    }
+    if (!alive()) return
+    typed.textContent = ""
+    for (const word of mail.reply.split(/(?<=\s)/)) {
+      if (!alive()) return
+      typed.textContent += word
+      await wait(40)
+    }
+    await wait(600)
+    if (!alive()) return
+    await pointAt(find("send"), "Click send", alive)
+  },
 }
+
+const pointer = find("pointer")
+async function pointAt(place, said, alive, then) {
+  const desk = pointer.parentElement.getBoundingClientRect()
+  const at = place.getBoundingClientRect()
+  if (!at.width) return show(note("I can't see that here"))
+  show(`<div class="pad"><p class="dim">${plain(said)}</p><p>Looking for it</p></div>`)
+  pointer.classList.add("on")
+  await wait(350)
+  if (!alive()) return
+  pointer.style.transform = `translate(${at.left - desk.left + Math.min(at.width * 0.6, 150)}px, ${at.top - desk.top + at.height * 0.55}px)`
+  await wait(950)
+  if (!alive()) return
+  pointer.classList.add("down")
+  await wait(420)
+  pointer.classList.remove("down")
+  if (!alive()) return
+  then?.()
+  show(`<div class="pad"><p class="dim">${plain(said)}</p><p>${then ? "Clicked" : "It's right here. Sending is up to you"}</p></div>`)
+}
+
+// What people type into the field under the desktop. It knows this small made-up world, and does the parts in order
+const FACTS = [
+  [/lease.*(end|over|until|expire)|when.*lease/, "The lease ends on 28 February 2027.", "From Rent_Agreement_Indiranagar.pdf, page 3"],
+  [/notice/, "60 days, in writing.", "From Rent_Agreement_Indiranagar.pdf, page 3"],
+  [/rent.*(go|rise|up|increase|renew)/, "It rises by 7 percent when you renew.", "From Rent_Agreement_Indiranagar.pdf, page 3"],
+  [/rent/, "Rs 84,500, due by the 5th of every month.", "From Rent_Agreement_Indiranagar.pdf, page 1"],
+  [/lift|elevator/, "The landlord pays for it. The mechanic comes Thursday at 11.", "From Rent_Agreement_Indiranagar.pdf and WhatsApp"],
+  [/invoice|1042|kaveri|bill/, "FB-1042 came to Rs 29,500, dated 11 December.", "From Kaveri_FB-1042.pdf"],
+  [/meeting|calendar|free|busy|today|tomorrow|plans?\b/, "One. Raghunath wants to move Monday's visit to 5 pm.", "From WhatsApp and your calendar"],
+  [/logo|tara|hackathon/, "Tara needs the logo by Sunday.", "From Telegram, yesterday"],
+]
+const named = (text) => text.replace(/^(my|the|up)\s+/i, "").replace(/^./, (c) => c.toUpperCase())
+function understand(said) {
+  const starts = "open|launch|start|click|press|point|reply|answer|write|when|what|who|how|where|is|are|do|does|any|summari[sz]e|sum|show|tell|read|find"
+  return said.split(new RegExp(`\\s*(?:,|;|\\?|\\band then\\b|\\bthen\\b|\\band\\b)\\s*(?=(?:${starts})\\b)|\\s*[?.!]\\s*$`, "i")).map((s) => s.replace(/^(and|please|then)\s+/i, "").trim()).filter(Boolean).slice(0, 6).map((asked) => {
+    const low = asked.toLowerCase()
+    const open = asked.match(/^(?:open|launch|start)\s+(.{2,40})$/i)
+    if (open) return { asked, done: `Opened ${plain(named(open[1]))}` }
+    const click = low.match(/^(?:click|press|point at|point to)\s+(?:on\s+)?(?:the\s+)?(.+)$/)
+    if (click) return { asked, click: click[1] }
+    if (/\b(reply|answer|respond|write back)\b/.test(low)) return { asked, reply: true }
+    if (/waiting|messages?\b|whatsapp|chats?\b|going on|summari|sum up|missed|new\b/.test(low)) return { asked, cards: true }
+    const fact = FACTS.find(([is]) => is.test(low))
+    return { asked, answer: fact ? `<p>${fact[1]}</p><p class="dim">${fact[2]}</p>` : `<p>Nothing about that is on this made-up desktop.</p><p class="dim">On yours it would look through your files and chats</p>` }
+  })
+}
+async function tell(said) {
+  const parts = understand(said)
+  if (!parts.length) return
+  const mine = ++turn
+  const alive = () => mine === turn
+  pressed(false)
+  tabsOff()
+  const list = (at) => `<ul class="todo">${parts.map((p, i) => `<li class="${i < at ? "done" : i === at ? "now" : ""}"><i></i>${i < at && p.done ? p.done : plain(p.asked)}</li>`).join("")}</ul>`
+  for (let at = 0; at < parts.length; at++) {
+    show(`<div class="pad"><p class="dim">${plain(said)}</p>${list(at)}</div>`)
+    await wait(620)
+    if (!alive()) return
+  }
+  const results = parts.map((p) => p.cards ? `<section><h4>Messages</h4><div>${CARDS.map(card).join("")}</div></section>` : p.answer ? `<section><h4>Answer</h4>${p.answer}</section>` : "").join("")
+  const did = parts.filter((p) => p.done)
+  if (results || did.length) show(`<div class="pad"><p class="dim">${plain(said)}</p>${did.length ? `<ul class="todo">${did.map((p) => `<li class="done"><i></i>${p.done}</li>`).join("")}</ul>` : ""}${results}</div>`)
+  for (const part of parts) {
+    if (!part.reply && !part.click) continue
+    if (results || did.length) await wait(1500)
+    if (!alive()) return
+    if (part.reply) await ways.twice(alive)
+    else {
+      const low = part.click
+      const row = MAILS.findIndex((m) => low.split(/\W+/).some((w) => w.length > 3 && `${m.who} ${m.about}`.toLowerCase().includes(w)))
+      if (/send/.test(low)) await pointAt(find("send"), part.asked, alive)
+      else if (row >= 0) await pointAt(find("list").children[row].firstChild, part.asked, alive, () => openMail(MAILS[row]))
+      else show(note("I can't see that here"))
+    }
+  }
+}
+const tabsOff = () => {
+  touched = true
+  stopTour()
+  pointer.classList.remove("on")
+  for (const button of document.querySelectorAll("[data-way]")) button.setAttribute("aria-pressed", false)
+}
+const stop = () => {
+  turn++
+  tabsOff()
+  hide()
+}
+find("tell").addEventListener("submit", (event) => {
+  event.preventDefault()
+  tell(find("told").value.trim() || find("told").placeholder)
+})
+for (const idea of document.querySelectorAll(".ideas button")) {
+  idea.addEventListener("click", () => {
+    find("told").value = idea.textContent
+    tell(idea.textContent)
+  })
+}
+find("send").addEventListener("click", () => {
+  if (typed.textContent) show(note("Sent. That was you, it never presses send"))
+})
 
 function go(way) {
   const mine = ++turn
   pressed(false)
-  for (const button of document.querySelectorAll("[data-way]")) button.setAttribute("aria-pressed", button.dataset.way === way)
+  pointer.classList.remove("on")
+  if (way !== "click" && mail !== MAILS[0] && !touched) openMail(MAILS[0])
+  for (const button of document.querySelectorAll("[data-way]")) {
+    button.setAttribute("aria-pressed", button.dataset.way === way)
+    if (button.dataset.way === way) tabs.scrollTo({ left: button.offsetLeft - 20, behavior: calm ? "auto" : "smooth" })
+  }
   return ways[way](() => mine === turn)
 }
 
@@ -94,7 +245,7 @@ for (const button of document.querySelectorAll("[data-way]")) {
     const way = button.dataset.way
     touched = true
     stopTour()
-    if (way === "hold") {
+    if (way === "hold" || way === "click") {
       go(way)
       pressed(true)
       return
@@ -149,6 +300,7 @@ function up() {
     }
   }, 420)
 }
+openMail(MAILS[0])
 const isKey = (event) => event.code === (isMac ? "AltRight" : "ControlRight")
 addEventListener("keydown", (event) => {
   if (!isKey(event) || event.repeat) return
@@ -245,10 +397,10 @@ chat()
 
 // Shows all three ways once, unless someone was faster
 const tabs = document.querySelector(".tabs")
-const TIMES = { twice: 5600, hold: 9800, once: 3600 }
+const TIMES = { twice: 5600, hold: 9800, click: 7600 }
 const stopTour = () => tabs.classList.remove("touring")
 async function tour() {
-  for (const way of calm ? ["twice"] : ["twice", "hold", "once"]) {
+  for (const way of calm ? ["twice"] : ["twice", "hold", "click"]) {
     if (touched) return
     await press(way === "twice" ? 2 : 1)
     if (touched) return
@@ -256,12 +408,13 @@ async function tour() {
     tabs.style.setProperty("--time", `${TIMES[way]}ms`)
     const ended = wait(TIMES[way])
     go(way)
-    if (way === "hold") pressed(true)
+    if (way !== "twice") pressed(true)
     await ended
   }
   if (touched || calm) return
   stopTour()
   hide()
+  pointer.classList.remove("on")
   for (const button of tabs.children) button.setAttribute("aria-pressed", button.dataset.way === "twice")
 }
 whenSeen(document.querySelector(".desktop"), () => touched || tour())
@@ -308,6 +461,53 @@ whenSeen(find("messages"), async () => {
     await wait(350)
   }
 }, 0.4)
+
+// How each app is read
+const HOW = {
+  opens: (app) => `Press Read my ${app} and it goes through the chats you pick. No password, no login.`,
+  mail: (app) => `It reads the ${app} you have open, and has the replies ready in the morning.`,
+  along: (app) => `Scroll through ${app} yourself and it reads along.`,
+  files: () => "PDFs, scans, photos, Word, Excel, PowerPoint. Pick a folder, it notices what changes.",
+}
+const names = find("names")
+let isPicked = false
+function pick(button) {
+  for (const other of names.querySelectorAll("button")) other.setAttribute("aria-pressed", other === button)
+  find("how").textContent = HOW[button.dataset.how](button.textContent)
+}
+pick(names.querySelector("button"))
+for (const button of names.querySelectorAll("button")) {
+  const choose = () => {
+    isPicked = true
+    pick(button)
+  }
+  button.addEventListener("click", choose)
+  button.addEventListener("pointerenter", (event) => event.pointerType === "mouse" && choose())
+}
+whenSeen(names, async () => {
+  for (const at of calm ? [] : [6, 9, 0]) {
+    await wait(2600)
+    if (isPicked) return
+    pick(names.querySelectorAll("button")[at])
+  }
+})
+
+// Says what comes next, because the computer will ask
+for (const link of document.querySelectorAll('a[href*="/releases/"]')) {
+  link.addEventListener("click", () => {
+    const forMac = link.href.endsWith(".dmg")
+    find("started-how").textContent = forMac
+      ? "Your Mac will say it can't check this app. Open System Settings, then Privacy & Security, and press Open Anyway."
+      : "Windows will say it protected your PC, because the app is new. Press More info, then Run anyway."
+    find("warning").innerHTML = forMac
+      ? "<b>Privacy &amp; Security</b><p>The app was blocked to protect your Mac.</p><span>Open Anyway</span>"
+      : "<b>Windows protected your PC</b><p>Microsoft Defender SmartScreen prevented an unrecognised app from starting.</p><u>More info</u><span>Run anyway</span>"
+    find("warning").className = `warning ${forMac ? "mac" : "windows"}`
+    find("again").href = link.href
+    find("started").showModal()
+  })
+}
+for (const link of document.querySelectorAll("#menu a")) link.addEventListener("click", () => find("menu").hidePopover())
 
 const wifi = find("wifi")
 const setWifi = (isOn) => {
