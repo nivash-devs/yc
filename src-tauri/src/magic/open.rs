@@ -381,6 +381,11 @@ pub fn meant(said: &str, things: &[Thing]) -> Vec<Thing> {
     if let Some(one) = best(said, things) {
         return vec![one];
     }
+    // "The thing I use for spreadsheets"
+    let is_told = ["the thing", "the app", "an app", "the program", "something", "whatever"].iter().any(|s| said.starts_with(s));
+    if let Some((_, use_of)) = said.rsplit_once(" for ").filter(|_| is_told) {
+        return best(use_of, things).into_iter().collect();
+    }
     // "youtube in chrome"
     for beside in [" in ", " on ", " with ", " using "] {
         if let Some((what, browser)) = said.rsplit_once(beside)
@@ -468,7 +473,7 @@ pub fn is_missing(thing: &Thing) -> bool {
 }
 
 /// How well a name fits, up to 100. Speech can be off by a letter.
-fn score(asked: &[String], name: &str, by_sound: bool) -> Option<i32> {
+pub fn score(asked: &[String], name: &str, by_sound: bool) -> Option<i32> {
     let there = words(name);
     if asked.is_empty() || there.is_empty() {
         return None;
@@ -634,6 +639,8 @@ mod tests {
             ("photoshop", "Adobe Photoshop"),
             ("adobe photoshop", "Adobe Photoshop"),
             ("my code editor", "Visual Studio Code"),
+            ("the thing i use for music", "Spotify"),
+            ("something for the door", ""),
             ("some music", ""),
             ("music", "Spotify"),
         ] {

@@ -18,7 +18,33 @@ export type Hit = {
 export type Folder = { path: string; files: number; missing: boolean }
 export type Problem = { name: string; path: string; error: string }
 export type Chat = { id: number; title: string }
-export type Turn = { question: string; answer: string; sources: Hit[] }
+export type Turn = { question: string; answer: string; sources: Hit[]; shown?: Shown }
+
+/** One message of a chat. */
+export type Line = {
+  /** "You" for the user, "Someone" if the app did not show who it was */
+  who: string
+  text: string
+  /** The message it answers, or empty */
+  reply: string
+  time: number
+  pictures: string[]
+}
+/** A chat or a mail with an answer. */
+export type Card = {
+  id: string
+  title: string
+  network: string
+  direct: boolean
+  time: number
+  waiting: boolean
+  text: string
+  is_written: boolean
+  lines: Line[]
+  face: string | null
+}
+/** `news` is one line for each chat, `messages` the messages themselves. Empty for mails. */
+export type Shown = { view: "news" | "messages" | ""; cards: Card[] }
 /** What the user said to remember, how they write, and the notes made from their files. */
 export type MemoryPart = "told" | "style" | "about"
 
@@ -31,7 +57,7 @@ export type Waiting = {
   /** Only for a mail */
   subject: string | null
   app: string
-  lines: string[]
+  lines: { who: string; text: string; time: number }[]
   time: number
   /** Empty until it is written */
   reply: string
@@ -52,6 +78,12 @@ export type Reading = {
   done: number
   total: number
   messages: number
+  /** Left alone, because opening them would mark them as read */
+  unread: number
+  /** Opened without anything to read */
+  missed: string[]
+  /** Not in the list any more */
+  gone: number
   /** The chat it is in, or what went wrong */
   text: string
 }
@@ -61,6 +93,8 @@ export type AppState = {
   name: string
   /** Goes through the chats by itself. The others are read while the user looks at them. */
   opens: boolean
+  /** Tried on the real app */
+  isTested: boolean
   isMail: boolean
   isOpen: boolean
   fromFiles: boolean
@@ -75,7 +109,9 @@ export type AppState = {
 
 export type Permission = { id: string; name: string; about: string; given: boolean }
 
-export type Pick = { title: string; unread: boolean; quiet: boolean; never: boolean }
+export type Pick = { key: string; title: string; unread: boolean; quiet: boolean; never: boolean }
+/** Who the user is in an app. `ask` has the people to pick from if the app doesn't say. */
+export type Account = { app: string; names: string[]; told: string[]; ask: string[] }
 export type Known = { id: string; title: string; app: string; messages: number; newest: number; never: boolean }
 
 export type Status = {
@@ -89,6 +125,8 @@ export type Status = {
   name: string
   /** If Magic Reply is on */
   magic: boolean
+  /** If it may use the mouse */
+  cursor: boolean
   atLogin: boolean
   version: string
   /** The newer version that is ready to install */
@@ -110,6 +148,7 @@ export type Answer =
   | { type: "sources"; sources: Hit[] }
   | { type: "loading" }
   | { type: "text"; text: string }
+  | { type: "shown"; shown: Shown }
   | { type: "done" }
   | { type: "error"; message: string }
 
@@ -127,6 +166,7 @@ export const deleteChat = (chat: number) => invoke<void>("delete_chat", { chat }
 export const memory = (part: MemoryPart) => invoke<string>("memory", { part })
 export const saveMemory = (part: MemoryPart, text: string) => invoke<void>("save_memory", { part, text })
 export const saveName = (name: string) => invoke<void>("save_name", { name })
+export const setCursor = (on: boolean) => invoke<void>("set_cursor", { on })
 export const setMagic = (on: boolean) => invoke<void>("set_magic", { on })
 export const setAtLogin = (on: boolean) => invoke<void>("set_at_login", { on })
 export const permissions = () => invoke<Permission[]>("permissions")
@@ -135,11 +175,14 @@ export const learn = (start: boolean) => invoke<void>("learn", { start })
 
 export const apps = () => invoke<AppState[]>("apps")
 export const appChats = (app: string) => invoke<Pick[]>("app_chats", { app })
-export const readApp = (app: string, chats: string[], never: string[]) => invoke<void>("read_app", { app, chats, never })
+export const readApp = (app: string, chats: string[], never: string[], unreadToo: boolean) =>
+  invoke<void>("read_app", { app, chats, never, unreadToo })
 /** Opens the app, or its website if it is not installed. */
 export const openApp = (name: string) => invoke<void>("magic_open", { name })
 export const stopReading = () => invoke<void>("stop_reading")
 export const switchApp = (app: string, on: boolean) => invoke<void>("switch_app", { app, on })
+export const accounts = () => invoke<Account[]>("accounts")
+export const setAccount = (app: string, names: string[]) => invoke<void>("set_account", { app, names })
 export const knownChats = () => invoke<Known[]>("known_chats")
 export const forgetChat = (id: string, never: boolean) => invoke<void>("forget_chat", { id, never })
 export const allowChat = (id: string) => invoke<void>("allow_chat", { id })
@@ -167,6 +210,9 @@ export const calendars = () => invoke<Calendar[]>("calendars")
 export const addCalendar = (place: string) => invoke<void>("add_calendar", { place })
 export const forgetCalendar = (place: string) => invoke<void>("forget_calendar", { place })
 
+export const isMetered = () => invoke<boolean>("is_metered")
+export const pauseDownload = () => invoke<void>("pause_download")
+
 export function useMind(mind: Mind, onProgress: (done: number, total: number) => void) {
   const channel = new Channel<{ done: number; total: number }>()
   channel.onmessage = ({ done, total }) => onProgress(done, total)
@@ -180,6 +226,12 @@ export function installUpdate(onProgress: (done: number, total: number) => void)
   return invoke<void>("install_update", { channel })
 }
 export const setUpdates = (on: boolean) => invoke<void>("set_updates", { on })
+
+/** A picture from a stored chat, or of the person in it. */
+export async function chatPicture(place: string, large: boolean) {
+  const bytes = await invoke<ArrayBuffer>("chat_picture", { place, large })
+  return URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }))
+}
 
 export async function pagePicture(path: string, page: number | null, small = false) {
   const bytes = await invoke<ArrayBuffer>("page_picture", { path, page, small })

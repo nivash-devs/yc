@@ -83,6 +83,15 @@ pub struct Counts {
     pub embedded: i64,
 }
 
+/// For an index from before the column was there.
+fn add_column(db: &Connection, table: &str, name: &str, kind: &str) -> Result<()> {
+    let sql = "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2";
+    if db.query_row(sql, [table, name], |r| r.get::<_, i64>(0))? == 0 {
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
+    }
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &Path, key: &Key) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -106,7 +115,8 @@ impl Db {
                  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
                  question TEXT NOT NULL,
                  answer TEXT NOT NULL DEFAULT '',
-                 sources TEXT NOT NULL DEFAULT '[]'
+                 sources TEXT NOT NULL DEFAULT '[]',
+                 shown TEXT NOT NULL DEFAULT ''
              );
              CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id);
              CREATE TABLE IF NOT EXISTS talks (
@@ -129,6 +139,17 @@ impl Db {
                  PRIMARY KEY (chat_id, id)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS messages_time ON messages(chat_id, time);
+             CREATE TABLE IF NOT EXISTS people (
+                 app TEXT NOT NULL,
+                 id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 PRIMARY KEY (app, id)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS photos (
+                 place TEXT PRIMARY KEY,
+                 chat_id TEXT NOT NULL REFERENCES talks(id) ON DELETE CASCADE,
+                 jpeg BLOB NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, text TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS events (
                  calendar TEXT NOT NULL,
@@ -144,7 +165,8 @@ impl Db {
                  time INTEGER NOT NULL,
                  state TEXT NOT NULL,
                  text TEXT NOT NULL,
-                 sources TEXT NOT NULL
+                 sources TEXT NOT NULL,
+                 written INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS learned (
                  path TEXT PRIMARY KEY,
@@ -190,6 +212,10 @@ impl Db {
             ))?;
         }
         crate::messages::take_over(&connection)?;
+        crate::messages::add_people(&connection)?;
+        crate::messages::drop_events(&connection)?;
+        add_column(&connection, "turns", "shown", "TEXT NOT NULL DEFAULT ''")?;
+        add_column(&connection, "replies", "written", "INTEGER NOT NULL DEFAULT 0")?;
         // Older versions counted a photo without text as a problem
         for ending in ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] {
             connection.execute(
@@ -284,12 +310,14 @@ impl Db {
              DELETE FROM turns;
              DELETE FROM chats;
              DELETE FROM messages;
+             DELETE FROM photos;
+             DELETE FROM people;
              DELETE FROM talks;
              DELETE FROM memory;
              DELETE FROM learned;
              DELETE FROM events;
              DELETE FROM replies;
-             DELETE FROM settings WHERE name IN ('name', 'reads', 'calendars', 'inbox', 'greeted');
+             DELETE FROM settings WHERE name IN ('name', 'reads', 'calendars', 'inbox', 'greeted', 'accounts');
              COMMIT;
              VACUUM;
              PRAGMA wal_checkpoint(TRUNCATE);

@@ -36,6 +36,8 @@ pub struct Place {
 }
 
 pub enum Key {
+    /// Just went down, which can still become a tap
+    Down,
     Tapped(Tap),
     /// Still down, longer than a tap takes
     Held,
@@ -50,6 +52,7 @@ pub fn watch_keys(mut on_key: impl FnMut(Key) + 'static) {
     mac::stay_quick();
     let (mut taps, start) = (Taps::default(), Instant::now());
     let (mut count, mut is_held) = (mac::count_of_keys(), false);
+    let mut is_pressed = false;
     loop {
         // Nobody is there, so it can look less often
         let is_quiet = mac::idle() > 60.0;
@@ -77,8 +80,10 @@ pub fn watch_keys(mut on_key: impl FnMut(Key) + 'static) {
             on_key(Key::Tapped(tap));
         }
         if !is_down {
-            is_held = false;
+            (is_held, is_pressed) = (false, false);
             on_key(Key::Up);
+        } else if !std::mem::replace(&mut is_pressed, true) {
+            on_key(Key::Down);
         }
     }
 }

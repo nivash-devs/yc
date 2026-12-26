@@ -13,8 +13,11 @@ mod magic;
 pub mod memory;
 pub mod messages;
 pub mod models;
+mod network;
 mod ocr;
 pub mod paths;
+mod people;
+mod recap;
 mod permissions;
 mod pictures;
 mod ready;
@@ -52,6 +55,8 @@ fn say(error: impl std::fmt::Display) -> String {
 struct Session {
     question: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     downloading: AtomicBool,
+    /// Wakes when the user wants the download to wait
+    pause: tokio::sync::Notify,
     /// How many pictures are opened at the same time
     opening: tokio::sync::Semaphore,
 }
@@ -78,6 +83,8 @@ struct Status {
     name: String,
     /// If Magic Reply is on
     magic: bool,
+    /// If it may use the mouse
+    cursor: bool,
     /// Starts by itself when the computer does
     at_login: bool,
     version: &'static str,
@@ -107,6 +114,10 @@ enum Answer {
     Loading,
     Text {
         text: String,
+    },
+    /// Chats to show with the answer
+    Shown {
+        shown: recap::Shown,
     },
     Done,
     Error {
@@ -139,6 +150,7 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
         name: core.db.setting("name").map_err(say)?,
         magic: magic::is_on(&core),
+        cursor: magic::may_click(&core),
         at_login: app.autolaunch().is_enabled().unwrap_or(false),
         version: env!("CARGO_PKG_VERSION"),
         update: update::found(&core),
@@ -182,12 +194,13 @@ struct Writing {
     turn: i64,
     text: String,
     sources: Vec<Hit>,
+    shown: recap::Shown,
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
         if !self.text.is_empty() {
-            let _ = self.core.db.save_answer(self.turn, &self.text, &self.sources);
+            let _ = self.core.db.save_answer(self.turn, &self.text, &self.sources, &self.shown);
         }
     }
 }
@@ -212,7 +225,7 @@ async fn ask(
     channel.send(Answer::Started { chat }).map_err(say)?;
     let task = tauri::async_runtime::spawn(async move {
         let _busy = core.start_asking();
-        let mut writing = Writing { core: core.clone(), turn, text: String::new(), sources: Vec::new() };
+        let mut writing = Writing { core: core.clone(), turn, text: String::new(), sources: Vec::new(), shown: Default::default() };
         let last = match write_answer(&core, &history, &message, &today, &mut writing, &channel).await {
             Ok(()) => Answer::Done,
             Err(error) => Answer::Error { message: error.to_string() },
@@ -238,14 +251,85 @@ async fn write_answer(
         channel.send(Answer::Text { text: writing.text.clone() })?;
         return Ok(());
     }
+    let full = chat::in_full(core, history, message);
+    let message = full.as_deref().unwrap_or(message);
+    let order = chat::as_order(message).filter(|o| messages::named_chat(&core.db, o).is_ok_and(|c| c.is_some()));
+    let message = order.as_deref().unwrap_or(message);
+    if chat::is_bare_reply(message)
+        && let Some(found) = recap::nothing_to_answer(&core.db, message)?
+    {
+        writing.text = found.text.clone();
+        writing.shown = found.shown.clone();
+        channel.send(Answer::Text { text: found.text })?;
+        channel.send(Answer::Shown { shown: found.shown })?;
+        return Ok(());
+    }
+    if let Some((id, what)) = recap::to_tell(&core.db, message)? {
+        wake(core, channel).await?;
+        let (talk, said) = ready::place_of(&core.db, &id)?;
+        (writing.text, _) = magic::answer_chat(core, talk.direct, said, &what).await?;
+        channel.send(Answer::Text { text: writing.text.clone() })?;
+        read_ahead_later(core);
+        return Ok(());
+    }
+    // Who wrote what and when is looked up. A model would mix it up.
+    if let Some(wish) = recap::wish(&core.db, message, history.last().map(|t| &t.shown))? {
+        let sums_up = matches!(wish, recap::Wish::Chat(..)) && magic::orders::wants_summary(message);
+        let mut found = recap::answer(&core.db, wish)?;
+        if sums_up {
+            wake(core, channel).await?;
+            if let Some(text) = magic::sum_up_one(core, &found).await? {
+                found.text = text;
+            }
+        }
+        writing.text = found.text.clone();
+        writing.shown = found.shown.clone();
+        channel.send(Answer::Text { text: found.text.clone() })?;
+        channel.send(Answer::Shown { shown: found.shown.clone() })?;
+        let summed = magic::sum_up_chats(core, &found, |cards| {
+            writing.shown.cards = cards.to_vec();
+            let _ = channel.send(Answer::Shown { shown: writing.shown.clone() });
+        });
+        if let Err(error) = summed.await {
+            eprintln!("No sentences for the chats: {error:#}");
+        }
+        return Ok(());
+    }
+    // "Any meetings this week?" is about the newest messages
+    if let magic::orders::Order::AskChats(network) = magic::orders::order(message)
+        && core.db.networks()?.iter().any(|known| network.is_none_or(|n| n == known))
+        && calendar::am_i_free(&core.db, message)?.is_none()
+    {
+        wake(core, channel).await?;
+        let mut sent = 0;
+        let (text, cards) = magic::find_in_chats(core, network, message, |text| {
+            // Nothing there can also mean that it is older, so that is not said yet
+            if text.len() > magic::news::NOTHING.len() && !text.starts_with(magic::news::NOTHING) && text.is_char_boundary(sent) {
+                let _ = channel.send(Answer::Text { text: text[sent..].to_string() });
+                sent = text.len();
+            }
+        })
+        .await?;
+        let of_now = ["today", "tonight", "tomorrow", "week", "now", "yesterday", "weekend"];
+        let is_nothing = text.starts_with(magic::news::NOTHING);
+        if !is_nothing || message.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| of_now.contains(&w)) {
+            if sent == 0 {
+                channel.send(Answer::Text { text: text.clone() })?;
+            }
+            writing.text = text;
+            if !cards.is_empty() {
+                writing.shown = recap::Shown { view: "messages", cards };
+                channel.send(Answer::Shown { shown: writing.shown.clone() })?;
+            }
+            read_ahead_later(core);
+            return Ok(());
+        }
+    }
     let prepared = chat::prepare(core, history, message, today).await?;
     writing.sources = prepared.sources.clone();
     channel.send(Answer::Sources { sources: prepared.sources.clone() })?;
-    if !prepared.is_ready() && core.engine.chat_state() != State::Ready {
-        channel.send(Answer::Loading)?;
-        // On its own task, so a newer question does not cancel the loading
-        let loader = core.clone();
-        tauri::async_runtime::spawn(async move { load_chat(&loader).await }).await??;
+    if !prepared.is_ready() {
+        wake(core, channel).await?;
     }
     let used = chat::reply(core, &prepared, |text| {
         writing.text.push_str(text);
@@ -258,12 +342,53 @@ async fn write_answer(
         }
         channel.send(Answer::Sources { sources: writing.sources.clone() })?;
     }
+    if !prepared.is_draft() {
+        // The messages themselves say more than their number
+        let named: Vec<&Hit> = chat::named_sources(&writing.text, &writing.sources).collect();
+        if !prepared.is_ready() && pictures::is_promise(&writing.text) {
+            let found = pictures::promised(core, &writing.text, &named)?;
+            if found.is_empty() {
+                let text = "\n\nI have no picture of that to show though.".to_string();
+                writing.text.push_str(&text);
+                channel.send(Answer::Text { text })?;
+            } else {
+                writing.sources.extend(found);
+                channel.send(Answer::Sources { sources: writing.sources.clone() })?;
+            }
+            return Ok(());
+        }
+        let told = if prepared.is_ready() { Vec::new() } else { pictures::told(core, message, &writing.text)? };
+        if !told.is_empty() {
+            writing.sources.extend(told);
+            channel.send(Answer::Sources { sources: writing.sources.clone() })?;
+            return Ok(());
+        }
+        let cards = recap::proof(&core.db, message, &writing.text, &named, &writing.sources)?;
+        if !cards.is_empty() {
+            writing.shown = recap::Shown { view: "messages", cards };
+            channel.send(Answer::Shown { shown: writing.shown.clone() })?;
+        }
+    }
     if prepared.is_open_reply() {
-        // It ran on instructions of its own, so the usual ones are read again before the next question
-        let core = core.clone();
-        tauri::async_runtime::spawn(async move { core.engine.read_ahead(&chat::system(&core)?).await });
+        read_ahead_later(core);
     }
     Ok(())
+}
+
+async fn wake(core: &Arc<Core>, channel: &Channel<Answer>) -> anyhow::Result<()> {
+    if core.engine.chat_state() != State::Ready {
+        channel.send(Answer::Loading)?;
+        // On its own task, so a newer question does not cancel the loading
+        let loader = core.clone();
+        tauri::async_runtime::spawn(async move { load_chat(&loader).await }).await??;
+    }
+    Ok(())
+}
+
+/// It ran on instructions of its own, so the usual ones are read again before the next question.
+fn read_ahead_later(core: &Arc<Core>) {
+    let core = core.clone();
+    tauri::async_runtime::spawn(async move { core.engine.read_ahead(&chat::system(&core)?).await });
 }
 
 #[tauri::command]
@@ -357,6 +482,11 @@ async fn set_magic(core: Shared<'_>, on: bool) -> Reply<()> {
 }
 
 #[tauri::command]
+async fn set_cursor(core: Shared<'_>, on: bool) -> Reply<()> {
+    core.db.save_setting("cursor", if on { "on" } else { "off" }).map_err(say)
+}
+
+#[tauri::command]
 async fn set_at_login(app: AppHandle, on: bool) -> Reply<()> {
     let starter = app.autolaunch();
     if on { starter.enable() } else { starter.disable() }.map_err(say)
@@ -400,11 +530,17 @@ async fn app_chats(core: Shared<'_>, app: String) -> Reply<Vec<Pick>> {
 }
 
 #[tauri::command]
-async fn read_app(core: Shared<'_>, app: String, chats: Vec<String>, never: Vec<String>) -> Reply<()> {
+async fn read_app(
+    core: Shared<'_>,
+    app: String,
+    chats: Vec<String>,
+    never: Vec<String>,
+    unread_too: bool,
+) -> Reply<()> {
     for title in never {
         core.db.never_read(&app, &title).map_err(say)?;
     }
-    reader::read(&core, &app, chats).map_err(say)
+    reader::read(&core, &app, chats, unread_too).map_err(say)
 }
 
 #[tauri::command]
@@ -416,6 +552,19 @@ async fn stop_reading(core: Shared<'_>) -> Reply<()> {
 #[tauri::command]
 async fn switch_app(core: Shared<'_>, app: String, on: bool) -> Reply<()> {
     reader::switch(&core, &app, on).map_err(say)
+}
+
+/// Who the user is in each app.
+#[tauri::command]
+async fn accounts(core: Shared<'_>) -> Reply<Vec<people::Shown>> {
+    core.db.accounts().map_err(say)
+}
+
+#[tauri::command]
+async fn set_account(core: Shared<'_>, app: String, names: Vec<String>) -> Reply<()> {
+    let core = core.inner().clone();
+    // Every chat with that name is put right, which can take a moment
+    tokio::task::spawn_blocking(move || core.db.set_names(&app, &names)).await.map_err(say)?.map_err(say)
 }
 
 /// Every chat that is stored or left out.
@@ -535,7 +684,19 @@ fn show_app(app: AppHandle) {
     show_window(&app);
 }
 
-/// Downloads what a model still needs, then lets it write.
+/// If a big download could cost the user money
+#[tauri::command]
+async fn is_metered() -> bool {
+    tokio::task::spawn_blocking(network::is_metered).await.unwrap_or(false)
+}
+
+/// What is there already stays, so it goes on from there.
+#[tauri::command]
+fn pause_download(session: Managed<'_, Session>) {
+    session.pause.notify_waiters();
+}
+
+/// Downloads what a model still needs, then lets it write. Without internet it waits for it.
 #[tauri::command]
 async fn use_mind(
     core: Shared<'_>,
@@ -550,14 +711,28 @@ async fn use_mind(
     let last = Mutex::new(std::time::Instant::now());
     let result = match reqwest::Client::builder().read_timeout(Duration::from_secs(60)).build() {
         Ok(http) => {
-            models::download_missing(&http, &core.paths, mind, |done, total| {
+            let tell = |done, total| {
                 let mut last = last.lock().unwrap();
                 if last.elapsed() > Duration::from_millis(200) || done == total {
                     *last = std::time::Instant::now();
                     let _ = channel.send(Download { done, total });
                 }
-            })
-            .await
+            };
+            let work = async {
+                loop {
+                    match models::download_missing(&http, &core.paths, mind, &tell).await {
+                        Err(error) if models::is_offline(&error) => {
+                            let _ = channel.send(Download { done: 0, total: 0 });
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                        }
+                        done => break done,
+                    }
+                }
+            };
+            tokio::select! {
+                done = work => done,
+                () = session.pause.notified() => Err(anyhow::anyhow!("Paused")),
+            }
         }
         Err(error) => Err(error.into()),
     };
@@ -662,6 +837,7 @@ pub fn run() {
         .manage(Session {
             question: Mutex::default(),
             downloading: AtomicBool::default(),
+            pause: tokio::sync::Notify::new(),
             opening: tokio::sync::Semaphore::new(2),
         })
         .setup(|app| {
@@ -807,8 +983,11 @@ pub fn run() {
             install_update,
             set_updates,
             use_mind,
+            pause_download,
+            is_metered,
             save_name,
             set_magic,
+            set_cursor,
             set_at_login,
             permissions,
             ask_permission,
@@ -816,7 +995,9 @@ pub fn run() {
             magic::magic_close,
             magic::magic_copy,
             magic::magic_size,
-            magic::magic_picture,
+            magic::chat_picture,
+            accounts,
+            set_account,
             magic::magic_open
         ])
         .build(tauri::generate_context!())

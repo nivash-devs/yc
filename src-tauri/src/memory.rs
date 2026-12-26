@@ -430,7 +430,7 @@ mod tests {
     fn chats_keep_their_answers() {
         let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
         let (chat, first) = db.add_turn(None, "When does\nthe lease end?").unwrap();
-        db.save_answer(first, "In February [1].", &[]).unwrap();
+        db.save_answer(first, "In February [1].", &[], &Default::default()).unwrap();
         db.add_turn(Some(chat), "and the rent?").unwrap();
         let (other, _) = db.add_turn(None, "hi").unwrap();
         assert_eq!(db.chats().unwrap().iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["hi", "When does the lease end?"]);

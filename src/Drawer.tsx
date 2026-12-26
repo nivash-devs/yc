@@ -3,8 +3,7 @@ import type { KeyboardEvent } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
-import Cards, { forgetPictures } from "./Cards"
-import type { Card } from "./Cards"
+import Cards, { asText, forgetPictures } from "./Cards"
 import { KEY } from "./keys"
 
 type Note = {
@@ -24,7 +23,8 @@ type Note = {
   text: string
   sources: string[]
   heard: string
-  cards: Card[]
+  cards: api.Card[]
+  view: api.Shown["view"]
   /** Pages and pictures the answer came from */
   pages: Page[]
   /** Only if there is more than one thing to do */
@@ -46,6 +46,7 @@ const EMPTY: Note = {
   sources: [],
   heard: "",
   cards: [],
+  view: "",
   pages: [],
   steps: [],
   parts: [],
@@ -285,7 +286,7 @@ function Steps({ note }: { note: Note }) {
           </section>
         ))}
       </div>
-      {isDone && note.state === "result" && <Buttons text={note.text} />}
+      {isDone && note.state === "result" && <Buttons text={note.parts.map(wholeText).join("\n\n") || note.text} />}
     </div>
   )
 }
@@ -295,21 +296,25 @@ function Result({ note }: { note: Note }) {
     <div className="drawer-result">
       <Heard text={note.heard} />
       <Found note={note} />
-      <Buttons text={note.text} />
+      <Buttons text={wholeText(note)} />
     </div>
   )
 }
 
+/** What the Copy button takes. */
+function wholeText(note: Note) {
+  return note.view === "news" ? `${note.text}\n\n${asText(note)}`.trim() : note.text
+}
+
 function Found({ note }: { note: Note }) {
-  // A question about the chats has an answer over its cards, for news the cards say it all
-  const isAnswer =
-    note.cards.length > 0 && note.text !== "" && !note.cards.some((card) => note.text.includes(card.text))
+  // For mails the cards say it all
+  const isAnswer = note.cards.length > 0 && note.view !== "" && note.text !== ""
   return (
     <>
-      <h1>{note.title}</h1>
+      {note.title && <h1>{note.title}</h1>}
       {isAnswer && <p>{note.text}</p>}
       {note.cards.length > 0 ? (
-        <Cards cards={note.cards} />
+        <Cards cards={note.cards} view={note.view} />
       ) : (
         <div className="answer-row">
           <p>{note.text}</p>

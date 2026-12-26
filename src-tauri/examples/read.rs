@@ -2,6 +2,7 @@
 use ardent_lib::apps::{app_of, list, open_chat, system};
 
 fn main() {
+    println!("locked {}, may use the mouse {}", system::is_locked(), system::may_use_mouse());
     for window in system::windows() {
         let Some(app) = app_of(&window.program, &window.title) else { continue };
         let start = std::time::Instant::now();
@@ -23,7 +24,8 @@ fn main() {
                 count(&|e| e.last > 0)
             );
         }
-        match open_chat(app, &shot.view, &window.title) {
+        // Channels of a server are only read for a reply
+        match open_chat(app, &shot.view, &window.title).or_else(|| ardent_lib::apps::marked::any_place(app.name, &shot.view)) {
             Some(open) => {
                 let own = open.messages.iter().filter(|m| m.sender == "Me").count();
                 let names: std::collections::HashSet<&str> = open.messages.iter().map(|m| m.sender.as_str()).collect();
@@ -39,6 +41,16 @@ fn main() {
                     open.talk.title.chars().count(),
                     hours(open.messages.first()),
                     hours(open.messages.last())
+                );
+                let count = |is: &dyn Fn(&ardent_lib::messages::Message) -> bool| open.messages.iter().filter(|m| is(m)).count();
+                println!(
+                    "  {} by someone, {} replies, {} photos, {} without a time, chat id {}, user {}",
+                    count(&|m| m.sender == "Someone"),
+                    count(&|m| !m.reply.is_empty()),
+                    count(&|m| m.photo.is_some()),
+                    count(&|m| m.time == 0),
+                    !open.talk.id.is_empty(),
+                    !open.user.is_empty()
                 );
             }
             None => println!("  no chat is open"),

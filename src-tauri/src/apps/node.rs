@@ -54,6 +54,8 @@ pub struct Node {
     pub id: String,
     pub class: String,
     pub area: Area,
+    /// Scrolled out of sight. Its place can be wrong then.
+    pub is_hidden: bool,
 }
 
 impl Node {
@@ -78,6 +80,12 @@ impl View {
         let depth = self.0[at].depth;
         let end = self.0[at + 1..].iter().position(|n| n.depth <= depth).map_or(self.0.len(), |n| at + 1 + n);
         at..end
+    }
+
+    /// What a part stands in.
+    pub fn parent(&self, at: usize) -> Option<usize> {
+        let depth = self.0[at].depth;
+        self.0[..at].iter().rposition(|n| n.depth < depth)
     }
 
     pub fn find(&self, within: Range<usize>, is_it: impl Fn(&Node) -> bool) -> Option<usize> {
@@ -165,6 +173,13 @@ pub fn bare(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Whether two places show the same title. One made of emojis only has no letters to go by.
+pub fn is_same_title(a: &str, b: &str) -> bool {
+    let (x, y) = (bare(a), bare(b));
+    let signs = |t: &str| t.chars().filter(|c| !c.is_whitespace() && *c != '\u{fe0f}').collect::<String>();
+    if x.is_empty() && y.is_empty() { !signs(a).is_empty() && signs(a) == signs(b) } else { x == y }
+}
+
 #[cfg(test)]
 pub mod made_up {
     use super::*;
@@ -206,6 +221,7 @@ pub mod made_up {
                 id: id.replace('~', "."),
                 class: class.replace('.', " "),
                 area: Area { left, top, right: left + width, bottom: top + height },
+                is_hidden: false,
             }
         });
         View(nodes.collect())
@@ -231,6 +247,7 @@ mod tests {
         );
         assert_eq!(view.text(view.whole(1)), "See you at \u{1f389}\nBring the bag");
         assert_eq!(view.whole(1), 1..8);
+        assert_eq!((view.parent(7), view.parent(8), view.parent(0)), (Some(6), Some(0), None));
         assert_eq!(view.all(0..view.0.len(), |n| n.kind == Kind::Text).len(), 5);
     }
 }

@@ -45,7 +45,7 @@ pub fn day(text: &str, today: NaiveDate, day_first: bool) -> Option<NaiveDate> {
     let parts: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty()).collect();
     // The name of the day says nothing more
     let parts: Vec<&str> = parts.into_iter().filter(|p| !DAYS.iter().any(|d| short(p, d))).collect();
-    let month = parts.iter().position(|p| p.len() >= 3 && MONTHS.contains(&&p[..p.len().min(3)]) && p.is_ascii());
+    let month = parts.iter().position(|p| p.is_ascii() && p.get(..3).is_some_and(|m| MONTHS.contains(&m)));
     let numbers: Vec<i32> =
         parts.iter().filter_map(|p| p.trim_end_matches(|c: char| c.is_alphabetic()).parse().ok()).collect();
     let past = |year: Option<i32>, month: u32, day: u32| {
@@ -110,6 +110,15 @@ pub fn today() -> NaiveDate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// People write their names and messages in all kinds of letters, and each one is tried as a day.
+    #[test]
+    fn fancy_letters_are_no_day() {
+        for text in ["𝐑𝐚𝐣 𝐊", "𝐆𝐮𝐲𝐬, WHAT", "👍🏅", "ñandú 3", "дек 12", "12 𝐉𝐚𝐧", "é", "日曜日"] {
+            assert_eq!(day(text, today(), true), None, "{text}");
+            assert_eq!(clock(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn times_are_understood() {

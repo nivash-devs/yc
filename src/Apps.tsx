@@ -35,7 +35,7 @@ export default function Apps({ reading, onChange, onError }: Props) {
   const read = async (app: AppState) => {
     // Only a chat app that goes through its chats by itself has something to pick
     if (app.needs) return act(api.askPermission(app.needs))
-    if (!app.opens || app.isMail) return act(api.readApp(app.name, [], []))
+    if (!app.opens || app.isMail) return act(api.readApp(app.name, [], [], false))
     try {
       const chats = await api.appChats(app.name)
       setPicking({ app, chats })
@@ -60,9 +60,9 @@ export default function Apps({ reading, onChange, onError }: Props) {
           app={picking.app}
           chats={picking.chats}
           onCancel={() => setPicking(null)}
-          onRead={(chats, never) => {
+          onRead={(chats, never, unreadToo) => {
             setPicking(null)
-            act(api.readApp(picking.app.name, chats, never))
+            act(api.readApp(picking.app.name, chats, never, unreadToo))
           }}
         />
       ) : (
@@ -70,7 +70,10 @@ export default function Apps({ reading, onChange, onError }: Props) {
           {apps.map((app) => (
             <li key={app.name}>
               <div>
-                <h2>{app.name}</h2>
+                <h2>
+                  {app.name}
+                  {!app.isTested && <span className="small">not tested yet</span>}
+                </h2>
                 <p className="soft">{about(app)}</p>
               </div>
               {app.read > 0 && (
@@ -111,9 +114,17 @@ function about(app: AppState) {
   return app.opens ? "Open and ready" : "It saves the chats you open and scroll through yourself"
 }
 
+/** "Riya, orders and 4 more" */
+function listed(names: string[]) {
+  const first = names.slice(0, names.length > 4 ? 3 : 4)
+  const rest = names.length - first.length
+  if (rest > 0) return `${first.join(", ")} and ${rest} more`
+  return first.length > 1 ? `${first.slice(0, -1).join(", ")} and ${first[first.length - 1]}` : first[0]
+}
+
 /** What it is doing at the moment. */
 function Now({ reading, onStop }: { reading: Reading; onStop: () => void }) {
-  const { app, state, done, total, messages, text } = reading
+  const { app, state, done, total, messages, unread, missed, gone, text } = reading
   if (!state) return null
   if (state === "failed") {
     return (
@@ -125,7 +136,10 @@ function Now({ reading, onStop }: { reading: Reading; onStop: () => void }) {
   if (state === "done") {
     return (
       <p className="reading" role="status">
-        {app} is read. {messages > 0 ? some(messages, "new message") : "Nothing new"}
+        {app} is read. {messages > 0 ? some(messages, "new message") : "Nothing new"}.
+        {unread > 0 && ` ${some(unread, "unread chat")} left alone. I read them after you open them.`}
+        {missed.length > 0 && ` I found nothing to read in ${listed(missed)}.`}
+        {gone > 0 && ` I couldn't find ${some(gone, "chat")} in the list again.`}
       </p>
     )
   }
@@ -153,22 +167,24 @@ function Now({ reading, onStop }: { reading: Reading; onStop: () => void }) {
 type PickerProps = {
   app: AppState
   chats: Pick[]
-  onRead: (chats: string[], never: string[]) => void
+  onRead: (chats: string[], never: string[], unreadToo: boolean) => void
   onCancel: () => void
 }
 
-/** Unread chats start without a tick, because opening one marks it as read. */
+/** An unread chat is only opened if the user says so, because that marks it as read. */
 function Picker({ app, chats, onRead, onCancel }: PickerProps) {
-  const [picked, setPicked] = useState(() => new Set(chats.filter((c) => !c.unread && !c.never).map((c) => c.title)))
-  const [never, setNever] = useState(() => new Set(chats.filter((c) => c.never).map((c) => c.title)))
-  const open = chats.filter((c) => !never.has(c.title))
+  const [picked, setPicked] = useState(() => new Set(chats.filter((c) => !c.never).map((c) => c.key)))
+  const [never, setNever] = useState(() => new Set(chats.filter((c) => c.never).map((c) => c.key)))
+  const [unreadToo, setUnreadToo] = useState(false)
+  const open = chats.filter((c) => !never.has(c.key))
+  const unread = app.fromFiles ? 0 : open.filter((c) => c.unread).length
   const flip = (set: Set<string>, title: string) => {
     const next = new Set(set)
     if (!next.delete(title)) next.add(title)
     return next
   }
-  const all = open.length > 0 && open.every((c) => picked.has(c.title))
-  const count = open.filter((c) => picked.has(c.title)).length
+  const all = open.length > 0 && open.every((c) => picked.has(c.key))
+  const count = open.filter((c) => picked.has(c.key)).length
 
   return (
     <section className="picker">
@@ -177,7 +193,7 @@ function Picker({ app, chats, onRead, onCancel }: PickerProps) {
           <input
             type="checkbox"
             checked={all}
-            onChange={() => setPicked(new Set(all ? [] : open.map((c) => c.title)))}
+            onChange={() => setPicked(new Set(all ? [] : open.map((c) => c.key)))}
           />
           All {some(open.length, "chat")}
         </label>
@@ -187,30 +203,41 @@ function Picker({ app, chats, onRead, onCancel }: PickerProps) {
           disabled={count === 0}
           onClick={() =>
             onRead(
-              open.filter((c) => picked.has(c.title)).map((c) => c.title),
+              open.filter((c) => picked.has(c.key)).map((c) => c.key),
               [...never],
+              unreadToo,
             )
           }
         >
           Read {some(count, "chat")}
         </button>
       </header>
+      {unread > 0 && (
+        <label className="tick">
+          <input type="checkbox" checked={unreadToo} onChange={(event) => setUnreadToo(event.target.checked)} />
+          <span>
+            Open the {some(unread, "unread chat")} too <span className="small">They get marked as read</span>
+          </span>
+        </label>
+      )}
       <ul>
         {chats.map((chat) => {
-          const left = never.has(chat.title)
+          const left = never.has(chat.key)
           return (
-            <li key={chat.title}>
+            <li key={chat.key}>
               <label className={left ? "tick soft" : "tick"}>
                 <input
                   type="checkbox"
                   disabled={left}
-                  checked={!left && picked.has(chat.title)}
-                  onChange={() => setPicked(flip(picked, chat.title))}
+                  checked={!left && picked.has(chat.key)}
+                  onChange={() => setPicked(flip(picked, chat.key))}
                 />
                 <span className="ellipsis">{chat.title}</span>
               </label>
-              {chat.unread && !left && <span className="small">Unread, reading it marks it as read</span>}
-              <button className="quiet" onClick={() => setNever(flip(never, chat.title))}>
+              {chat.unread && !left && !app.fromFiles && (
+                <span className="small">{unreadToo ? "Unread" : "Unread, so I read it after you open it"}</span>
+              )}
+              <button className="quiet" onClick={() => setNever(flip(never, chat.key))}>
                 {left ? "Allow" : "Never read"}
               </button>
             </li>
@@ -220,7 +247,7 @@ function Picker({ app, chats, onRead, onCancel }: PickerProps) {
       <p className="small">
         {app.fromFiles
           ? `It reads them straight from this computer, so nothing gets marked as read.`
-          : `${app.name} comes to the front and the mouse moves by itself. Touch the mouse and it stops at once.`}
+          : `${app.name} comes to the front and the mouse moves by itself. It stops if it can't read the first three. Touch the mouse and it stops at once.`}
       </p>
     </section>
   )

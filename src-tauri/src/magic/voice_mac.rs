@@ -1,5 +1,5 @@
 //! The microphone on a Mac.
-use super::{LONGEST, PIECE, RATE, TAIL, loudness};
+use super::{Ending, LONGEST, PIECE, RATE, is_no_tap, loudness};
 use anyhow::{Result, bail};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -70,7 +70,17 @@ pub fn ask_to_listen() -> bool {
     if permission() != NOT_ASKED {
         return may_listen();
     }
-    std::thread::spawn(|| record(&AtomicBool::new(false), |_| ()));
+    // Longer than a tap, or it would not even start
+    std::thread::spawn(|| {
+        let on = AtomicBool::new(true);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(super::PRESS * 3);
+                on.store(false, Ordering::SeqCst);
+            });
+            let _ = record(&on, |_| ());
+        });
+    });
     true
 }
 
@@ -122,6 +132,7 @@ pub fn record(listening: &AtomicBool, mut level: impl FnMut(f32)) -> Result<Vec<
         bits: 16,
         reserved: 0,
     };
+    let since = Instant::now();
     let heard = Heard { sound: Mutex::default(), is_on: AtomicBool::new(true) };
     let mut queue = null_mut();
     unsafe {
@@ -135,6 +146,10 @@ pub fn record(listening: &AtomicBool, mut level: impl FnMut(f32)) -> Result<Vec<
                 AudioQueueEnqueueBuffer(queue, buffer, 0, null());
             }
         }
+        if !is_no_tap(listening, since) {
+            AudioQueueDispose(queue, 1);
+            return Ok(Vec::new());
+        }
         // The first time the system asks the user here
         if AudioQueueStart(queue, null()) != 0 {
             AudioQueueDispose(queue, 1);
@@ -142,17 +157,15 @@ pub fn record(listening: &AtomicBool, mut level: impl FnMut(f32)) -> Result<Vec<
         }
     }
     let start = Instant::now();
-    let mut over: Option<Instant> = None;
+    let mut ending = Ending::default();
     let mut told = 0;
-    while over.is_none_or(|at| at.elapsed() < TAIL) && start.elapsed() < LONGEST {
-        if over.is_none() && !listening.load(Ordering::SeqCst) {
-            over = Some(Instant::now());
-        }
+    while !ending.is_over(listening.load(Ordering::SeqCst)) && start.elapsed() < LONGEST {
         std::thread::sleep(Duration::from_millis(20));
         let sound = heard.sound.lock().unwrap_or_else(|e| e.into_inner());
-        if sound.len() >= told + PIECE {
-            level(loudness(&sound[told..]));
-            told = sound.len();
+        for piece in sound[told..].chunks_exact(PIECE) {
+            ending.levels.push(loudness(piece));
+            level(loudness(piece));
+            told += PIECE;
         }
     }
     heard.is_on.store(false, Ordering::SeqCst);

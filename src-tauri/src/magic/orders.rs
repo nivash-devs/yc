@@ -1,5 +1,6 @@
 //! What the user wants when they say or type something. The usual ways to ask are known here, so nothing has to be
 //! thought about before the work starts.
+use super::cursor::Act;
 use crate::replies::is_question;
 
 #[derive(Debug, PartialEq)]
@@ -12,6 +13,8 @@ pub enum Order {
     Mails,
     /// The newest chats, of one app if it is named
     Chats(Option<&'static str>),
+    /// Who wrote to the user, in one app if it is named, and if only the last hour counts
+    Who(Option<&'static str>, bool),
     /// Something certain in the mails, like a bill
     AskMails,
     /// Something certain in the chats, like a meeting
@@ -20,6 +23,8 @@ pub enum Order {
     Question,
     /// Something to write or to change
     Write,
+    /// Anything else gets an answer. Nothing is written unless the user asks for it.
+    Talk,
 }
 
 /// How something starts, to tell where the next order begins
@@ -29,9 +34,11 @@ pub enum Kind {
     Look,
     Ask,
     Write,
+    /// Something for the mouse
+    Act,
 }
 
-const APPS: [(&str, &str); 8] = [
+const APPS: [(&str, &str); 10] = [
     ("whatsapp", "WhatsApp"),
     ("discord", "Discord"),
     ("instagram", "Instagram"),
@@ -40,6 +47,8 @@ const APPS: [(&str, &str); 8] = [
     ("slack", "Slack"),
     ("messenger", "Messenger"),
     ("linkedin", "LinkedIn"),
+    ("teams", "Teams"),
+    ("imessage", "Messages"),
 ];
 const MAILS: &[&str] = &["email", "emails", "mail", "mails", "inbox", "gmail"];
 const CHATS: &[&str] = &["message", "messages", "chats", "texts", "dms"];
@@ -70,6 +79,31 @@ const WRITING: &[&str] = &[
 ];
 const LOOK_UP: &[&str] =
     &["tell me", "show me", "find", "search", "look up", "remind me", "explain", "give me", "check", "list"];
+/// "What's going on" means the chats, wherever the user is
+const WHATS_NEW: &[&str] = &[
+    "what's going on",
+    "whats going on",
+    "what is going on",
+    "what's new",
+    "whats new",
+    "what is new",
+    "what's happening",
+    "whats happening",
+    "what did i miss",
+    "what have i missed",
+    "did i miss",
+    "anything new",
+    "any news",
+    "catch me up",
+    "bring me up to speed",
+    "what happened",
+];
+/// What people do with a message
+const SAYING: &[&str] = &[
+    "say", "says", "said", "saying", "ask", "asked", "asking", "text", "texts", "texted", "texting", "write", "wrote",
+    "writing", "message", "messages", "messaged", "messaging", "mention", "mentioned", "send", "sent", "ping", "pinged",
+    "dm", "dms", "dmed", "dm'd", "talk", "talked", "talking", "reply", "replied",
+];
 /// Words that say nothing about what is looked for
 const PLAIN: &[&str] = &[
     "a",
@@ -104,12 +138,14 @@ const PLAIN: &[&str] = &[
     "is",
     "it",
     "latest",
+    "lately",
     "last",
     "list",
     "look",
     "me",
     "miss",
     "missed",
+    "most",
     "my",
     "new",
     "news",
@@ -199,10 +235,17 @@ const QUESTIONS: &[&str] = &[
     "is anyone",
     "has anyone",
 ];
+const EVERYBODY: &[&str] = &[
+    "anyone", "someone", "anybody", "somebody", "everyone", "people", "person", "be", "guys", "bro", "da", "man", "while", "away", "gone",
+    "with", "by", "here", "catch", "bring", "speed", "at", "world", "life",
+];
 /// Said out of politeness or habit
 const POLITE: &[&str] = &[
     "hey",
     "hi",
+    "yo",
+    "bro",
+    "dude",
     "ok",
     "okay",
     "so",
@@ -223,6 +266,17 @@ const POLITE: &[&str] = &[
     "now",
 ];
 
+/// What the mouse should do. What to type keeps the capitals of the user.
+pub fn to_act(said: &str) -> Option<Act> {
+    let kept = said.trim();
+    let lower = kept.to_lowercase().replace('’', "'");
+    let act = super::cursor::act(without_politeness(&lower))?;
+    let Act::Type { text, into } = act else { return Some(act) };
+    let at = lower.find(&text).filter(|_| lower.len() == kept.len());
+    let text = at.and_then(|at| kept.get(at..at + text.len())).map_or(text, String::from);
+    Some(Act::Type { text, into })
+}
+
 /// What to open, and if that is surely what the user wants. "Start the mail with hello" is not about opening.
 pub fn to_open(said: &str) -> Option<(String, bool)> {
     let lower = said.to_lowercase().replace('’', "'");
@@ -233,13 +287,19 @@ pub fn to_open(said: &str) -> Option<(String, bool)> {
         (!what.is_empty()).then(|| what.to_string())
     };
     let sure = after(&["open up", "open", "launch"]).filter(|w| !["it", "this", "that"].contains(&w.as_str()));
-    let maybe = || after(&["start", "run", "go to", "take me to", "bring up", "pull up", "show me", "show"]);
+    // "Bro just open Spotify" can sound like "opens Potify"
+    let maybe = || after(&["opens", "start", "run", "go to", "take me to", "bring up", "pull up", "show me", "show"]);
     // "Open my emails" is about the inbox, "open my newest emails" and "show me my emails" about what is in it
     let has_new = bare.split_whitespace().any(|w| w != "my" && NEW.contains(&w));
     if (sure.is_none() || has_new) && matches!(order(said), Order::Mails | Order::Chats(_)) {
         return None;
     }
     sure.map(|what| (what, true)).or_else(|| maybe().map(|what| (what, false)))
+}
+
+/// The chat app that is named.
+pub fn app_named(said: &[String]) -> Option<&'static str> {
+    APPS.iter().find(|(word, _)| said.iter().any(|w| w == word)).map(|(_, name)| *name)
 }
 
 pub fn order(said: &str) -> Order {
@@ -249,7 +309,10 @@ pub fn order(said: &str) -> Order {
     let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let starts = |list: &[&str]| list.iter().any(|s| starts_with(bare, s));
     let is_short = words.len() <= 5;
-    let is_here = has(&["this", "that", "here", "screen", "page"]);
+    // "This week" is a time, not something on the screen
+    let is_time = |w: &str| ["week", "month", "year", "morning", "evening", "afternoon", "weekend"].contains(&w);
+    let is_here = has(&["that", "here", "screen", "page"])
+        || words.iter().enumerate().any(|(i, w)| *w == "this" && !words.get(i + 1).is_some_and(|w| is_time(w)));
 
     if is_short && !has(&["to"]) && starts(&["reply", "answer this", "answer that", "write a reply", "respond"])
         || ["reply to this", "reply to that", "reply to it"].contains(&bare)
@@ -260,10 +323,29 @@ pub fn order(said: &str) -> Order {
     if is_short && is_correcting && !has(&["changes"]) {
         return Order::Correct;
     }
-    if starts(WRITING) {
+    // "Thank Dev for the pictures" is a text, "thank you" is not
+    let is_thanks = starts(&["thank you", "thanks"]);
+    // "Tell Meera to open the gate" is a message, "tell me" and "tell us" ask for something
+    let tells_someone = words.len() > 3
+        && words[0] == "tell"
+        && !["me", "us", "a", "the", "if", "what", "who", "when", "where", "why", "how"].contains(&words[1]);
+    if (starts(WRITING) || tells_someone) && !is_thanks {
         return Order::Write;
     }
-    let sums_up = starts(&["summarize", "summarise", "sum up", "sum it up", "recap", "summary"]);
+    if !is_here && bare.split_whitespace().count() <= 12 {
+        let app = APPS.iter().find(|(word, _)| words.contains(word)).map(|(_, name)| *name);
+        let is_plain = |w: &&str| PLAIN.contains(w) || SAYING.contains(w) || CHATS.contains(w) || is_app(w);
+        let asks_who = starts(&["who", "who's", "did anyone", "did someone", "has anyone", "anyone", "tell me who"]);
+        let to_me = has(&["me", "my"]) || has(CHATS);
+        if asks_who && to_me && has(SAYING) && words.iter().all(|w| is_plain(&w) || EVERYBODY.contains(w)) && !has(MAILS) {
+            return Order::Who(app, has(&["just", "now"]));
+        }
+        let is_new = WHATS_NEW.iter().any(|s| starts_with(bare, s));
+        if is_new && words.iter().all(|w| is_plain(&w) || EVERYBODY.contains(w)) && !has(MAILS) {
+            return Order::Chats(app);
+        }
+    }
+    let sums_up = starts(SUMS_UP);
     let app = APPS.iter().find(|(word, _)| words.contains(word)).map(|(_, name)| *name);
     let is_asking = starts(QUESTIONS) || starts(LOOK_UP);
     if !is_here && (has(NEW) || sums_up || is_short || is_asking) {
@@ -300,11 +382,112 @@ pub fn order(said: &str) -> Order {
     if by_people && is_asking && !is_here && !has(MAILS) {
         return Order::AskChats(app);
     }
+    // "Do I have any meetings this week" is about the calendar and the chats. Files are only meant if they are named.
+    let is_mine = has(&["i", "my", "we", "our", "any"]);
+    let in_files = has(&["file", "files", "document", "documents", "pdf", "folder", "notes", "agreement", "contract"]);
+    let of_people = has(&["meeting", "meetings", "call", "calls", "plans", "appointment", "appointments"]);
+    let is_asked = is_asking
+        || is_question(bare)
+        || starts(&["do i", "do we", "have i got", "am i", "are there", "is there", "any"]);
+    if of_people && is_mine && is_asked && !is_here && !in_files && !has(MAILS) {
+        return Order::AskChats(app);
+    }
     let asks_here = is_here && starts(&["what's", "what is", "what does", "explain", "read", "tell me"]);
     if sums_up || asks_here {
         return Order::Summary;
     }
-    if is_question(bare) || starts(LOOK_UP) { Order::Question } else { Order::Write }
+    if is_question(bare) || starts(LOOK_UP) { Order::Question } else { Order::Talk }
+}
+
+/// "Nah, shorter" and "no make it more formal", without the first word that only says that something was not right.
+pub fn change_of_mind(said: &str) -> String {
+    let lower = said.to_lowercase();
+    let mut bare = without_politeness(lower.trim());
+    for no in ["nah", "no", "nope", "hmm", "hm", "actually", "wait", "but", "na"] {
+        if starts_with(bare, no) {
+            bare = without_politeness(bare[no.len()..].trim_start_matches(|c: char| !c.is_alphanumeric()));
+        }
+    }
+    bare.to_string()
+}
+
+/// What to do with the text that was just written, if that is what the user talks about.
+pub fn change_of_text(said: &str) -> Option<String> {
+    const LONGEST: usize = 24;
+    let order = change_of_mind(said);
+    let count = order.split_whitespace().count();
+    let is_change = crate::chat::changes_text(&order)
+        || ["make", "add", "remove", "leave out", "drop", "without", "change", "replace", "put in", "more", "less", "too",
+            "say it", "start with", "end with", "use", "mention", "also mention", "also say", "take out", "in hindi",
+            "in english", "translate"]
+        .iter()
+        .any(|s| starts_with(&order, s));
+    // "Any more messages" and "use chrome" are about something else
+    (is_change && count > 0 && count <= LONGEST && !is_question(&order) && !names_a_place(&order)).then(|| match () {
+        _ if starts_with(&order, "too long") || starts_with(&order, "shorter") => {
+            "make it shorter, with only the words it needs".into()
+        }
+        _ if starts_with(&order, "too short") => "make it a bit longer".into(),
+        _ if starts_with(&order, "too formal") => "make it more casual".into(),
+        _ if starts_with(&order, "too casual") => "make it more formal".into(),
+        _ => order,
+    })
+}
+
+const SUMS_UP: &[&str] = &["summarize", "summarise", "sum up", "sum it up", "recap", "summary"];
+
+pub fn wants_summary(said: &str) -> bool {
+    let lower = said.to_lowercase();
+    let bare = without_politeness(lower.trim());
+    SUMS_UP.iter().any(|s| starts_with(bare, s))
+}
+
+/// If someone wants to see what others wrote.
+pub fn asks_for_messages(said: &str) -> bool {
+    let lower = said.to_lowercase().replace('’', "'");
+    let bare = without_politeness(lower.trim());
+    let starts = |list: &[&str]| list.iter().any(|s| starts_with(bare, s));
+    let mut words = bare.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    (starts(QUESTIONS) || starts(LOOK_UP) || starts(SUMS_UP) || starts(&["read", "show", "open", "last", "latest", "messages"]))
+        && words.any(|w| SAYING.contains(&w) || CHATS.contains(&w))
+}
+
+/// "Who is waiting for my answer" or "who do I still need to reply to".
+pub fn asks_who_waits(said: &str) -> bool {
+    const ANSWER: &[&str] = &["answer", "answered", "reply", "replied", "respond", "responded", "response"];
+    const OPEN: &[&str] = &["need", "should", "have", "must", "haven't", "havent", "still", "yet", "didn't", "didnt", "not"];
+    let lower = said.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    let asks = words.first().is_some_and(|w| ["who", "whom", "who's", "whos", "is", "anyone", "which"].contains(w));
+    asks && words.len() <= 12
+        && !has(MAILS)
+        && (has(&["waiting", "waits"]) && has(&["my", "me"]) || has(ANSWER) && has(&["i"]) && has(OPEN))
+}
+
+/// A word that says nothing about what is looked for in the messages.
+pub fn is_plain(word: &str) -> bool {
+    const MORE: &[&str] = 
+        &["summarize", "summarise", "sum", "up", "recap", "summary", "with", "between", "her", "him", "them", "they", "he", "she", "his", "their", "s", "chat", "chats", "conversation", "exactly"];
+    PLAIN.contains(&word) || SAYING.contains(&word) || CHATS.contains(&word) || MORE.contains(&word) || is_app(word)
+}
+
+/// "Did anyone say something about a hackathon" only asks for the messages where it stands.
+pub fn asks_who_mentioned(said: &str) -> Option<Vec<String>> {
+    let lower = said.to_lowercase().replace('’', "'");
+    let bare = without_politeness(lower.trim().trim_end_matches(['.', '!', '?']));
+    let by = ["did anyone", "did someone", "did anybody", "did somebody", "has anyone", "has someone", "has anybody", "who"];
+    let start = by.iter().find(|b| starts_with(bare, b))?;
+    let rest = &bare[start.len()..];
+    // What stands behind these is what it is about
+    let after = [" about ", " mentioned ", " mention "].iter().filter_map(|m| rest.find(m).map(|at| at + m.len())).max()?;
+    let before: Vec<&str> = rest[..after].split_whitespace().collect();
+    let is_only_that = before.iter().all(|w| is_plain(w) || EVERYBODY.contains(w) || ["something", "anything", "else"].contains(w));
+    if !is_only_that || !before.iter().any(|w| SAYING.contains(w)) && !before.contains(&"talking") {
+        return None;
+    }
+    let topics: Vec<String> = topics(&rest[after..]).into_iter().filter(|w| !EVERYBODY.contains(&w.as_str())).collect();
+    (!topics.is_empty() && topics.len() <= 3).then_some(topics)
 }
 
 /// The words of a question that say what it is about.
@@ -346,6 +529,8 @@ pub fn kind(said: &str) -> Option<Kind> {
     let starts = |list: &[&str]| list.iter().any(|s| starts_with(bare, s));
     if starts(&["open", "launch", "start", "go to", "take me to", "bring up", "pull up", "play", "google"]) {
         Some(Kind::Open)
+    } else if super::cursor::act(bare).is_some() {
+        Some(Kind::Act)
     } else if starts(LOOK_UP) || starts(&["summarize", "summarise", "sum up", "sum it up", "recap", "read", "show"]) {
         Some(Kind::Look)
     } else if starts(WRITING) {
@@ -380,7 +565,7 @@ pub fn to_search(said: &str) -> Option<(String, String)> {
     Some((what.trim().into(), site.trim_start_matches("the ").to_lowercase()))
 }
 
-fn starts_with(text: &str, start: &str) -> bool {
+pub fn starts_with(text: &str, start: &str) -> bool {
     text.strip_prefix(start).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '\''))
 }
 
@@ -409,6 +594,7 @@ mod tests {
     fn opening_is_understood() {
         for (said, wanted) in [
             ("Open Chrome.", Some(("chrome", true))),
+            ("Bro just opens Potify.", Some(("potify", false))),
             ("can you please open up whatsapp", Some(("whatsapp", true))),
             ("Launch VS Code", Some(("vs code", true))),
             ("go to youtube", Some(("youtube", false))),
@@ -437,6 +623,30 @@ mod tests {
     }
 
     #[test]
+    fn the_last_text_can_be_changed() {
+        for (said, order) in [
+            ("Nah, shorter.", Some("make it shorter, with only the words it needs")),
+            ("no make it more formal", Some("make it more formal")),
+            ("too long", Some("make it shorter, with only the words it needs")),
+            ("ok add that I'm bringing the bat", Some("add that i'm bringing the bat")),
+            ("It's good.", None),
+            ("yes", None),
+            ("what's more important", None),
+            ("open chrome", None),
+        ] {
+            assert_eq!(change_of_text(said).as_deref(), order, "{said}");
+        }
+    }
+
+    #[test]
+    fn typing_keeps_the_capitals() {
+        let wanted = Act::Type { text: "Hi Tara".into(), into: None };
+        assert_eq!(to_act("Please type Hi Tara"), Some(wanted));
+        assert_eq!(to_act("tell Tara to click the link"), None);
+        assert_eq!(kind("click on settings"), Some(Kind::Act));
+    }
+
+    #[test]
     fn orders_are_understood() {
         let all = [
             ("Just tell me my recent emails.", Order::Mails),
@@ -448,6 +658,10 @@ mod tests {
             ("What did Meera write in her last message on WhatsApp?", Order::Question),
             ("Any speculated meetings on WhatsApp today?", Order::AskChats(Some("WhatsApp"))),
             ("did anyone ask for money in my messages", Order::AskChats(None)),
+            ("Do I have any meetings this week?", Order::AskChats(None)),
+            ("what are my plans tomorrow", Order::AskChats(None)),
+            ("what did people say on slack this week", Order::AskChats(Some("Slack"))),
+            ("which meetings are in my notes folder", Order::Question),
             ("Tell me if anyone said anything about a meeting", Order::AskChats(None)),
             ("tell them if someone asked, I'm out", Order::Write),
             ("Is there a mail about the school fees?", Order::AskMails),
@@ -466,7 +680,21 @@ mod tests {
             ("reply to the email that I can't come", Order::Write),
             ("Tell her yes, but I can only come after 8:30 on Monday.", Order::Write),
             ("Write a mail to Dev about my new address", Order::Write),
-            ("yes but at 8", Order::Write),
+            ("tell Meera to open the gate and find the keys", Order::Write),
+            ("tell me about the lease", Order::Question),
+            ("yes but at 8", Order::Talk),
+            ("It's good.", Order::Talk),
+            ("thank you", Order::Talk),
+            ("Thank Dev for the pictures", Order::Write),
+            ("nah, too long", Order::Talk),
+            ("Who just messaged me?", Order::Who(None, true)),
+            ("who texted me on whatsapp", Order::Who(Some("WhatsApp"), false)),
+            ("did anyone message me", Order::Who(None, false)),
+            ("What's going on?", Order::Chats(None)),
+            ("whats going on on discord", Order::Chats(Some("Discord"))),
+            ("what did i miss while i was gone", Order::Chats(None)),
+            ("what's going on here", Order::Summary),
+            ("what happened with the lease", Order::Question),
             ("make it shorter", Order::Write),
             ("What is the rent in the Indiranagar agreement?", Order::Question),
             ("Tell me the rent in the Indiranagar agreement", Order::Question),

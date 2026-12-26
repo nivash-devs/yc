@@ -1,8 +1,9 @@
 //! Pictures the user asks to see. Finding them needs no writing, so the answer is there at once.
 use crate::core::Core;
-use crate::db::{Hit, Picture};
+use crate::db::{Db, Hit, Picture};
 use crate::engine::State;
 use crate::extract::{Kind, kind_of};
+use crate::magic::orders;
 use crate::search::words;
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate};
@@ -79,6 +80,21 @@ const FILLER: &[&str] = &[
     "taken", "the", "there", "to", "up", "us", "wala", "wali", "want", "was", "we", "where", "which", "with", "you",
     "your",
 ];
+/// Said to agree, or out of habit
+const YES: &[&str] = &[
+    "yes", "yea", "yeah", "yep", "yup", "ya", "ye", "ok", "okay", "sure", "haan", "han", "go", "ahead", "then", "now", "so",
+    "br", "bruh", "man", "plz", "dude", "just", "only",
+];
+/// Where the words begin that say which ones
+const FROM: &[&str] = &["from", "of", "in", "with"];
+const CHATS: &[&str] = &["chat", "chats", "message", "messages", "dm", "dms", "group", "groups", "texts"];
+const SENT: &[&str] = &["sent", "send", "got", "received", "receive", "share", "shared"];
+/// The user wants something else than to look at what came in a chat
+const NO_LOOK: &[&str] = &[
+    "how", "many", "count", "when", "why", "say", "says", "text", "total", "amount", "number", "price", "write", "draft",
+    "reply", "respond", "caption", "email", "mail", "post", "create", "make", "generate", "draw", "edit", "crop", "delete",
+    "remove", "rename", "describe", "explain", "compare", "translate", "summarize", "summarise", "read", "remember",
+];
 const MONTHS: &[&str] = &[
     "january",
     "february",
@@ -94,7 +110,179 @@ const MONTHS: &[&str] = &[
     "december",
 ];
 
-type Period = RangeInclusive<NaiveDate>;
+pub type Period = RangeInclusive<NaiveDate>;
+
+/// Pictures that came in a chat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FromChats {
+    pub app: Option<&'static str>,
+    /// Who sent them or which chat they are in
+    pub terms: Vec<String>,
+    pub period: Option<Period>,
+    pub limit: usize,
+    /// If chats are named, and not only a word that could be a person
+    pub is_sure: bool,
+}
+
+/// "Show me the pictures from WhatsApp" or "what photos did Tara send me".
+pub fn from_chats(message: &str, today: NaiveDate) -> Option<FromChats> {
+    const MOST: usize = 12;
+    let said = words(message);
+    let has = |list: &[&str]| said.iter().any(|w| list.contains(&w.as_str()));
+    let is_file = said.iter().any(|w| w.starts_with("screenshot")) || has(&["folder", "folders", "file", "files"]);
+    if said.is_empty() || said.len() > 16 || !names_a_picture(message) || is_file || has(NO_LOOK) || said[0] == "send" {
+        return None;
+    }
+    let asks = has(&["what", "whats", "which", "who", "did", "any"]);
+    if asks && !has(SENT) && !has(SHOW) && !has(&["any", "new"]) || !asks && !has(SHOW) && said.len() > 7 {
+        return None;
+    }
+    let app = orders::app_named(&said);
+    let (period, mut left) = period(&said, today);
+    let count = left.iter().position(|w| w.parse::<usize>().is_ok_and(|n| (1..=MOST).contains(&n)));
+    let count = count.map(|place| left.remove(place).parse().unwrap_or(MOST));
+    let single = has(NEWEST) && !said.iter().any(|w| is_name(w) && w.ends_with('s'));
+    const ASKS: &[&str] = &["what", "whats", "which", "who", "did", "does", "new", "has", "app"];
+    left.retain(|w| {
+        let known = [SHOW, FILLER, NEWEST, POINTERS, YES, CHATS, SENT, ASKS].iter().any(|list| list.contains(&w.as_str()));
+        !known && !is_name(w) && orders::app_named(std::slice::from_ref(w)).is_none()
+    });
+    let is_sure = app.is_some() || has(CHATS);
+    let limit = count.unwrap_or(if single { 1 } else { MOST });
+    (is_sure || !left.is_empty()).then_some(FromChats { app, terms: left, period, limit, is_sure })
+}
+
+/// If a picture file is called like that, or is in a folder that is.
+pub fn is_in_files(core: &Db, terms: &[String]) -> Result<bool> {
+    let folders = core.folders()?;
+    Ok(!terms.is_empty()
+        && core.pictures()?.iter().any(|p| {
+            let place = place_words(&p.path, &folders);
+            terms.iter().all(|t| place.iter().any(|w| same(w, t)))
+        }))
+}
+
+/// "Yea show them" or "show me 5 from june" right after pictures, said in full. Nothing if it is about something else.
+/// `before` are the messages before it with their answers, oldest first. `known` tells if pictures are called like that.
+pub fn in_full(before: &[(&str, &str)], message: &str, known: &dyn Fn(&[String]) -> bool) -> Option<String> {
+    let today = Local::now().date_naive();
+    let mut topic: Option<String> = None;
+    let mut offered = false;
+    for (asked, answer) in &before[before.len().saturating_sub(8)..] {
+        let is_about = names_a_picture(asked) && (wanted(asked, today).is_some() || from_chats(asked, today).is_some());
+        topic = match &topic {
+            _ if is_about => Some(asked.to_string()),
+            Some(topic) => follow(topic, offered, asked, today),
+            None => None,
+        };
+        topic = topic.or_else(|| without_topic(asked, today, known));
+        // "Here are 5 pictures" stands under pictures that are there already
+        offered = is_promise(answer) && !answer.starts_with("Here ");
+    }
+    let full = topic.and_then(|topic| follow(&topic, offered, message, today));
+    full.or_else(|| without_topic(message, today, known))
+}
+
+/// "Show me 5 from goa" without anything before it is about pictures if there are some from there.
+fn without_topic(message: &str, today: NaiveDate, known: &dyn Fn(&[String]) -> bool) -> Option<String> {
+    let said = words(message);
+    if said.iter().any(|w| w.starts_with("file") || w.starts_with("folder")) || orders::app_named(&said).is_some() {
+        return None;
+    }
+    let full = follow("", false, message, today)?;
+    let terms = wanted(&full, today)?.terms;
+    (!terms.is_empty() && known(&terms)).then_some(full)
+}
+
+fn follow(topic: &str, offered: bool, message: &str, today: NaiveDate) -> Option<String> {
+    let said = words(message);
+    let has = |list: &[&str]| said.iter().any(|w| list.contains(&w.as_str()));
+    if said.is_empty() || said.len() > 12 || names_a_picture(message) || has(OTHERWISE) {
+        return None;
+    }
+    let split = |said: &[String]| {
+        let at = said.iter().position(|w| FROM.contains(&w.as_str())).unwrap_or(said.len());
+        (said[..at].to_vec(), said[at..].to_vec())
+    };
+    let (head, tail) = split(&said);
+    let count = head.iter().find(|w| w.parse::<usize>().is_ok_and(|n| (1..=MOST).contains(&n)));
+    // "Show me the invoice from Kaveri" is about an invoice
+    let is_plain = |w: &String| {
+        Some(w) == count || w == "ones" || [SHOW, FILLER, POINTERS, YES].iter().any(|l| l.contains(&w.as_str()))
+    };
+    if !head.iter().all(is_plain) {
+        return None;
+    }
+    let asks = has(SHOW) || count.is_some() || has(&["ones", "those", "them", "these"]);
+    let is_yes = said.iter().all(|w| YES.contains(&w.as_str()) || FILLER.contains(&w.as_str()));
+    if !asks && !(is_yes && offered && tail.is_empty() && has(YES)) {
+        return None;
+    }
+    let number = count.map(|n| format!("{n} ")).unwrap_or_default();
+    let which: Vec<String> = tail.into_iter().filter(|w| !YES.contains(&w.as_str()) && !POINTERS.contains(&w.as_str())).collect();
+    if which.iter().any(|w| !FILLER.contains(&w.as_str())) {
+        return Some(format!("show me {number}pictures {}", which.join(" ")));
+    }
+    if count.is_none() {
+        // The one before was about pictures too, or it would not be the topic
+        return Some(topic.to_string());
+    }
+    let (head, tail) = split(&words(topic));
+    let (_, left) = period(&head, today);
+    let named = left.into_iter().filter(|w| {
+        !is_name(w) && w.parse::<usize>().is_err() && ![SHOW, FILLER, NEWEST, POINTERS, YES].iter().any(|l| l.contains(&w.as_str()))
+    });
+    let which: Vec<String> = named.chain(tail).collect();
+    Some(format!("show me {number}pictures {}", which.join(" ")).trim().to_string())
+}
+
+/// If an answer says that there are pictures to see. The model can't show any, so the app has to.
+pub fn is_promise(answer: &str) -> bool {
+    const SAYS: &[&str] = &[
+        "i can show", "can show you", "i found", "ive found", "i have", "here are", "here is", "heres", "want me to show",
+        "would you like", "do you want to see", "want to see", "take a look", "let me show", "ill show", "showing you",
+    ];
+    const NOT: &[&str] = &["no", "not", "couldnt", "cant", "cannot", "didnt", "dont", "without"];
+    answer.split(['.', '!', '?', '\n']).any(|sentence| {
+        let said = words(sentence);
+        let text = format!(" {} ", said.join(" "));
+        said.iter().any(|w| is_name(w))
+            && SAYS.iter().any(|s| text.contains(&format!(" {s} ")))
+            && !said.iter().any(|w| NOT.contains(&w.as_str()))
+    })
+}
+
+/// The picture files an answer names, if the user asked about pictures.
+pub fn told(core: &Core, asked: &str, answer: &str) -> Result<Vec<Hit>> {
+    if !names_a_picture(asked) {
+        return Ok(Vec::new());
+    }
+    let answer = answer.to_lowercase();
+    let is_told = |p: &Picture| p.name.chars().count() > 5 && answer.contains(&p.name.to_lowercase());
+    core.db.pictures()?.into_iter().filter(is_told).take(12).map(|p| hit(core, p)).collect()
+}
+
+/// The pictures an answer talks about, from the files it names or the folders in it.
+pub fn promised(core: &Core, answer: &str, named: &[&Hit]) -> Result<Vec<Hit>> {
+    const MOST: usize = 12;
+    let said = words(answer);
+    let count = said.iter().find_map(|w| w.parse::<usize>().ok().filter(|n| (1..=MOST).contains(n))).unwrap_or(MOST);
+    let is_picture = |h: &&&Hit| kind_of(Path::new(&h.path)) == Some(Kind::Image);
+    let mut hits: Vec<Hit> = named.iter().filter(is_picture).map(|h| Hit { shown: true, ..(*h).clone() }).collect();
+    if hits.is_empty() {
+        let text = format!(" {} ", said.join(" "));
+        let is_named = |p: &Picture| {
+            let folder = Path::new(&p.path).parent().and_then(|f| f.file_name()).map(|f| words(&f.to_string_lossy()));
+            folder.is_some_and(|f| f.join(" ").chars().count() > 3 && text.contains(&format!(" {} ", f.join(" "))))
+        };
+        let mut found: Vec<Picture> = core.db.pictures()?.into_iter().filter(is_named).collect();
+        found.sort_by_key(|p| std::cmp::Reverse((taken(p), p.modified)));
+        found.truncate(count);
+        hits = found.into_iter().map(|p| hit(core, p)).collect::<Result<_>>()?;
+    }
+    hits.truncate(count);
+    Ok(hits)
+}
 
 #[derive(Debug, PartialEq)]
 struct Wanted {
@@ -230,19 +418,51 @@ fn place_words(path: &str, folders: &[PathBuf]) -> Vec<String> {
 
 fn same(word: &str, term: &str) -> bool {
     let bare = |w: &str| w.strip_suffix('s').unwrap_or(w).to_string();
-    bare(word) == bare(term) || (term.chars().count() >= 5 && word.starts_with(term))
+    let (word, term) = (letters(word), letters(term));
+    bare(&word) == bare(&term) || (term.chars().count() >= 5 && word.starts_with(&term))
+}
+
+/// Account names are often written with numbers for letters, like "n0va". People ask for them with the letters.
+fn letters(word: &str) -> String {
+    if !word.contains(|c: char| c.is_alphabetic()) || !word.contains(|c: char| c.is_ascii_digit()) {
+        return word.into();
+    }
+    let letter = |c| match c {
+        '0' => 'o',
+        '1' => 'i',
+        '3' => 'e',
+        '4' => 'a',
+        '5' => 's',
+        '7' => 't',
+        c => c,
+    };
+    word.chars().map(letter).collect()
 }
 
 fn is_name(word: &str) -> bool {
     NAMES.contains(&word.strip_suffix('s').unwrap_or(word))
 }
 
-fn names_a_picture(message: &str) -> bool {
+pub fn names_a_picture(message: &str) -> bool {
     words(message).iter().any(|w| is_name(w))
 }
 
+/// "What pictures do I have of the shop" is "show pictures of the shop" in other words.
+fn without_asking(said: Vec<String>) -> Vec<String> {
+    const ASKS: &[&[&str]] = &[&["do", "i", "have"], &["have", "i"], &["are", "there"], &["did", "i", "take"], &["i", "have"]];
+    let [first, things, rest @ ..] = said.as_slice() else { return said };
+    if !["what", "which"].contains(&first.as_str()) || !is_name(things) {
+        return said;
+    }
+    let ask = ASKS.iter().find(|ask| rest.len() >= ask.len() && rest.iter().zip(**ask).all(|(a, b)| a == b));
+    match ask {
+        Some(ask) => ["show".into(), things.clone()].into_iter().chain(rest[ask.len()..].iter().cloned()).collect(),
+        None => said,
+    }
+}
+
 fn wanted(message: &str, today: NaiveDate) -> Option<Wanted> {
-    let said = words(message);
+    let said = without_asking(words(message));
     let has = |list: &[&str]| said.iter().any(|w| list.contains(&w.as_str()));
     if said.is_empty() || said.len() > 25 || has(OTHERWISE) {
         return None;
@@ -424,6 +644,74 @@ mod tests {
         for message in ["show it to me", "can i see it?", "show me the picture", "open that one"] {
             assert!(ask(message).unwrap().again, "{message}");
         }
+    }
+
+    #[test]
+    fn following_messages_are_about_the_same_pictures() {
+        let first = ("show me my photos", "Here are the newest 60 of 90 pictures.");
+        let full = |before: &[(&str, &str)], message: &str| in_full(before, message, &|_| false);
+        let known = |before: &[(&str, &str)], message: &str| in_full(before, message, &|t| t == ["nova", "dev"]);
+        let start = ("show me 5 from nova,dev", "I couldn't find that.");
+        assert_eq!(known(&[], start.0).unwrap(), "show me 5 pictures from nova dev");
+        assert_eq!(known(&[start], "yea show them br").unwrap(), "show me 5 pictures from nova dev");
+        assert_eq!(known(&[start], "just 2").unwrap(), "show me 2 pictures from nova dev");
+        for message in ["show me the files from nova dev", "show me 5 from whatsapp", "what is new from nova dev"] {
+            assert_eq!(known(&[], message), None, "{message}");
+        }
+        assert_eq!(full(&[first], "show me 5 from n0va,dev").unwrap(), "show me 5 pictures from n0va dev");
+        assert_eq!(full(&[first], "yea show them to me bro").unwrap(), first.0);
+        assert_eq!(full(&[first], "the ones from june").unwrap(), "show me pictures from june");
+        let offer = ("show me 5 from n0va,dev", "I can show you 5 pictures from the reels folder.");
+        for message in ["yea show them br", "yes", "yea", "show them"] {
+            assert_eq!(full(&[first, offer], message).unwrap(), "show me 5 pictures from n0va dev", "{message}");
+        }
+        assert_eq!(full(&[("goa trip photos", "Here are 20 pictures.")], "just show 3").unwrap(), "show me 3 pictures goa trip");
+        // Something else
+        for message in ["show me the invoice from Kaveri", "what is written on it", "ok", "thanks", "when is the exam"] {
+            assert_eq!(full(&[first], message), None, "{message}");
+        }
+        assert_eq!(full(&[first, ("when is the exam", "On Friday.")], "show me 5"), None);
+        assert_eq!(full(&[], "yea show them"), None);
+    }
+
+    #[test]
+    fn asking_what_there_is_shows_it() {
+        let terms = |m: &str| wanted(m, date(2026, 12, 25)).map(|w| w.terms);
+        assert_eq!(terms("what pictures do i have of the shop opening").unwrap(), ["shop", "opening"]);
+        assert_eq!(terms("which photos are there from goa").unwrap(), ["goa"]);
+        assert!(terms("what screenshots do i have").unwrap().is_empty());
+        for message in ["what is in the picture", "what pictures did i delete", "how many pictures do i have", "which photo is best"] {
+            assert_eq!(terms(message), None, "{message}");
+        }
+    }
+
+    #[test]
+    fn pictures_from_chats_are_noticed() {
+        let ask = |m: &str| from_chats(m, date(2026, 12, 25));
+        for (message, app, terms, sure) in [
+            ("show me the pictures from whatsapp", Some("WhatsApp"), vec![], true),
+            ("any new pics on whatsapp?", Some("WhatsApp"), vec![], true),
+            ("what photos did tara send me", None, vec!["tara"], false),
+            ("show me the photos in the mun group", None, vec!["mun"], true),
+            ("photos from goa", None, vec!["goa"], false),
+        ] {
+            let found = ask(message).unwrap_or_else(|| panic!("{message}"));
+            assert_eq!((found.app, found.terms, found.is_sure), (app, terms.into_iter().map(String::from).collect(), sure), "{message}");
+        }
+        assert_eq!(ask("show me the latest picture from discord").unwrap().limit, 1);
+        for message in ["how many photos are on whatsapp", "send tara the photos", "write a caption for the whatsapp photo", "show my photos"] {
+            assert_eq!(ask(message), None, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_promise_is_noticed() {
+        assert!(is_promise("I can show you 5 pictures from the @n0va.dev reels folder."));
+        assert!(is_promise("I found several pictures in recent WhatsApp chats."));
+        for other in ["I found no pictures in your chats.", "The picture is from June.", "I found the invoice. It has a photo."] {
+            assert!(!is_promise(other), "{other}");
+        }
+        assert!(same("n0va", "nova") && same("2026", "2026") && !same("n0va", "neva"));
     }
 
     #[test]

@@ -79,6 +79,9 @@ impl Core {
     pub fn new(paths: Paths) -> Result<Arc<Self>> {
         let db = Db::open(&paths.database(), &paths.key)?;
         db.restore_chats()?;
+        if let Err(error) = db.drop_doubles() {
+            eprintln!("Doubled messages stay: {error:#}");
+        }
         let mind = Mind::chosen(&db.setting("mind")?, &paths);
         Ok(Arc::new(Self {
             db,

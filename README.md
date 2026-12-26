@@ -12,6 +12,7 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Shows your pictures right in the chat. It finds them by the text in them, their name, folder or date
 - Magic Reply. Click into the reply box in WhatsApp, Gmail or another app and tap the right Ctrl twice, or the right Option key on a Mac. It reads the message on the screen and writes the reply right there, with the facts from your files
 - Listens. Hold that key anywhere and say as many things as you want in one sentence, like "open Chrome, any meetings on WhatsApp today, and when does the lease end". It does them in order. Or just "open Chrome", "summarize my recent WhatsApp messages", "tell me my recent emails" or "tell her yes, but only after 8". It shows the answer in a small drawer, your chats as cards with their pictures, and opens any app, website, folder or file you name, also "on my second monitor". Your voice never leaves the computer
+- As an experiment, moves the mouse for you. Turn it on under Magic Reply and say "click the search bar", "scroll down" or "type lofi in the search box". Buttons that send, pay, delete or call are only pointed at, never clicked
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
 - Reads your chats and mail with one button for each app, "Read my WhatsApp" and so on. It needs no password and no login, it reads what the app shows on your screen. You pick the chats, and touching the mouse pauses it
@@ -45,7 +46,7 @@ npm install
 npm start
 ```
 
-The first start asks to download the AI models, about 3.5 GB. After that it works offline.
+On the first start it downloads its AI models by itself, about 3.5 GB. On mobile data it asks first, and if the connection drops it goes on where it stopped. After that it works offline.
 
 It runs on 64-bit Windows 10 or 11 and on Macs with Apple silicon. 16 GB of memory is recommended.
 

@@ -4,6 +4,7 @@ use crate::core::Core;
 use crate::db::{Db, Hit};
 use crate::library;
 use crate::pictures;
+use crate::recap::Shown;
 use crate::replies::Open;
 use crate::search::{self, words};
 use anyhow::Result;
@@ -47,11 +48,12 @@ const RULES: &str = "You are the user's private assistant. You run on their own 
 Each message comes with numbered excerpts that a search found in those files. Some may not matter.
 Rules:
 - Facts about the user, their people, work, files and plans may only come from the excerpts, the folder details, the notes below and this chat. Never guess one. Copy numbers, names and dates exactly.
-- Excerpts from chats show who said what. There, Me is the user.
+- Excerpts from chats show when it was and who said what. There, Me is the user, so call them you. The word tomorrow in an old message means the day after it was sent. Never say that someone wrote what stands behind another name.
 - When they ask about their messages, say for each person what they want, and what the user promised or has not answered yet.
 - After a fact from an excerpt, cite its number, like [1]. One number for each fact is enough. Folder details, notes and this chat get no citation, so never name them in brackets.
 - If they ask about such a fact and it is not there, reply only: I couldn't find that in your files.
 - When they ask you to write something, like a reply, email, message, caption or post, write only the finished text, ready to send, as if the user wrote it. Use the right details from the excerpts and notes, but put no [1] marks in it. Where a needed detail is missing, leave a gap like [date].
+- You can't show pictures, the app does that by itself. Never offer to show one and never say that you found some.
 - When they ask what is in a folder, say in a few lines what it holds and what the files are about. List every file only if they ask for a list.
 - If the folder details name junk files, give their number, say in plain words what they are and that it is just junk they don't need to worry about.
 - For ideas, advice, explanations and small talk, just help.
@@ -71,6 +73,8 @@ pub struct Turn {
     pub question: String,
     pub answer: String,
     pub sources: Vec<Hit>,
+    /// Chats that are shown with it
+    pub shown: Shown,
 }
 
 /// A message with everything the model needs to answer it.
@@ -95,6 +99,10 @@ impl Prepared {
 
     pub fn is_open_reply(&self) -> bool {
         self.open.is_some()
+    }
+
+    pub fn is_draft(&self) -> bool {
+        self.draft.is_some() || self.open.is_some()
     }
 
     /// The sources a draft took its facts from, so they can be checked before it is sent.
@@ -139,12 +147,19 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let message = cut(message.trim(), LONGEST_MESSAGE);
     // It may come from someone else than the message before it
     let history = if is_pasted(message) { &[] } else { history };
+    let full = in_full(core, history, message);
+    let message = full.as_deref().unwrap_or(message);
     let last = history.last().map(cited).unwrap_or_default();
     if let Some((text, sources)) = pictures::answer(core, &last, message).await? {
         return Ok(Prepared { sources, ready: Some(text), ..Prepared::default() });
     }
     if let Some(last) = history.last().filter(|t| changes_text(message) && !t.answer.trim().is_empty()) {
         return rewrite(core, last, message);
+    }
+    // A small model makes something up about a bare "ok", unless it was asked something
+    if is_nod(message) && history.last().is_none_or(|t| !t.answer.trim_end().ends_with('?')) {
+        let text = "Cool, just ask if you need anything else.".to_string();
+        return Ok(Prepared { ready: Some(text), ..Prepared::default() });
     }
     let folders = core.db.folder_list(&core.missing_folders())?;
     let writing = is_writing(message);
@@ -154,7 +169,7 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let follows = history.last().filter(|_| follows_up(message));
     // "What is written on it" is about the pictures on the screen, a search would only bring other things
     let on_screen: Vec<Hit> = match follows {
-        Some(last) if !writing => last.sources.iter().filter(|s| s.shown).take(READ).cloned().collect(),
+        Some(last) if !writing && !is_small_talk(message) => last.sources.iter().filter(|s| s.shown).take(READ).cloned().collect(),
         _ => Vec::new(),
     };
     if !on_screen.is_empty() && on_screen.iter().all(|s| s.text.is_empty()) {
@@ -255,6 +270,10 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
             context.push_str(&format!("How the user writes, copy this voice but not its content:\n{style}\n\n"));
         }
     }
+    // After an "ok" there is nothing to say about the day or the folders
+    if is_small_talk(message) {
+        context.clear();
+    }
     if !sources.is_empty() {
         context.push_str(&format!("Excerpts:\n\n{}", search::excerpts(&sources, message)));
     }
@@ -272,6 +291,12 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     let asked = (!writing && !about_folders).then(|| message.to_string());
     let draft = writing.then(|| message.to_string());
     Ok(Prepared { sources, messages: messages.into(), asked, draft, ..Prepared::default() })
+}
+
+/// A message that only makes sense after the ones about pictures before it.
+pub fn in_full(core: &Core, history: &[Turn], message: &str) -> Option<String> {
+    let before: Vec<(&str, &str)> = history.iter().map(|t| (t.question.as_str(), t.answer.as_str())).collect();
+    pictures::in_full(&before, message, &|terms| pictures::is_in_files(&core.db, terms).unwrap_or(false))
 }
 
 fn reaction(open: &Open, news: &str) -> Value {
@@ -450,8 +475,8 @@ fn recent(history: &[Turn]) -> Vec<Turn> {
     for turn in history.iter().rev().filter(|t| !t.answer.trim().is_empty()).take(4) {
         let turn = Turn {
             question: cut(&turn.question, 800).into(),
-            answer: cut(&turn.answer, 1500).into(),
-            sources: Vec::new(),
+            answer: cut(format!("{}\n{}", turn.answer, turn.shown.as_text()).trim(), 1500).into(),
+            ..Turn::default()
         };
         let size = turn.question.chars().count() + turn.answer.chars().count();
         if size > left {
@@ -485,6 +510,16 @@ pub fn without_citations(text: &str) -> String {
         end = range.end;
     }
     out + &text[end..]
+}
+
+/// The text up to a number that is still being written, like "at 11 [7".
+pub fn before_open_mark(text: &str) -> &str {
+    match text.rfind('[') {
+        Some(start) if text[start + 1..].chars().all(|c| c.is_ascii_digit() || c == ',' || c == ' ') => {
+            text[..start].trim_end()
+        }
+        _ => text,
+    }
 }
 
 /// Every [1] or [1, 2] with its place in the text.
@@ -558,6 +593,26 @@ fn is_pasted(message: &str) -> bool {
 }
 
 /// "Draft a reply to Tara" leaves the answer open, "tell Tara I will send it tonight" does not.
+/// "What should I say to Tara" is an order to write too.
+pub fn as_order(message: &str) -> Option<String> {
+    const ASKS: [&str; 4] = ["what should i", "what do i", "what can i", "what shall i"];
+    const VERBS: [&str; 5] = ["say to", "reply to", "answer to", "write to", "tell"];
+    let lower = message.trim().to_lowercase();
+    let rest = ASKS.iter().find_map(|a| lower.strip_prefix(a))?.trim_start();
+    let whom = VERBS.iter().find_map(|v| rest.strip_prefix(v))?.trim().trim_end_matches(['?', '.', '!']);
+    (!whom.is_empty() && whom.split_whitespace().count() < 5).then(|| format!("Draft a reply to {whom}"))
+}
+
+/// "Reply to Tara" says neither what to write nor what it is about.
+pub fn is_bare_reply(message: &str) -> bool {
+    let said = words(message);
+    said.len() < 13
+        && !is_pasted(message)
+        && !says_what_to_answer(message)
+        && said.iter().any(|w| ["reply", "respond", "answer", "response"].contains(&w.as_str()))
+        && !said.iter().any(|w| ["about", "for", "because"].contains(&w.as_str()))
+}
+
 fn says_what_to_answer(message: &str) -> bool {
     if is_pasted(message) {
         return false;
@@ -608,7 +663,14 @@ fn folder_questions(history: &[Turn], message: &str) -> Vec<String> {
     asked
 }
 
-fn is_small_talk(message: &str) -> bool {
+/// Only says that it was heard, like "ok cool".
+fn is_nod(message: &str) -> bool {
+    const NODS: &[&str] = &["ok", "okay", "k", "kk", "cool", "nice", "great", "perfect", "alright", "bro", "da", "lol"];
+    let said = words(message);
+    !said.is_empty() && said.len() <= 3 && said.iter().all(|w| NODS.contains(&w.as_str()))
+}
+
+pub fn is_small_talk(message: &str) -> bool {
     const SMALL: &[&str] = &[
         "hi", "hey", "hello", "yo", "sup", "thanks", "thank", "you", "thx", "ty", "ok", "okay", "cool", "nice",
         "great", "good", "morning", "night", "evening", "bro", "da", "lol", "bye", "namaste", "whats", "up", "perfect",
@@ -634,13 +696,16 @@ impl Db {
     pub fn turns(&self, chat: i64) -> Result<Vec<Turn>> {
         let db = self.lock();
         let mut query =
-            db.prepare_cached("SELECT question, answer, sources FROM turns WHERE chat_id = ?1 ORDER BY id")?;
+            db.prepare_cached("SELECT question, answer, sources, shown FROM turns WHERE chat_id = ?1 ORDER BY id")?;
         let rows = query.query_map([chat], |r| {
             let sources: String = r.get(2)?;
             let sources = serde_json::from_str(&sources).unwrap_or_default();
-            Ok(Turn { question: r.get(0)?, answer: r.get(1)?, sources })
+            Ok((Turn { question: r.get(0)?, answer: r.get(1)?, sources, ..Turn::default() }, r.get::<_, String>(3)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let found: Vec<(Turn, String)> = rows.collect::<rusqlite::Result<_>>()?;
+        drop(query);
+        drop(db);
+        found.into_iter().map(|(turn, shown)| Ok(Turn { shown: Shown::restore(self, &shown)?, ..turn })).collect()
     }
 
     /// Adds a message, to a new chat if there is none yet. Returns the chat and the turn.
@@ -663,10 +728,10 @@ impl Db {
         Ok((chat, turn))
     }
 
-    pub fn save_answer(&self, turn: i64, answer: &str, sources: &[Hit]) -> Result<()> {
+    pub fn save_answer(&self, turn: i64, answer: &str, sources: &[Hit], shown: &Shown) -> Result<()> {
         let sources = serde_json::to_string(sources)?;
         self.lock()
-            .execute("UPDATE turns SET answer = ?2, sources = ?3 WHERE id = ?1", params![turn, answer, sources])?;
+            .execute("UPDATE turns SET answer = ?2, sources = ?3, shown = ?4 WHERE id = ?1", params![turn, answer, sources, shown.keep()?])?;
         Ok(())
     }
 
@@ -687,6 +752,23 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_without_direction_is_noticed() {
+        assert_eq!(as_order("what should i say to Tara?").as_deref(), Some("Draft a reply to tara"));
+        assert!(as_order("what should i say in the meeting").is_none() && as_order("what do i owe Tara").is_none());
+        assert!(is_bare_reply("reply to Tara") && is_bare_reply("draft a reply to the last message from Tara"));
+        assert!(!is_bare_reply("reply to Tara that it is done") && !is_bare_reply("draft a reply to Meera about the rent"));
+        assert!(!is_bare_reply("Reply to: are you coming?") && !is_bare_reply("write a mail to Tara"));
+    }
+
+    #[test]
+    fn half_a_number_is_not_shown() {
+        assert_eq!(before_open_mark("I can come at 11 [7"), "I can come at 11");
+        assert_eq!(before_open_mark("At 11 [7]. And ["), "At 11 [7]. And");
+        assert_eq!(before_open_mark("At 11 [7]."), "At 11 [7].");
+        assert_eq!(before_open_mark("It is [yes"), "It is [yes");
+    }
 
     #[test]
     fn remembering_is_an_order_not_a_question() {
@@ -775,7 +857,7 @@ mod tests {
 
     #[test]
     fn the_folder_of_the_chat_is_remembered() {
-        let turn = |q: &str| Turn { question: q.into(), answer: "ok".into(), sources: vec![] };
+        let turn = |q: &str| Turn { question: q.into(), answer: "ok".into(), ..Turn::default() };
         let history = [turn("When does the office lease end?"), turn("whats inside the college folder")];
         let asked = folder_questions(&history, "what are in those 18562 \"other\" files");
         assert_eq!(asked, ["what are in those 18562 \"other\" files", "whats inside the college folder"]);
@@ -788,7 +870,7 @@ mod tests {
 
     #[test]
     fn long_and_unanswered_turns_are_left_out() {
-        let turn = |q: &str, a: &str| Turn { question: q.into(), answer: a.into(), sources: vec![] };
+        let turn = |q: &str, a: &str| Turn { question: q.into(), answer: a.into(), ..Turn::default() };
         let history = [turn("old", &"x".repeat(1500)), turn("a", &"y".repeat(1500)), turn("b", ""), turn("c", "fine")];
         let kept: Vec<String> = recent(&history).into_iter().map(|t| t.question).collect();
         assert_eq!(kept, ["a", "c"]);

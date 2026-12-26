@@ -2,6 +2,8 @@
 
 /// The longest a tap may take
 pub const TAP: u64 = 350;
+/// Hardly any tap takes this long, so the microphone can go on already
+pub const PRESS: u64 = 130;
 /// The longest from the end of the first tap to the start of the second
 const BETWEEN: u64 = 400;
 

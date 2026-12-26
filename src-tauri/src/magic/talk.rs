@@ -19,6 +19,8 @@ pub struct Said {
     /// The writer, where more than one other person writes
     pub who: Option<String>,
     pub text: String,
+    /// In milliseconds, 0 if it is not known
+    pub time: i64,
 }
 
 /// Apps still tell old places for what was scrolled further away than this
@@ -57,7 +59,7 @@ pub fn messages(lines: &[Line], (left, right): (i32, i32)) -> Vec<Said> {
     let said = found.into_iter().filter_map(|(from, to, text)| {
         let (before, after) = (from - left, right - to);
         let is_user = before > room && before * 2 > after * 3;
-        (is_user || after > room && after * 2 > before * 3).then_some(Said { is_user, text, who: None })
+        (is_user || after > room && after * 2 > before * 3).then_some(Said { is_user, text, ..Default::default() })
     });
     let mut said: Vec<Said> = said.collect();
     // A mail has times too, but its text goes from one side to the other
@@ -77,7 +79,7 @@ pub fn from_app(is_direct: bool, messages: Vec<Message>) -> Vec<Said> {
     let said = messages.into_iter().skip(newest).map(|m| {
         let is_user = m.sender == ME;
         let first = m.sender.split_whitespace().next().map(str::to_string);
-        Said { is_user, who: first.filter(|_| !is_user && !is_direct), text: m.text }
+        Said { is_user, who: first.filter(|_| !is_user && !is_direct), text: m.text, time: m.time }
     });
     said.collect()
 }

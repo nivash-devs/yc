@@ -1,15 +1,15 @@
 //! "Read my WhatsApp" and the like. The first time it goes through the chats the user picked. After that it keeps
 //! looking at what the window shows, and catches up on the rest while nobody is at the computer.
 use super::files::{self, Source};
-use super::node::{View, bare};
+use super::node::{Area, Kind, View, bare, is_same_title};
 use super::system::{self, Window};
-use super::{App, Entry, Open, Way, app_of, by_name, list, mail, open_chat};
+use super::{App, Entry, List, Open, Way, app_of, by_name, list, mail, marked, open_chat};
 use crate::core::Core;
 use crate::db::Db;
-use crate::messages::{Known, Talk};
+use crate::messages::{Kept, Known, Talk};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +38,8 @@ pub struct Choice {
     pub on: bool,
     /// When the user last had it read, in milliseconds
     pub read: i64,
+    /// Chats that were unread. They are read once the user opened them.
+    pub later: Vec<String>,
 }
 
 /// What the window shows about an app.
@@ -47,6 +49,8 @@ pub struct AppState {
     name: &'static str,
     /// Reads by itself, or only what the user looks at
     opens: bool,
+    /// Tried on the real app, not only on made-up windows
+    is_tested: bool,
     is_mail: bool,
     is_open: bool,
     /// On this computer the messages can be read without the app
@@ -68,6 +72,12 @@ pub struct Progress {
     pub done: usize,
     pub total: usize,
     pub messages: usize,
+    /// Chats that were left alone because they are unread
+    pub unread: usize,
+    /// Chats that were opened and gave nothing
+    pub missed: Vec<String>,
+    /// Chats that were not in the list any more
+    pub gone: usize,
     /// The chat it is in, or what went wrong
     pub text: String,
 }
@@ -75,6 +85,8 @@ pub struct Progress {
 /// A chat the user can tick.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Pick {
+    /// What to ask for it with. Two chats can have the same title.
+    pub key: String,
     pub title: String,
     pub unread: bool,
     pub quiet: bool,
@@ -87,8 +99,32 @@ struct Job {
     wanted: Vec<String>,
     done: usize,
     messages: usize,
+    unread: Vec<String>,
+    missed: Vec<String>,
+    gone: usize,
+    /// Those that were read now
+    read: Vec<String>,
     /// Asked for by the user, or found while nobody was there
     asked: bool,
+    /// The user said it may open unread chats too, although that marks them as read
+    unread_too: bool,
+}
+
+impl Job {
+    fn new(app: &'static App, wanted: Vec<String>, asked: bool) -> Self {
+        Self {
+            app,
+            wanted,
+            asked,
+            unread_too: false,
+            done: 0,
+            messages: 0,
+            unread: Vec::new(),
+            missed: Vec::new(),
+            gone: 0,
+            read: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -110,6 +146,14 @@ pub struct Reader {
 pub trait Desk {
     fn window(&self, app: &App) -> Option<Window>;
     fn look(&self, window: &Window) -> Result<View>;
+    /// What the window is called now. Many apps write the open chat there.
+    fn title(&self, window: &Window) -> String {
+        window.title.clone()
+    }
+    /// Copies parts of the window as JPEGs, as they were at the last look.
+    fn copy(&self, _: &Window, areas: &[Area], _sharp: bool) -> Vec<Option<Vec<u8>>> {
+        vec![None; areas.len()]
+    }
     /// Presses something from the last look, without the mouse.
     fn press(&self, at: usize) -> bool;
     fn click(&self, at: (i32, i32)) -> bool;
@@ -123,7 +167,11 @@ pub trait Desk {
 #[derive(Default)]
 struct RealDesk {
     last: RefCell<Option<system::Snapshot>>,
+    /// Single lines of text and where they have to be in a picture of the window
+    lines: RefCell<Vec<(String, Area)>>,
     before: RefCell<Option<system::Before>>,
+    /// The window that was brought to the front
+    front: Cell<Option<isize>>,
     /// The user just pressed a button for this and waits for it
     is_asked: bool,
 }
@@ -133,6 +181,11 @@ impl RealDesk {
     fn on_screen(&self, (x, y): (i32, i32)) -> (i32, i32) {
         let scale = self.last.borrow().as_ref().map_or(1.0, |s| s.scale);
         ((x as f32 * scale).round() as i32, (y as f32 * scale).round() as i32)
+    }
+
+    /// Nothing else gets clicked, like a message that popped up over the window.
+    fn is_free(&self, at: (i32, i32)) -> bool {
+        self.front.get().is_none_or(|window| system::is_over(window, at))
     }
 }
 
@@ -144,8 +197,32 @@ impl Desk for RealDesk {
     fn look(&self, window: &Window) -> Result<View> {
         let mut shot = system::snapshot(window.id)?;
         let view = std::mem::take(&mut shot.view);
+        *self.lines.borrow_mut() = lines_of(&view);
         *self.last.borrow_mut() = Some(shot);
         Ok(view)
+    }
+
+    fn title(&self, window: &Window) -> String {
+        system::window(window.id).map_or_else(|| window.title.clone(), |w| w.title)
+    }
+
+    fn copy(&self, window: &Window, areas: &[Area], sharp: bool) -> Vec<Option<Vec<u8>>> {
+        let Some(picture) = system::picture(window.id) else { return vec![None; areas.len()] };
+        let whole = system::area(window.id);
+        let to_picture = |a: &Area| {
+            let ((left, top), (right, bottom)) = (self.on_screen((a.left, a.top)), self.on_screen((a.right, a.bottom)));
+            Area { left: left - whole.left, top: top - whole.top, right: right - whole.left, bottom: bottom - whole.top }
+        };
+        if sharp && !is_painted(&picture, areas, &self.lines.borrow(), to_picture) {
+            return vec![None; areas.len()];
+        }
+        let cut = |area: &Area| {
+            let (left, top) = self.on_screen((area.left, area.top));
+            let (right, bottom) = self.on_screen((area.right, area.bottom));
+            let size = (u32::try_from(right - left).ok()?, u32::try_from(bottom - top).ok()?);
+            cut_out(&picture, (left - whole.left, top - whole.top), size, sharp)
+        };
+        areas.iter().map(cut).collect()
     }
 
     fn press(&self, at: usize) -> bool {
@@ -153,16 +230,19 @@ impl Desk for RealDesk {
     }
 
     fn click(&self, at: (i32, i32)) -> bool {
-        system::click(self.on_screen(at))
+        let at = self.on_screen(at);
+        self.is_free(at) && system::click(at)
     }
 
     fn scroll(&self, at: (i32, i32), notches: i32) -> bool {
-        system::scroll(self.on_screen(at), notches)
+        let at = self.on_screen(at);
+        self.is_free(at) && system::scroll(at, notches)
     }
 
     fn raise(&self, window: &Window) -> bool {
         let before = system::raise(window);
         let worked = before.is_some();
+        self.front.set(worked.then_some(window.id));
         *self.before.borrow_mut() = before;
         worked
     }
@@ -193,7 +273,18 @@ enum End {
 /// Follows a pass while it goes on.
 trait Follow {
     fn chat(&mut self, title: &str, new: usize);
+    /// It was left alone because it is unread.
+    fn unread(&mut self, _key: &str) {}
+    /// It was opened and gave nothing.
+    fn missed(&mut self, _title: &str) {}
+    /// It is not in the list any more.
+    fn gone(&mut self) {}
+    fn read(&mut self, _key: &str) {}
     fn is_stopped(&self) -> bool;
+    /// Only if the user said so, because it marks them as read.
+    fn may_open_unread(&self) -> bool {
+        false
+    }
 }
 
 /// Goes down the list once and opens every chat that is wanted.
@@ -207,6 +298,24 @@ fn read_chats(desk: &dyn Desk, db: &Db, app: &App, wanted: Vec<String>, follow: 
     end
 }
 
+/// What a chat is remembered by in the list of an app.
+fn key(entry: &Entry) -> String {
+    if entry.id.is_empty() { entry.title.clone() } else { entry.id.clone() }
+}
+
+fn is_it(entry: &Entry, key: &str) -> bool {
+    !entry.id.is_empty() && entry.id == key || is_same_title(&entry.title, key)
+}
+
+/// Whether two looks at a list show the same chat. Titles can be shared.
+fn is_same(a: &Entry, b: &Entry) -> bool {
+    let text = |e: &Entry| e.newest.as_ref().map(|m| m.text.clone());
+    if !a.id.is_empty() || !b.id.is_empty() {
+        return a.id == b.id;
+    }
+    a.title == b.title && a.last == b.last && text(a) == text(b)
+}
+
 fn pass(
     desk: &dyn Desk,
     db: &Db,
@@ -215,41 +324,119 @@ fn pass(
     wanted: Vec<String>,
     follow: &mut dyn Follow,
 ) -> Result<End> {
+    /// After so many chats in a row that gave nothing something is wrong
+    const MOST_MISSED: usize = 3;
+    /// Once others could be read it takes more to give up
+    const MOST_MISSED_LATER: usize = 8;
     let mut left: Vec<String> = wanted;
-    let mut open_before = String::new();
+    let mut opened: Vec<Entry> = Vec::new();
+    let mut works = false;
+    let mut missed: Vec<String> = Vec::new();
+    let mut is_second = false;
     let mut walk = Walk::start(desk, app, window)?;
     loop {
-        for entry in walk.visible() {
-            let Some(place) = left.iter().position(|t| bare(t) == bare(&entry.title)) else { continue };
+        for seen in walk.visible() {
+            let Some(place) = left.iter().position(|t| is_it(&seen, t)) else { continue };
+            if opened.iter().any(|e| is_same(e, &seen)) {
+                continue;
+            }
             if desk.user_is_back() || follow.is_stopped() {
                 return Ok(End::Left(left));
             }
-            // The view can be older than the last click, so the place is looked up again
+            // The view can be older than the last click. Something new may have come in since, and moved the list.
             let view = desk.look(window)?;
-            let now = list(app, &view).and_then(|l| l.entries.into_iter().find(|e| e.title == entry.title));
-            let entry = now.unwrap_or(entry);
-            if app.name == "WhatsApp" || !desk.press(entry.at) {
-                desk.click(entry.area.middle());
+            let entries = list(app, &view).map(|l| l.entries).unwrap_or_default();
+            let Some(entry) = entries.iter().find(|e| is_same(e, &seen)).filter(|e| walk.is_visible(e)).cloned() else {
+                continue;
+            };
+            if entry.unread && !follow.may_open_unread() {
+                // Opening it would tell the others that it was read. It is read after the user opened it.
+                follow.unread(&key(&entry));
+                left.remove(place);
+                opened.push(entry);
+                continue;
             }
-            let title = left.remove(place);
-            let Some(open) = wait_for(desk, app, window, &entry.title, &open_before)? else { continue };
-            open_before.clone_from(&open.talk.title);
-            let quiet = entry.quiet;
-            match read_open(desk, db, app, window, quiet, follow)? {
-                Some(new) => follow.chat(&open.talk.title, new),
-                None => {
-                    left.insert(place.min(left.len()), title);
-                    return Ok(End::Left(left));
+            let named = |t: &&String| is_it(&entry, t);
+            let shown = entries.iter().filter(|e| e.title == entry.title).count().max(left.iter().filter(named).count());
+            let before = open_chat(app, &view, &desk.title(window));
+            desk.click(free_spot(&view, &entry));
+            let name = left.remove(place);
+            opened.push(entry.clone());
+            let mut came = wait_for(desk, app, window, &entry, before.as_ref())?;
+            // The first click can get lost, like when the window just came to the front
+            if came == Came::Nothing && !desk.user_is_back() && !follow.is_stopped() {
+                let view = desk.look(window)?;
+                let again = list(app, &view).and_then(|l| l.entries.into_iter().find(|e| is_same(e, &entry)));
+                let may = |e: &Entry| walk.is_visible(e) && (!e.unread || follow.may_open_unread());
+                if let Some(again) = again.filter(may) {
+                    desk.click(free_spot(&view, &again));
+                    came = wait_for(desk, app, window, &entry, before.as_ref())?;
                 }
             }
+            let found = if came == Came::Chat {
+                if entry.unread {
+                    go_to_end(desk, app, window)?;
+                }
+                let found = read_open(desk, db, app, window, entry.quiet, shown, follow)?;
+                if found.is_none() {
+                    left.insert(place.min(left.len()), name);
+                    return Ok(End::Left(left));
+                }
+                found
+            } else {
+                None
+            };
+            if let Some((new, true)) = found {
+                works = true;
+                missed.clear();
+                follow.chat(&entry.title, new);
+                follow.read(&key(&entry));
+                continue;
+            }
+            // It is open, and there are only calls or people who joined. That is no fault as soon as others could be read.
+            missed.push(entry.title.clone());
+            if came == Came::Empty && works {
+                follow.chat(&entry.title, 0);
+                follow.read(&key(&entry));
+            } else {
+                follow.missed(&entry.title);
+            }
+            if missed.len() >= if works { MOST_MISSED_LATER } else { MOST_MISSED } {
+                bail!("{}", nothing_in(&missed, app, works));
+            }
         }
-        if left.is_empty() || !walk.further()? {
-            return Ok(End::Done);
+        if left.is_empty() {
+            break;
+        }
+        if !walk.further()? {
+            // A new message can move a chat to where the walk was already
+            if is_second || opened.is_empty() {
+                left.iter().for_each(|_| follow.gone());
+                break;
+            }
+            is_second = true;
+            walk = Walk::start(desk, app, window)?;
         }
         if desk.user_is_back() || follow.is_stopped() {
             return Ok(End::Left(left));
         }
     }
+    if !works && !missed.is_empty() {
+        bail!("{}", nothing_in(&missed, app, false));
+    }
+    Ok(End::Done)
+}
+
+/// Why it stopped.
+fn nothing_in(missed: &[String], app: &App, works: bool) -> String {
+    let names = match missed {
+        [one] => one.clone(),
+        [first, second, rest @ ..] if rest.len() > 1 => format!("{first}, {second} and {} others", rest.len()),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    let end = if works { "What I read before that is saved" } else { "If they are empty, untick them and try again" };
+    format!("I opened {names} in {} but couldn't read anything there, so I stopped. {end}", app.name)
 }
 
 /// Walks down the list of chats, which only holds what is near the visible part.
@@ -262,118 +449,445 @@ struct Walk<'a> {
     top: i32,
     bottom: i32,
     middle: (i32, i32),
+    /// How far one step goes
+    notches: i32,
 }
 
 impl<'a> Walk<'a> {
     fn start(desk: &'a dyn Desk, app: &'a App, window: &'a Window) -> Result<Self> {
-        let nothing = || format!("I couldn't find your chats in {}. Check that you are signed in", app.name);
-        let view = desk.look(window)?;
+        let nothing = || {
+            format!("I couldn't see a list of chats in {}. Make its window bigger and check that you are signed in", app.name)
+        };
+        // An app that was just opened takes a while until its list is there
+        let mut view = desk.look(window)?;
+        for _ in 0..40 {
+            if list(app, &view).is_some_and(|l| !l.entries.is_empty()) {
+                break;
+            }
+            desk.wait(Duration::from_millis(500));
+            view = desk.look(window)?;
+        }
         let page = view.page();
         let first = list(app, &view).with_context(nothing)?;
         let near = first.entries.iter().map(|e| e.area).find(|a| a.top > page.top && a.bottom < page.bottom);
         let middle = (near.unwrap_or(first.area).middle().0, (page.top + page.bottom) / 2);
-        desk.scroll(middle, 300);
-        desk.wait(Duration::from_millis(500));
-        let view = desk.look(window)?;
-        let now = list(app, &view).with_context(nothing)?;
+        // However far the wheel turns, a long list only goes up by a part of it
+        const LONGEST: usize = 60;
+        let mut now = first;
+        for _ in 0..LONGEST {
+            let before = places(&now.entries);
+            desk.scroll(middle, 300);
+            desk.wait(Duration::from_millis(300));
+            now = list(app, &desk.look(window)?).with_context(nothing)?;
+            for _ in 0..5 {
+                desk.wait(Duration::from_millis(150));
+                let next = list(app, &desk.look(window)?).with_context(nothing)?;
+                let is_still = places(&now.entries) == places(&next.entries);
+                now = next;
+                if is_still {
+                    break;
+                }
+            }
+            if places(&now.entries) == before || desk.user_is_back() {
+                break;
+            }
+        }
         let top = now.entries.iter().map(|e| e.area.top).filter(|t| *t > page.top).min().unwrap_or(now.area.top);
-        Ok(Self { desk, app, window, entries: now.entries, top, bottom: page.bottom, middle })
+        let notches = ((page.bottom - top) / 100 - 1).max(1);
+        Ok(Self { desk, app, window, entries: now.entries, top, bottom: page.bottom, middle, notches })
     }
 
     fn visible(&self) -> Vec<Entry> {
-        let is_visible = |e: &&Entry| e.area.top >= self.top - 4 && e.area.middle().1 < self.bottom - 6;
-        self.entries.iter().filter(is_visible).cloned().collect()
+        self.entries.iter().filter(|e| self.is_visible(e)).cloned().collect()
+    }
+
+    fn is_visible(&self, entry: &Entry) -> bool {
+        !entry.is_hidden && entry.area.top >= self.top - 4 && entry.area.middle().1 < self.bottom - 6
+    }
+
+    /// Looks until the list moved and stands still again. A slow computer takes a while to tell. False if it stays as
+    /// it was.
+    fn settle(&mut self, before: &[Entry]) -> Result<bool> {
+        const MOST: usize = 12;
+        let old = places(before);
+        let mut last = None;
+        for turn in 0..MOST {
+            self.desk.wait(Duration::from_millis(250));
+            let view = self.desk.look(self.window)?;
+            self.entries = list(self.app, &view).map(|l| l.entries).unwrap_or_default();
+            let now = places(&self.visible());
+            if now.is_empty() || now == old {
+                if turn >= 5 && now == old {
+                    return Ok(false);
+                }
+                continue;
+            }
+            if last.as_ref() == Some(&now) {
+                return Ok(true);
+            }
+            last = Some(now);
+        }
+        Ok(last.is_some())
     }
 
     /// Goes on by one screen. False at the end of the list.
     fn further(&mut self) -> Result<bool> {
-        let before: Vec<String> = self.visible().into_iter().map(|e| e.title).collect();
-        let notches = ((self.bottom - self.top) / 100 - 1).max(1);
-        for _ in 0..2 {
-            self.desk.scroll(self.middle, -notches);
-            self.desk.wait(Duration::from_millis(450));
-            let view = self.desk.look(self.window)?;
-            self.entries = list(self.app, &view).map(|l| l.entries).unwrap_or_default();
-            if self.visible().iter().any(|e| !before.contains(&e.title)) {
-                return Ok(true);
+        let before = self.visible();
+        for _ in 0..3 {
+            self.desk.scroll(self.middle, -self.notches);
+            if !self.settle(&before)? {
+                return Ok(false);
             }
+            let now = self.visible();
+            // Without one that was there before, some in between were jumped over
+            let is_joined = before.is_empty() || now.iter().any(|e| before.iter().any(|b| is_same(b, e)));
+            if is_joined || self.notches == 1 {
+                if now.iter().any(|e| !before.iter().any(|b| is_same(b, e))) {
+                    return Ok(true);
+                }
+                // It only went on by a bit
+                continue;
+            }
+            self.desk.scroll(self.middle, self.notches);
+            self.settle(&now)?;
+            self.notches = (self.notches / 2).max(1);
         }
-        Ok(false)
+        self.desk.scroll(self.middle, -self.notches);
+        self.settle(&before)?;
+        Ok(self.visible().iter().any(|e| !before.iter().any(|b| is_same(b, e))))
     }
 }
 
-fn wait_for(desk: &dyn Desk, app: &App, window: &Window, title: &str, before: &str) -> Result<Option<Open>> {
-    for turn in 0..16 {
+/// Where to click on a chat. A button can float over the list, like "Unread mentions" in Slack.
+fn free_spot(view: &View, entry: &Entry) -> (i32, i32) {
+    let area = entry.area;
+    let (middle, y) = area.middle();
+    let own = view.whole(entry.at);
+    let is_covered = |x: i32| {
+        view.0.iter().enumerate().any(|(i, n)| {
+            let a = n.area;
+            n.kind == super::node::Kind::Button
+                && !n.is_hidden
+                && !own.contains(&i)
+                && !view.whole(i).contains(&entry.at)
+                && (a.left..=a.right).contains(&x)
+                && (a.top..=a.bottom).contains(&y)
+        })
+    };
+    let spots = [middle, area.left + area.width() / 8, area.right - area.width() / 8];
+    (spots.into_iter().find(|x| !is_covered(*x)).unwrap_or(middle), y)
+}
+
+/// An unread chat opens where the user stopped reading, so it goes down to the newest message first.
+fn go_to_end(desk: &dyn Desk, app: &App, window: &Window) -> Result<()> {
+    let mut last = None;
+    let mut still = 0;
+    for _ in 0..20 {
+        let Some(open) = open_chat(app, &desk.look(window)?, &desk.title(window)) else { break };
+        let end = open.messages.last().map(|m| (m.time, m.text.clone()));
+        still = if last.as_ref() == Some(&end) { still + 1 } else { 0 };
+        if still >= 2 || desk.user_is_back() {
+            break;
+        }
+        last = Some(end);
+        desk.scroll(open.area.middle(), -60);
+        desk.wait(Duration::from_millis(400));
+    }
+    Ok(())
+}
+
+/// What stands where, to see if a list moved.
+fn places(entries: &[Entry]) -> Vec<(String, i32)> {
+    entries.iter().map(|e| (key(e), e.area.top)).collect()
+}
+
+/// What came up after a click on a chat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Came {
+    Chat,
+    /// The chat, but without a message in it
+    Empty,
+    Nothing,
+}
+
+fn wait_for(
+    desk: &dyn Desk,
+    app: &App,
+    window: &Window,
+    entry: &Entry,
+    before: Option<&Open>,
+) -> Result<Came> {
+    /// It is there by then, or it has another name than in the list
+    const SOON: usize = 6;
+    let mut came = Came::Nothing;
+    for turn in 0..22 {
         desk.wait(Duration::from_millis(300));
         let view = desk.look(window)?;
-        let Some(open) = open_chat(app, &view, &window.title) else { continue };
-        let is_it = bare(&open.talk.title) == bare(title);
+        let Some(open) = open_chat(app, &view, &desk.title(window)) else { continue };
+        let is_other = before.is_none_or(|b| open.talk.title != b.talk.title);
+        let is_named = match (open.talk.id.is_empty(), entry.id.is_empty()) {
+            (false, false) => open.talk.id == entry.id,
+            _ => {
+                let is_marked = !entry.id.is_empty() && marked::picked(app.name, &view).as_ref() == Some(&entry.id);
+                is_same_title(&open.talk.title, &entry.title) || is_marked && is_other
+            }
+        };
+        // Two chats can share a title, then it has to show something else than before the click
+        let ends = |o: &Open| o.messages.last().map(|m| (m.time, m.text.clone()));
+        let is_old = before.is_some_and(|b| b.talk.title == open.talk.title && ends(b) == ends(&open));
         // Some lists shorten the name. A chat that was not open before the click is the right one too.
-        let is_new = turn > 6 && !before.is_empty() && open.talk.title != before;
-        if (is_it || is_new) && !open.messages.is_empty() {
-            return Ok(Some(open));
+        let is_new = turn > SOON && is_other;
+        if !(is_named && (!is_old || turn > SOON) || is_new) {
+            continue;
+        }
+        if !open.messages.is_empty() {
+            return Ok(Came::Chat);
+        }
+        came = Came::Empty;
+        if turn > SOON * 2 {
+            break;
         }
     }
-    Ok(None)
+    Ok(came)
 }
 
-/// Reads the open chat upwards until it meets what is known. Nothing if it had to stop.
+/// Reads the open chat upwards until it meets what is known. Tells how many messages are new and if there were any at
+/// all. Nothing if it had to stop.
 fn read_open(
     desk: &dyn Desk,
     db: &Db,
     app: &App,
     window: &Window,
     quiet: bool,
+    shown: usize,
     follow: &mut dyn Follow,
-) -> Result<Option<usize>> {
+) -> Result<Option<(usize, bool)>> {
+    /// Photos are only there while they are in sight, so for the newest ones it goes slower
+    const MOST_STEPS: usize = 24;
+    const RECENT: i64 = 14 * DAY;
     let mut new = 0;
     let mut newest = 0;
     let mut stuck = 0;
+    let mut steps = 0;
     let mut first: Option<(i64, usize)> = None;
-    let far = chrono::Utc::now().timestamp_millis() - FAR_BACK;
+    let now = chrono::Utc::now().timestamp_millis();
     let mut talk: Option<Talk> = None;
     let mut seen = 0;
-    for _ in 0..MOST_SCROLLS {
+    for _ in 0..MOST_SCROLLS + MOST_STEPS {
         let view = desk.look(window)?;
-        let Some(mut open) = open_chat(app, &view, &window.title) else { break };
+        let Some(mut open) = open_chat(app, &view, &desk.title(window)) else { break };
         open.talk.quiet |= quiet;
         if let Some(talk) = &talk {
             // Someone else's chat came up
             if talk.title != open.talk.title {
                 break;
             }
+            open.talk.id.clone_from(&talk.id);
         } else {
+            if !db.tell_apart(&mut open.talk, &open.messages, shown)? {
+                return Ok(Some((0, true)));
+            }
+            db.saw_user(app.name, &open.user)?;
             seen = db.seen(&open.talk)?;
             talk = Some(open.talk.clone());
         }
-        new += db.keep(&open.talk, &open.messages)?;
+        let kept = db.keep_all(&open.talk, &open.messages)?;
+        new += kept.new;
+        copy_photos(desk, db, app, window, &open, &kept)?;
         newest = open.messages.iter().map(|m| m.time).max().unwrap_or(0).max(newest);
         let Some(oldest) = open.messages.first().map(|m| m.time) else { break };
-        let is_enough = open.messages.len() >= MOST_MESSAGES || oldest < far;
-        if is_enough || seen > 0 && oldest <= seen {
-            break;
-        }
-        let now = (oldest, open.messages.len());
-        if first == Some(now) {
-            stuck += 1;
-            // Nothing older comes, so this is where the chat starts
-            if stuck > 3 {
+        // The next photo over what can be seen
+        let is_over = |m: &&crate::messages::Message| {
+            m.time > now - RECENT && m.photo.is_some_and(|p| p.top < open.area.top)
+        };
+        let has_photo = kept.without_photo.iter().map(|(i, _)| &open.messages[*i]).any(|m| is_over(&m));
+        let height = open.area.height();
+        let notches = if has_photo && steps < MOST_STEPS {
+            steps += 1;
+            (height / 200).max(2)
+        } else {
+            let is_enough = open.messages.len() >= MOST_MESSAGES || oldest < now - FAR_BACK;
+            if is_enough || seen > 0 && oldest <= seen {
                 break;
             }
-        } else {
-            stuck = 0;
-        }
-        first = Some(now);
+            let now = (oldest, open.messages.len());
+            if first == Some(now) {
+                stuck += 1;
+                // Nothing older comes, so this is where the chat starts
+                if stuck > 3 {
+                    break;
+                }
+            } else {
+                stuck = 0;
+            }
+            first = Some(now);
+            // Apps empty what is far away, so it goes on where the oldest message can still be seen after it
+            ((open.area.top - open.top + height * 3 / 4) / 100).clamp(3, 30)
+        };
         if desk.user_is_back() || follow.is_stopped() {
             return Ok(None);
         }
-        desk.scroll(open.area.middle(), 30);
+        desk.scroll(open.area.middle(), notches);
         desk.wait(Duration::from_millis(350 + 250 * stuck));
     }
-    if let Some(talk) = talk {
-        db.set_seen(&talk, newest)?;
+    if let Some(talk) = &talk {
+        db.set_seen(talk, newest)?;
     }
-    Ok(Some(new))
+    Ok(Some((new, newest > 0)))
+}
+
+/// Keeps the photos that can be seen in full, the way the window shows them. What moved in the meantime is left out,
+/// because it could be another one.
+fn copy_photos(desk: &dyn Desk, db: &Db, app: &App, window: &Window, open: &Open, kept: &Kept) -> Result<()> {
+    let is_in = |a: &Area| !a.is_empty() && a.top >= open.area.top && a.bottom <= open.area.bottom;
+    let wanted: Vec<(&crate::messages::Message, &String, Area)> = kept
+        .without_photo
+        .iter()
+        .map(|(i, name)| (&open.messages[*i], name))
+        .filter_map(|(m, name)| Some((m, name, m.photo.filter(is_in)?)))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let copies = desk.copy(window, &wanted.iter().map(|w| w.2).collect::<Vec<_>>(), true);
+    if copies.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let view = desk.look(window)?;
+    let Some(after) = open_chat(app, &view, &desk.title(window)) else { return Ok(()) };
+    if after.talk.title != open.talk.title {
+        return Ok(());
+    }
+    for ((message, name, area), copy) in wanted.into_iter().zip(copies) {
+        let is_still = |m: &&crate::messages::Message| {
+            m.photo == Some(area) && m.text == message.text && m.sender == message.sender && m.id == message.id
+        };
+        if let Some(jpeg) = copy.filter(|_| after.messages.iter().any(|m| is_still(&m))) {
+            db.keep_photo(&kept.chat, name, &jpeg)?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the small pictures in the list, for the chats that have none yet.
+fn copy_faces(desk: &dyn Desk, db: &Db, app: &App, window: &Window, view: &View, all: &List) -> Result<()> {
+    const MOST: usize = 12;
+    let page = view.page();
+    // The top of the list is under the search box as soon as it is scrolled
+    if all.area.top <= page.top {
+        return Ok(());
+    }
+    let mut wanted: Vec<(&Entry, Area)> = Vec::new();
+    for entry in all.entries.iter().filter(|e| !e.is_hidden && e.area.bottom < page.bottom) {
+        if let Some(face) = entry.face
+            && wanted.len() < MOST
+            && db.is_faceless(app.name, &entry.title)?
+        {
+            wanted.push((entry, face));
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let copies = desk.copy(window, &wanted.iter().map(|w| w.1).collect::<Vec<_>>(), false);
+    let after = list(app, &desk.look(window)?).map(|l| l.entries).unwrap_or_default();
+    for ((entry, face), copy) in wanted.into_iter().zip(copies) {
+        if let Some(jpeg) = copy.filter(|_| after.iter().any(|e| e.title == entry.title && e.face == Some(face))) {
+            db.keep_face(app.name, &entry.title, &jpeg)?;
+        }
+    }
+    Ok(())
+}
+
+/// The words that can be told apart in a picture.
+fn long_words(text: &str) -> Vec<String> {
+    let words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 3 && w.bytes().all(|b| b.is_ascii_alphabetic()));
+    words.map(str::to_lowercase).collect()
+}
+
+fn lines_of(view: &View) -> Vec<(String, Area)> {
+    let is_line = |n: &&super::node::Node| {
+        n.kind == Kind::Text && !n.is_hidden && !n.area.is_empty() && n.area.height() < 32 && !long_words(&n.name).is_empty()
+    };
+    view.0.iter().filter(is_line).map(|n| (n.name.clone(), n.area)).collect()
+}
+
+/// Windows says what stands in a window before that is painted, and a covered window can show the old chat for long. So the
+/// text around the photos is read in the picture, and has to be there and in its place.
+fn is_painted(
+    picture: &image::RgbaImage,
+    photos: &[Area],
+    lines: &[(String, Area)],
+    to_picture: impl Fn(&Area) -> Area,
+) -> bool {
+    const NEAR: usize = 14;
+    let Some(left) = photos.iter().map(|p| p.left).min() else { return false };
+    let far = |a: &Area| photos.iter().map(|p| (p.middle().1 - a.middle().1).abs()).min().unwrap_or(i32::MAX);
+    // The list of chats on the left is painted on its own
+    let mut near: Vec<&(String, Area)> = lines.iter().filter(|(_, a)| a.left > left - 160).collect();
+    near.sort_by_key(|(_, a)| far(a));
+    near.truncate(NEAR);
+    let places: Vec<(Vec<String>, Area)> = near.iter().map(|(t, a)| (long_words(t), to_picture(a))).collect();
+    let edge = |of: fn(&Area) -> i32| places.iter().map(move |(_, a)| of(a));
+    let (Some(x), Some(y), Some(right), Some(bottom)) =
+        (edge(|a| a.left).min(), edge(|a| a.top).min(), edge(|a| a.right).max(), edge(|a| a.bottom).max())
+    else {
+        return false;
+    };
+    let (x, y) = ((x - 12).max(0) as u32, (y - 12).max(0) as u32);
+    let (right, bottom) = ((right + 12).max(0) as u32, (bottom + 12).max(0) as u32);
+    let (right, bottom) = (right.min(picture.width()), bottom.min(picture.height()));
+    if right <= x || bottom <= y {
+        return false;
+    }
+    let part = image::DynamicImage::ImageRgba8(image::imageops::crop_imm(picture, x, y, right - x, bottom - y).to_image());
+    let scale = crate::ocr::enlarged(&part);
+    let Ok(read) = crate::ocr::read(&part) else { return false };
+    let seen: Vec<(Vec<String>, f32)> = read.iter().map(|p| (long_words(&p.text), p.y / scale + y as f32)).collect();
+    is_in_place(&places, &seen)
+}
+
+/// At least half of the lines have to be where they belong, give or take half a line.
+fn is_in_place(places: &[(Vec<String>, Area)], seen: &[(Vec<String>, f32)]) -> bool {
+    let is_there = |(words, area): &&(Vec<String>, Area)| {
+        let (middle, most) = (area.middle().1 as f32, (area.height() as f32 * 0.6).max(8.0));
+        seen.iter().any(|(read, y)| (y - middle).abs() <= most && words.iter().any(|w| read.contains(w)))
+    };
+    !places.is_empty() && places.iter().filter(is_there).count() * 2 >= places.len()
+}
+
+/// A part of a picture as a JPEG. Nothing if it is blank, or blurry while a sharp one is wanted.
+fn cut_out(picture: &image::RgbaImage, (left, top): (i32, i32), (width, height): (u32, u32), sharp: bool) -> Option<Vec<u8>> {
+    let (left, top) = (u32::try_from(left).ok()?, u32::try_from(top).ok()?);
+    if width < 16 || height < 16 || left + width > picture.width() || top + height > picture.height() {
+        return None;
+    }
+    let part = image::imageops::crop_imm(picture, left, top, width, height).to_image();
+    let grey = image::imageops::grayscale(&part);
+    let at = |x: u32, y: u32| f64::from(grey.get_pixel(x, y).0[0]);
+    let spread = |values: &mut dyn Iterator<Item = f64>| {
+        let (mut count, mut sum, mut squares) = (0.0, 0.0, 0.0);
+        for value in values {
+            count += 1.0;
+            sum += value;
+            squares += value * value;
+        }
+        squares / count - (sum / count) * (sum / count)
+    };
+    // One colour is what a window shows that could not be copied
+    if spread(&mut grey.pixels().map(|p| f64::from(p.0[0]))) < 4.0 {
+        return None;
+    }
+    // How much a pixel differs from those around it. The middle is enough, where no button or time stands.
+    let middle = (height / 4..height * 3 / 4).flat_map(|y| (width / 4..width * 3 / 4).map(move |x| (x, y)));
+    let mut edges = middle.map(|(x, y)| 4.0 * at(x, y) - at(x - 1, y) - at(x + 1, y) - at(x, y - 1) - at(x, y + 1));
+    if sharp && spread(&mut edges) < 6.0 {
+        return None;
+    }
+    let mut jpeg = Vec::new();
+    let part = image::DynamicImage::ImageRgba8(part).to_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 86).encode_image(&part).ok()?;
+    Some(jpeg)
 }
 
 /// Mails are read one after the other with the button for the next older one, which needs no mouse.
@@ -526,21 +1040,20 @@ fn open_box_of(desk: &dyn Desk, app: &App, title: &str) -> Result<()> {
     if !desk.raise(&window) {
         bail!("{} did not come to the front", app.name);
     }
-    let is_open = |view: &View| open_chat(app, view, &window.title).is_some_and(|o| bare(&o.talk.title) == bare(title));
+    let is_open =
+        |view: &View| open_chat(app, view, &desk.title(&window)).is_some_and(|o| bare(&o.talk.title) == bare(title));
     if !is_open(&desk.look(&window)?) {
         let press = |entry: &Entry| {
             if desk.user_is_back() {
                 bail!("I stopped because you moved the mouse");
             }
-            if app.name == "WhatsApp" || !desk.press(entry.at) {
-                desk.click(entry.area.middle());
-            }
+            desk.click(entry.area.middle());
             Ok(())
         };
         let seen = |walk: &Walk| walk.visible().into_iter().find(|e| bare(&e.title) == bare(title));
         let view = desk.look(&window)?;
         let page = view.page();
-        let is_visible = |e: &Entry| e.area.top > page.top && e.area.bottom < page.bottom;
+        let is_visible = |e: &Entry| !e.is_hidden && e.area.top > page.top && e.area.bottom < page.bottom;
         let near = list(app, &view).and_then(|l| l.entries.into_iter().find(|e| bare(&e.title) == bare(title)));
         if let Some(entry) = near.filter(is_visible) {
             press(&entry)?;
@@ -618,7 +1131,16 @@ fn open_reply(desk: &dyn Desk, app: &App, title: &str, from: &str) -> Result<()>
 
 /// Every chat of the list, by scrolling through it once.
 fn all_chats(desk: &dyn Desk, app: &App, most: usize) -> Result<Vec<Entry>> {
-    let window = desk.window(app).with_context(|| format!("Open {} first", app.name))?;
+    // It can still be on its way after "Open"
+    let mut window = desk.window(app);
+    for _ in 0..10 {
+        if window.is_some() {
+            break;
+        }
+        desk.wait(Duration::from_millis(500));
+        window = desk.window(app);
+    }
+    let window = window.with_context(|| format!("Open {} first", app.name))?;
     if !desk.raise(&window) {
         bail!("{} did not come to the front. Click on it, then try again", app.name);
     }
@@ -627,7 +1149,7 @@ fn all_chats(desk: &dyn Desk, app: &App, most: usize) -> Result<Vec<Entry>> {
         let mut all: Vec<Entry> = Vec::new();
         loop {
             for entry in std::mem::take(&mut walk.entries) {
-                if !all.iter().any(|e| e.title == entry.title) {
+                if !all.iter().any(|e| is_same(e, &entry)) {
                     all.push(entry.clone());
                 }
                 walk.entries.push(entry);
@@ -643,21 +1165,42 @@ fn all_chats(desk: &dyn Desk, app: &App, most: usize) -> Result<Vec<Entry>> {
     all
 }
 
-/// Keeps what a window shows anyway, without touching it. Returns the chats it only knows a part of.
-fn glance(desk: &dyn Desk, db: &Db, app: &App, window: &Window) -> Result<(usize, Vec<String>)> {
+/// What a look at a window told.
+#[derive(Default)]
+struct Glance {
+    new: usize,
+    /// The chats it only knows a part of
+    behind: Vec<String>,
+    /// Chats that have to wait until the user opened them
+    later: Vec<String>,
+}
+
+/// Keeps what a window shows anyway, without touching it.
+fn glance(desk: &dyn Desk, db: &Db, app: &App, window: &Window, later: &[String]) -> Result<Glance> {
     let view = desk.look(window)?;
     let mut new = 0;
-    if let Some(open) = open_chat(app, &view, &window.title).filter(|o| !o.messages.is_empty()) {
-        new += db.keep(&open.talk, &open.messages)?;
+    let title = desk.title(window);
+    let all = if app.is_mail { None } else { list(app, &view) };
+    let shown = |title: &str| all.iter().flat_map(|l| &l.entries).filter(|e| e.title == title).count();
+    if let Some(mut open) = open_chat(app, &view, &title).filter(|o| !o.messages.is_empty())
+        && {
+            let count = shown(&open.talk.title);
+            db.tell_apart(&mut open.talk, &open.messages, count)?
+        }
+    {
+        db.saw_user(app.name, &open.user)?;
+        let kept = db.keep_all(&open.talk, &open.messages)?;
+        new += kept.new;
+        copy_photos(desk, db, app, window, &open, &kept)?;
         let (first, last) = (open.messages[0].time, open.messages.iter().map(|m| m.time).max().unwrap_or(0));
         let seen = db.seen(&open.talk)?;
         if seen > 0 && first <= seen {
             db.set_seen(&open.talk, last)?;
         }
     }
-    let mut behind = Vec::new();
+    let (mut behind, mut wait) = (Vec::new(), Vec::new());
     // Something in the inbox that was not looked at yet
-    if app.name == "Gmail" && open_chat(app, &view, &window.title).is_none() {
+    if app.name == "Gmail" && open_chat(app, &view, &title).is_none() {
         let rows = db.inbox_rows()?;
         let is_new = |e: &Entry| !rows.contains(&row(&view, e));
         if list(app, &view).is_some_and(|l| l.entries.iter().any(is_new)) {
@@ -665,11 +1208,18 @@ fn glance(desk: &dyn Desk, db: &Db, app: &App, window: &Window) -> Result<(usize
         }
     }
     if app.way == Way::Opens && !app.is_mail {
-        for entry in list(app, &view).map(|l| l.entries).unwrap_or_default() {
+        for entry in all.iter().flat_map(|l| l.entries.clone()) {
             if db.is_never(app.name, &entry.title)? {
                 continue;
             }
+            // The user picked it while it was unread, and has seen it now
+            let was_unread = later.iter().any(|k| is_it(&entry, k));
+            if was_unread && !entry.unread {
+                behind.push(key(&entry));
+                continue;
+            }
             let talk = Talk {
+                id: entry.id.clone(),
                 title: entry.title.clone(),
                 app: app.name.into(),
                 direct: !entry.is_group,
@@ -680,15 +1230,28 @@ fn glance(desk: &dyn Desk, db: &Db, app: &App, window: &Window) -> Result<(usize
             if !db.has_chat(&talk)? {
                 continue;
             }
-            if let Some(newest) = &entry.newest {
+            // Some lists don't tell when something came in, only that it is unread
+            if entry.unread && entry.last == 0 && !was_unread {
+                wait.push(key(&entry));
+            }
+            // Which of them it is can't be seen here
+            if entry.id.is_empty() && (shown(&entry.title) > 1 || db.is_shared_title(app.name, &entry.title)?) {
+                continue;
+            }
+            // In a group a line without a name is not from someone called like the group
+            let is_clear = entry.is_group || db.is_direct(app.name, &entry.title)? != Some(false);
+            if let Some(newest) = entry.newest.as_ref().filter(|_| is_clear) {
                 new += db.keep(&talk, std::slice::from_ref(newest))?;
             }
             if !entry.unread && entry.last > db.seen(&talk)? {
-                behind.push(entry.title);
+                behind.push(key(&entry));
             }
         }
+        if let Some(all) = &all {
+            copy_faces(desk, db, app, window, &view, all)?;
+        }
     }
-    Ok((new, behind))
+    Ok(Glance { new, behind, later: wait })
 }
 
 struct Following<'a> {
@@ -706,8 +1269,31 @@ impl Follow for Following<'_> {
         (self.changed)();
     }
 
+    fn unread(&mut self, key: &str) {
+        self.job.unread.push(key.into());
+        self.core.reader.tell(self.job, "reading", "");
+    }
+
+    fn missed(&mut self, title: &str) {
+        self.job.missed.push(title.into());
+        self.core.reader.tell(self.job, "reading", "");
+    }
+
+    fn gone(&mut self) {
+        self.job.gone += 1;
+        self.core.reader.tell(self.job, "reading", "");
+    }
+
+    fn read(&mut self, key: &str) {
+        self.job.read.push(key.into());
+    }
+
     fn is_stopped(&self) -> bool {
         self.core.reader.stop.load(Ordering::SeqCst)
+    }
+
+    fn may_open_unread(&self) -> bool {
+        self.job.unread_too
     }
 }
 
@@ -724,8 +1310,11 @@ impl Reader {
             app: job.app.name.into(),
             state,
             done: job.done,
-            total: job.done + job.wanted.len(),
+            total: job.done + job.missed.len() + job.gone + job.wanted.len(),
             messages: job.messages,
+            unread: job.unread.len(),
+            missed: job.missed.clone(),
+            gone: job.gone,
             text: text.into(),
         };
     }
@@ -816,6 +1405,7 @@ pub fn apps(core: &Core) -> Result<Vec<AppState>> {
             AppState {
                 name: app.name,
                 opens: app.way == Way::Opens,
+                is_tested: app.is_tested || files.is_some(),
                 is_mail: app.is_mail,
                 is_open: open.contains(app.name),
                 from_files: files.is_some(),
@@ -843,26 +1433,27 @@ pub async fn picks(core: &Arc<Core>, app: &str) -> Result<Vec<Pick>> {
     core.reader.set(Progress { app: app.name.into(), state: "looking", ..Default::default() });
     let scratch = core.paths.data.clone();
     let look = move || -> Result<Vec<Pick>> {
-        let pick = |title, unread, quiet| Pick { title, unread, quiet, never: false };
+        let pick = |key, title, unread, quiet| Pick { key, title, unread, quiet, never: false };
         if let Some(files) = files_of(app) {
             let reading = files.open(&scratch)?;
             let chats = reading.chats();
             Source::close(reading, &scratch);
             // Nothing is opened, so nobody sees that it was read
-            return Ok(chats?.into_iter().take(MOST * 2).map(|c| pick(c.talk.title, false, false)).collect());
+            return Ok(chats?.into_iter().take(MOST * 2).map(|c| pick(c.talk.title.clone(), c.talk.title, false, false)).collect());
         }
         let found = all_chats(&RealDesk::default(), app, MOST)?;
-        Ok(found.into_iter().map(|e| pick(e.title, e.unread, e.quiet)).collect())
+        Ok(found.into_iter().map(|e| pick(key(&e), e.title, e.unread, e.quiet)).collect())
     };
     let found = tokio::task::spawn_blocking(look).await;
     core.reader.set(Progress::default());
     let known: Vec<Known> = core.db.known_chats()?;
     let is_never = |title: &str| known.iter().any(|k| k.never && k.app == app.name && k.title == title);
-    Ok(found??.into_iter().map(|p| Pick { never: is_never(&p.title), ..p }).collect())
+    let found = found.ok().with_context(|| format!("Something went wrong while I looked at {}", app.name))??;
+    Ok(found.into_iter().map(|p| Pick { never: is_never(&p.title), ..p }).collect())
 }
 
 /// Starts reading. For mail and for apps that only watch there is nothing to pick.
-pub fn read(core: &Core, app: &str, chats: Vec<String>) -> Result<()> {
+pub fn read(core: &Core, app: &str, chats: Vec<String>, unread_too: bool) -> Result<()> {
     let app = by_name(app).context("There is no such app")?;
     let now = chrono::Utc::now().timestamp_millis();
     choose(&core.db, app.name, |c| {
@@ -873,7 +1464,7 @@ pub fn read(core: &Core, app: &str, chats: Vec<String>) -> Result<()> {
         core.reader.wake.notify_one();
         return Ok(());
     }
-    core.reader.start(Job { app, wanted: chats, done: 0, messages: 0, asked: true });
+    core.reader.start(Job { unread_too, ..Job::new(app, chats, true) });
     Ok(())
 }
 
@@ -918,6 +1509,7 @@ pub async fn run(core: &Arc<Core>, changed: impl Fn() + Send + Sync + 'static) {
 }
 
 async fn work(core: &Arc<Core>, mut job: Job, changed: &Arc<dyn Fn() + Send + Sync>) {
+    let (app, is_asked) = (job.app, job.asked);
     let _hands = core.reader.hands.lock().await;
     let (worker, tell) = (core.clone(), changed.clone());
     let finished = tokio::task::spawn_blocking(move || {
@@ -956,13 +1548,24 @@ async fn work(core: &Arc<Core>, mut job: Job, changed: &Arc<dyn Fn() + Send + Sy
         let result = read_chats(&desk, &worker.db, app, wanted, &mut follow);
         (job, result)
     });
-    let Ok((mut job, result)) = finished.await else { return };
     let reader = &core.reader;
+    let Ok((mut job, result)) = finished.await else {
+        let text = format!("Something went wrong while I read {}. What I read before that is saved", app.name);
+        if is_asked {
+            reader.set(Progress { app: app.name.into(), state: "failed", text, ..Default::default() });
+        }
+        return;
+    };
+    let _ = choose(&core.db, job.app.name, |c| {
+        c.later.retain(|k| !job.read.contains(k));
+        c.later.extend(job.unread.iter().filter(|k| !c.later.contains(k)).cloned().collect::<Vec<_>>());
+    });
     let stopped = reader.stop.swap(false, Ordering::SeqCst);
     match result {
         _ if stopped => reader.set(Progress::default()),
         Ok(End::Done) => {
             job.wanted.clear();
+            // Nothing was opened, which is no failure if all of them are unread
             reader.tell(&job, "done", "");
             reader.caught_up.lock().unwrap_or_else(|e| e.into_inner()).insert(job.app.name, Instant::now());
         }
@@ -988,8 +1591,31 @@ impl Follow for Counting<'_> {
         self.0.chat(title, new);
     }
 
+    fn unread(&mut self, key: &str) {
+        self.0.job.wanted.pop();
+        self.0.unread(key);
+    }
+
+    fn missed(&mut self, title: &str) {
+        self.0.job.wanted.pop();
+        self.0.missed(title);
+    }
+
+    fn gone(&mut self) {
+        self.0.job.wanted.pop();
+        self.0.gone();
+    }
+
+    fn read(&mut self, key: &str) {
+        self.0.read(key);
+    }
+
     fn is_stopped(&self) -> bool {
         self.0.is_stopped()
+    }
+
+    fn may_open_unread(&self) -> bool {
+        self.0.may_open_unread()
     }
 }
 
@@ -1036,10 +1662,11 @@ fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
     let desk = RealDesk::default();
     for window in system::windows() {
         let Some(app) = app_of(&window.program, &window.title) else { continue };
-        if !choices.get(app.name).is_some_and(|c| c.on) || files_of(app).is_some() {
-            continue;
+        let Some(choice) = choices.get(app.name).filter(|c| c.on && files_of(app).is_none()) else { continue };
+        let Ok(Glance { new, behind, later }) = glance(&desk, &core.db, app, &window, &choice.later) else { continue };
+        if !later.is_empty() {
+            let _ = choose(&core.db, app.name, |c| c.later.extend(later));
         }
-        let Ok((new, behind)) = glance(&desk, &core.db, app, &window) else { continue };
         if new > 0 {
             core.nudge();
             changed();
@@ -1066,7 +1693,7 @@ fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
         core.reader.caught_up.lock().unwrap_or_else(|e| e.into_inner()).insert(app.name, Instant::now());
         core.reader.stop.store(false, Ordering::SeqCst);
         *core.reader.job.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(Job { app, wanted: chats, done: 0, messages: 0, asked: false });
+            Some(Job::new(app, chats, false));
         core.reader.wake.notify_one();
     }
 }
@@ -1088,7 +1715,6 @@ mod tests {
     use super::super::node::made_up::view;
     use super::*;
     use crate::lock::Key;
-    use std::cell::Cell;
 
     const ROW: i32 = 77;
     const TOP: i32 = 189;
@@ -1096,7 +1722,13 @@ mod tests {
 
     struct Chat {
         name: String,
-        unread: bool,
+        /// What stands over its messages, if that is something else than in the list
+        head: Option<String>,
+        /// Only admins may write, so there is no box
+        is_closed: bool,
+        /// Nothing in it can be read
+        is_empty: bool,
+        unread: Cell<bool>,
         /// Messages from yesterday, one each minute
         messages: usize,
         loaded: Cell<usize>,
@@ -1114,13 +1746,26 @@ mod tests {
         scrolls: Cell<usize>,
         /// If the cursor is in the box for a message
         in_box: Cell<bool>,
+        /// How far the wheel goes, which everyone can set
+        notch: Cell<i32>,
+        /// Clicks that do nothing
+        lost: Cell<i32>,
+        /// The user said unread chats may be opened
+        unread_too: bool,
+        /// Looks until the app is there
+        starting: Cell<i32>,
+        /// The furthest one turn of the wheel goes
+        reach: Cell<i32>,
     }
 
     impl MadeUp {
         fn new(chats: usize, messages: usize) -> Self {
             let chat = |i: usize| Chat {
                 name: format!("Friend {i:02}"),
-                unread: i % 10 == 3,
+                head: None,
+                is_closed: false,
+                is_empty: false,
+                unread: Cell::new(i % 10 == 3),
                 messages: messages + i,
                 loaded: Cell::new(20),
                 opened: Cell::new(0),
@@ -1133,6 +1778,11 @@ mod tests {
                 raised: Cell::new(0),
                 scrolls: Cell::new(0),
                 in_box: Cell::new(false),
+                notch: Cell::new(100),
+                lost: Cell::new(0),
+                unread_too: false,
+                starting: Cell::new(0),
+                reach: Cell::new(i32::MAX),
             }
         }
 
@@ -1155,6 +1805,10 @@ mod tests {
         }
 
         fn look(&self, _: &Window) -> Result<View> {
+            self.starting.set(self.starting.get() - 1);
+            if self.starting.get() > 0 {
+                return Ok(view(&format!("page 0,0 1280x{HEIGHT} \"WhatsApp\"\n")));
+            }
             let mut page = format!("page 0,0 1280x{HEIGHT} \"WhatsApp\"\n  box 80,100 340x30 \"Search\"\n");
             let first = TOP - self.scrolled.get();
             page += &format!("  grid 65,{first} 369x{} \"Chat list\"\n", self.chats.len() as i32 * ROW + 8);
@@ -1163,7 +1817,7 @@ mod tests {
                 if top < TOP - 300 || top > HEIGHT + 300 {
                     continue;
                 }
-                let unread = if chat.unread { "text 151,0 15x314 \"2 unread messages\"" } else { "group 0,0 0x0" };
+                let unread = if chat.unread.get() { "text 151,0 15x314 \"2 unread messages\"" } else { "group 0,0 0x0" };
                 page += &format!(
                     "    row 65,{top} 369x77\n      row 65,{top} 369x73\n        row 151,{0} 259x25\n          {unread}
           text 151,{0} 95x20 \"{1}\"\n          text 355,{0} 54x15 \"Yesterday\"\n        group 151,{2} 233x21
@@ -1176,9 +1830,9 @@ mod tests {
             if let Some(chat) = self.open.get().map(|i| &self.chats[i]) {
                 page += &format!(
                     "  group 444,35 836x637\n    banner 444,35 836x65\n      text 515,47 121x20 \"{}\"\n    group 444,-985 826x2593\n      text 830,-999 54x15 \"Yesterday\"\n",
-                    chat.name
+                    chat.head.as_ref().unwrap_or(&chat.name)
                 );
-                let shown = chat.loaded.get().min(chat.messages);
+                let shown = if chat.is_empty { 0 } else { chat.loaded.get().min(chat.messages) };
                 for i in chat.messages - shown..chat.messages {
                     let top = 560 - (chat.messages - i) as i32 * 45;
                     let time = format!("{}:{:02} {}", (8 + i / 60) % 12 + 1, i % 60, if i < 180 { "am" } else { "pm" });
@@ -1186,7 +1840,11 @@ mod tests {
                         "      row 444,{top} 826x45\n        text 515,{top} 200x17 \"number {i}\"\n        text 720,{top} 51x15 \"{time}\"\n"
                     );
                 }
-                page += "  box 547,623 670x23 \"Type a message\"\n";
+                page += if chat.is_closed {
+                    "  text 700,623 60x17 \"Only \"\n  button 760,623 90x17 \"Message admin\"\n  text 850,623 200x17 \" can send messages\"\n"
+                } else {
+                    "  box 547,623 670x23 \"Type a message\"\n"
+                };
             }
             Ok(view(&page))
         }
@@ -1202,8 +1860,14 @@ mod tests {
                 self.in_box.set(true);
                 return true;
             }
+            if self.lost.get() > 0 {
+                self.lost.set(self.lost.get() - 1);
+                return true;
+            }
             let chat = (0..self.chats.len()).find(|i| (self.top_of(*i)..self.top_of(*i) + ROW).contains(&y)).unwrap();
             assert!((TOP..HEIGHT).contains(&y), "a click outside of the list");
+            assert!(!self.chats[chat].unread.get() || self.unread_too, "an unread chat was opened");
+            self.chats[chat].unread.set(false);
             self.chats[chat].opened.set(self.chats[chat].opened.get() + 1);
             self.open.set(Some(chat));
             true
@@ -1212,7 +1876,8 @@ mod tests {
         fn scroll(&self, (x, _): (i32, i32), notches: i32) -> bool {
             self.patience.set(self.patience.get() - 1);
             if x < 434 {
-                self.scrolled.set((self.scrolled.get() - notches * 100).clamp(0, self.furthest()));
+                let step = (notches * self.notch.get()).clamp(-self.reach.get(), self.reach.get());
+                self.scrolled.set((self.scrolled.get() - step).clamp(0, self.furthest()));
             } else if let Some(chat) = self.open.get().filter(|_| notches > 0) {
                 self.scrolls.set(self.scrolls.get() + 1);
                 self.chats[chat].loaded.set(self.chats[chat].loaded.get() + 20);
@@ -1236,13 +1901,163 @@ mod tests {
         fn wait(&self, _: Duration) {}
     }
 
+    /// The real mouse and the real screen, but only a page made for tests, never an app of the user.
+    struct OnlyTests(RealDesk);
+
+    impl Desk for OnlyTests {
+        fn window(&self, app: &App) -> Option<Window> {
+            system::windows().into_iter().find(|w| {
+                w.program.eq_ignore_ascii_case("msedge.exe") && app_of(&w.program, &w.title).is_some_and(|a| a.name == app.name)
+            })
+        }
+
+        fn look(&self, window: &Window) -> Result<View> {
+            self.0.look(window)
+        }
+
+        fn title(&self, window: &Window) -> String {
+            self.0.title(window)
+        }
+
+        fn copy(&self, window: &Window, areas: &[Area], sharp: bool) -> Vec<Option<Vec<u8>>> {
+            self.0.copy(window, areas, sharp)
+        }
+
+        fn press(&self, at: usize) -> bool {
+            self.0.press(at)
+        }
+
+        fn click(&self, at: (i32, i32)) -> bool {
+            self.0.click(at)
+        }
+
+        fn scroll(&self, at: (i32, i32), notches: i32) -> bool {
+            self.0.scroll(at, notches)
+        }
+
+        fn raise(&self, window: &Window) -> bool {
+            self.0.raise(window)
+        }
+
+        fn put_back(&self, window: &Window) {
+            self.0.put_back(window);
+        }
+
+        fn user_is_back(&self) -> bool {
+            self.0.user_is_back()
+        }
+
+        fn wait(&self, time: Duration) {
+            self.0.wait(time);
+        }
+    }
+
+    /// READ_APP is the app the page in Edge copies.
+    #[test]
+    #[ignore = "needs a made-up page in Edge and the mouse"]
+    fn a_page_is_read_with_the_mouse() {
+        struct Tell;
+        impl Follow for Tell {
+            fn chat(&mut self, title: &str, new: usize) {
+                println!("READ {title} {new}");
+            }
+            fn unread(&mut self, key: &str) {
+                println!("UNREAD {key}");
+            }
+            fn missed(&mut self, title: &str) {
+                println!("MISSED {title}");
+            }
+            fn gone(&mut self) {
+                println!("GONE");
+            }
+            fn is_stopped(&self) -> bool {
+                false
+            }
+        }
+        let app = by_name(&std::env::var("READ_APP").unwrap()).unwrap();
+        let desk = OnlyTests(RealDesk { is_asked: true, ..Default::default() });
+        let start = Instant::now();
+        let all = all_chats(&desk, app, 150).unwrap();
+        println!("LIST {} in {:.1?}", all.len(), start.elapsed());
+        all.iter().for_each(|e| println!("ENTRY {}", e.title));
+        let (start, db) = (Instant::now(), db());
+        let end = read_chats(&desk, &db, app, all.iter().map(key).collect(), &mut Tell);
+        println!("END {end:?} in {:.1?}", start.elapsed());
+        db.known_chats().unwrap().iter().for_each(|k| println!("KNOWN {} {}", k.messages, k.title));
+    }
+
+    /// Prints what stands in the page in Edge.
+    #[test]
+    fn a_picture_of_another_chat_is_noticed() {
+        let area = |top: i32| Area { left: 10, top, right: 200, bottom: top + 20 };
+        let line = |text: &str, top: i32| (long_words(text), area(top));
+        let places = [line("Arvind Rao", 100), line("the tickets are here", 130), line("Forwarded", 400)];
+        let seen = |text: &str, y: f32| (long_words(text), y);
+        assert!(is_in_place(&places, &[seen("Arvind Rao", 111.0), seen("the tickets are herc", 139.0)]));
+        // The same chat, but scrolled in the meantime
+        assert!(!is_in_place(&places, &[seen("Arvind Rao", 171.0), seen("the tickets are here", 200.0)]));
+        assert!(!is_in_place(&places, &[seen("Follow this link", 111.0), seen("Forwarded", 410.0)]));
+        assert!(!is_in_place(&[], &[seen("Arvind", 111.0)]) && !is_in_place(&places, &[]));
+    }
+
+    #[test]
+    #[ignore = "looks at the real windows and prints only numbers"]
+    fn real_windows_are_painted() {
+        // The app itself gets real pixels, a test only if it asks
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+            }
+            unsafe { SetProcessDpiAwarenessContext(-4) };
+        }
+        for window in system::windows() {
+            let Some(app) = app_of(&window.program, &window.title) else { continue };
+            let desk = RealDesk::default();
+            let Ok(view) = desk.look(&window) else { continue };
+            let page = view.page();
+            let middle = Area { left: page.left + page.width() / 2, top: page.top + page.height() / 3, right: page.right, bottom: page.bottom };
+            let time = Instant::now();
+            let copy = desk.copy(&window, &[middle], true);
+            println!("{}: {} lines, painted {}, {:?}", app.name, desk.lines.borrow().len(), copy[0].is_some(), time.elapsed());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a made-up page in Edge"]
+    fn a_page_is_shown() {
+        let app = by_name(&std::env::var("READ_APP").unwrap()).unwrap();
+        let desk = OnlyTests(RealDesk::default());
+        let window = desk.window(app).unwrap();
+        desk.look(&window).unwrap();
+        desk.wait(Duration::from_secs(1));
+        let view = desk.look(&window).unwrap();
+        for n in &view.0 {
+            println!("NODE {}{:?} {:?} {:?} {}", "  ".repeat(n.depth as usize), n.kind, n.area, n.name, n.is_hidden);
+        }
+        println!("OPEN {:?}", open_chat(app, &view, &desk.title(&window)).map(|o| (o.talk.title, o.messages.len())));
+    }
+
     #[derive(Default)]
-    struct Count(usize, usize);
+    struct Count(usize, usize, Vec<String>, usize);
 
     impl Follow for Count {
         fn chat(&mut self, _: &str, new: usize) {
             self.0 += 1;
             self.1 += new;
+        }
+
+        fn unread(&mut self, key: &str) {
+            self.2.push(key.into());
+        }
+
+        fn missed(&mut self, _: &str) {
+            self.3 += 1;
+        }
+
+        fn gone(&mut self) {
+            self.3 += 1;
         }
 
         fn is_stopped(&self) -> bool {
@@ -1258,19 +2073,72 @@ mod tests {
         by_name("WhatsApp").unwrap()
     }
 
+    struct UnreadToo(Count);
+
+    impl Follow for UnreadToo {
+        fn chat(&mut self, title: &str, new: usize) {
+            self.0.chat(title, new);
+        }
+
+        fn is_stopped(&self) -> bool {
+            false
+        }
+
+        fn may_open_unread(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn unread_chats_are_opened_if_the_user_says_so() {
+        let (desk, db) = (MadeUp { unread_too: true, ..MadeUp::new(30, 50) }, db());
+        let all = all_chats(&desk, whatsapp(), 150).unwrap();
+        let mut follow = UnreadToo(Count::default());
+        let end = read_chats(&desk, &db, whatsapp(), all.iter().map(key).collect(), &mut follow).unwrap();
+        assert_eq!((end, desk.read(), follow.0.0), (End::Done, 30, 30));
+    }
+
+    #[test]
+    fn an_app_that_is_still_starting_is_waited_for() {
+        let desk = MadeUp { starting: Cell::new(8), ..MadeUp::new(5, 5) };
+        assert_eq!(all_chats(&desk, whatsapp(), 150).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn a_long_list_is_read_from_its_top() {
+        let desk = MadeUp { unread_too: true, reach: Cell::new(900), ..MadeUp::new(90, 5) };
+        desk.scrolled.set(desk.furthest());
+        let wanted = desk.chats.iter().map(|c| c.name.clone()).collect();
+        let mut follow = UnreadToo(Count::default());
+        let end = read_chats(&desk, &db(), whatsapp(), wanted, &mut follow).unwrap();
+        assert_eq!(end, End::Done);
+        assert!(desk.chats.iter().all(|c| c.opened.get() == 1));
+    }
+
+    #[test]
+    fn a_button_over_a_chat_is_not_clicked() {
+        let page = view(
+            "page 0,0 1280x672 \"x\"\n  button 141,265 147x29 \"Unread mentions\"\n  item 79,268 273x29 \"\"\n    button 90,270 240x20 \"help\"\n",
+        );
+        let entry = |at: usize| Entry { at, area: page.0[at].area, ..Default::default() };
+        let (x, y) = free_spot(&page, &entry(2));
+        assert!(x < 141 && x > 79 && (268..297).contains(&y), "{x} {y}");
+    }
+
     #[test]
     fn every_ticked_chat_is_read_to_its_start() {
         let (desk, db) = (MadeUp::new(30, 50), db());
         let all = all_chats(&desk, whatsapp(), 150).unwrap();
         assert_eq!(all.len(), 30);
         assert_eq!(all.iter().filter(|e| e.unread).count(), 3);
-        let wanted: Vec<String> = all.into_iter().filter(|e| !e.unread).map(|e| e.title).collect();
+        let wanted: Vec<String> = all.into_iter().map(|e| e.title).collect();
         let mut count = Count::default();
         assert_eq!(read_chats(&desk, &db, whatsapp(), wanted.clone(), &mut count).unwrap(), End::Done);
         assert_eq!((desk.read(), count.0, desk.raised.get()), (27, 27, 0));
         // Unread ones were never opened
-        assert!(desk.chats.iter().all(|c| c.opened.get() == usize::from(!c.unread)));
-        let should: usize = desk.chats.iter().filter(|c| !c.unread).map(|c| c.messages).sum();
+        assert!(desk.chats.iter().all(|c| c.opened.get() == usize::from(!c.unread.get())));
+        assert_eq!((count.2, count.3), (["Friend 03", "Friend 13", "Friend 23"].map(String::from).to_vec(), 0));
+        let should: usize = desk.chats.iter().filter(|c| !c.unread.get()).map(|c| c.messages).sum();
         assert_eq!(count.1, should);
         assert_eq!(db.app_counts().unwrap()[0].messages as usize, should);
 
@@ -1286,6 +2154,7 @@ mod tests {
     #[test]
     fn it_stops_when_the_user_is_back_and_goes_on_later() {
         let (desk, db) = (MadeUp::new(12, 30), db());
+        desk.chats.iter().for_each(|c| c.unread.set(false));
         let wanted: Vec<String> = desk.chats.iter().map(|c| c.name.clone()).collect();
         desk.patience.set(14);
         let mut count = Count::default();
@@ -1299,8 +2168,109 @@ mod tests {
     }
 
     #[test]
+    fn it_stops_after_three_chats_if_nothing_can_be_read() {
+        let (mut desk, db) = (MadeUp::new(12, 30), db());
+        let wanted: Vec<String> = desk.chats.iter().map(|c| c.name.clone()).collect();
+        (0..12).for_each(|i| desk.chats[i].is_empty = true);
+        let error = read_chats(&desk, &db, whatsapp(), wanted.clone(), &mut Count::default()).unwrap_err().to_string();
+        assert!(error.starts_with("I opened Friend 00, Friend 01 and Friend 02 in WhatsApp but"), "{error}");
+        assert!(error.contains("untick them") && (desk.read(), desk.raised.get()) == (3, 0), "{error}");
+        // One alone is told too
+        let one = read_chats(&desk, &db, whatsapp(), vec!["Friend 01".into()], &mut Count::default());
+        assert!(one.unwrap_err().to_string().starts_with("I opened Friend 01 in WhatsApp but"));
+        // An empty one at the start or in between holds nothing up, eight in a row do
+        (0..12).for_each(|i| desk.chats[i].is_empty = i == 0 || i == 4);
+        let mut count = Count::default();
+        assert_eq!(read_chats(&desk, &db, whatsapp(), wanted.clone(), &mut count).unwrap(), End::Done);
+        assert_eq!((count.0, count.2.len(), count.3), (10, 1, 1));
+        desk.chats[0].is_empty = false;
+        desk.chats.iter().for_each(|c| c.opened.set(0));
+        (5..12).for_each(|i| desk.chats[i].is_empty = true);
+        let error = read_chats(&desk, &db, whatsapp(), wanted, &mut Count::default()).unwrap_err().to_string();
+        assert!(error.starts_with("I opened Friend 04, Friend 05 and 6 others") && error.contains("is saved"), "{error}");
+        assert_eq!((desk.chats[6].opened.get(), desk.chats[11].opened.get()), (1, 1));
+    }
+
+    #[test]
+    fn unusual_chats_are_read_too() {
+        let (mut desk, db) = (MadeUp::new(6, 30), db());
+        desk.chats.iter().for_each(|c| c.unread.set(false));
+        desk.chats[0].head = Some("Friend 00 from the football team".into());
+        desk.chats[1].is_closed = true;
+        desk.chats[2].name = "\u{1f389}\u{1f389}".into();
+        // The first click only brings the window to the front
+        desk.lost.set(1);
+        let wanted: Vec<String> = desk.chats.iter().map(|c| c.name.clone()).collect();
+        let mut count = Count::default();
+        assert_eq!(read_chats(&desk, &db, whatsapp(), wanted, &mut count).unwrap(), End::Done);
+        assert_eq!((count.0, count.3), (6, 0));
+        assert!(desk.chats.iter().all(|c| c.opened.get() == 1));
+        assert_eq!(count.1, desk.chats.iter().map(|c| c.messages).sum::<usize>());
+    }
+
+    #[test]
+    fn no_chat_is_jumped_over() {
+        for notch in [40, 100, 170, 300, 400] {
+            let desk = MadeUp::new(40, 25);
+            desk.chats.iter().for_each(|c| c.unread.set(false));
+            desk.notch.set(notch);
+            assert_eq!(all_chats(&desk, whatsapp(), 150).unwrap().len(), 40, "{notch}");
+            let wanted: Vec<String> = desk.chats.iter().map(|c| c.name.clone()).collect();
+            let mut count = Count::default();
+            assert_eq!(read_chats(&desk, &db(), whatsapp(), wanted, &mut count).unwrap(), End::Done);
+            assert_eq!((count.0, count.3), (40, 0), "{notch}");
+        }
+    }
+
+    #[test]
+    fn unread_chats_are_read_after_the_user_opened_them() {
+        let (desk, db) = (MadeUp::new(8, 30), db());
+        let window = desk.window(whatsapp()).unwrap();
+        desk.scrolled.set(0);
+        let look = |later: &[String]| glance(&desk, &db, whatsapp(), &window, later).unwrap();
+        let later = vec!["Friend 03".to_string()];
+        assert!(look(&later).behind.is_empty());
+        desk.chats[3].unread.set(false);
+        assert_eq!(look(&later).behind, later);
+        assert!(look(&[]).behind.is_empty());
+    }
+
+    #[test]
+    fn two_chats_with_one_title_stay_two() {
+        let (mut desk, db) = (MadeUp::new(6, 30), db());
+        // The messages of the second one have other numbers, so they stand at other times
+        desk.chats[4].name = "Friend 01".into();
+        desk.chats[4].messages = 200;
+        desk.chats.iter().for_each(|c| c.unread.set(false));
+        let all = all_chats(&desk, whatsapp(), 150).unwrap();
+        // This list shows the same for both, a real one mostly does not
+        assert_eq!(all.len(), 5);
+        let wanted = vec!["Friend 01".to_string()];
+        let mut count = Count::default();
+        read_chats(&desk, &db, whatsapp(), wanted, &mut count).unwrap();
+        assert_eq!((count.0, desk.chats[1].opened.get(), desk.chats[4].opened.get()), (1, 1, 0));
+    }
+
+    #[test]
+    fn only_sharp_parts_are_cut_out() {
+        let noise = |x: u32, y: u32| image::Rgba([(x * 37 + y * 91) as u8, (x * y) as u8, (x * 13) as u8, 255]);
+        let sharp = image::RgbaImage::from_fn(300, 300, noise);
+        assert!(cut_out(&sharp, (10, 10), (200, 200), true).is_some());
+        // Not all of it is there
+        assert!(cut_out(&sharp, (150, 10), (200, 200), true).is_none());
+        assert!(cut_out(&sharp, (-5, 10), (200, 200), true).is_none());
+        let soft = image::RgbaImage::from_fn(300, 300, |x, y| image::Rgba([(x / 3) as u8, (y / 3) as u8, 90, 255]));
+        assert!(cut_out(&soft, (10, 10), (200, 200), true).is_none());
+        assert!(cut_out(&soft, (10, 10), (200, 200), false).is_some());
+        let blank = image::RgbaImage::from_pixel(300, 300, image::Rgba([20, 20, 20, 255]));
+        assert!(cut_out(&blank, (10, 10), (200, 200), false).is_none());
+    }
+
+    #[test]
     fn the_right_chat_is_opened_for_a_reply() {
         let desk = MadeUp::new(30, 50);
+        // Here the user asked for the chat themself, so it may be unread too
+        desk.chats.iter().for_each(|c| c.unread.set(false));
         for name in ["Friend 27", "Friend 02", "friend 02", "Friend 15"] {
             desk.in_box.set(false);
             open_box_of(&desk, whatsapp(), name).unwrap();

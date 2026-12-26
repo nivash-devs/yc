@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import * as api from "./api"
 import type { MemoryPart, Status } from "./api"
 import Name from "./Name"
@@ -18,6 +18,7 @@ export default function Memory({ status, onChange, onError }: Props) {
       </p>
 
       <Name name={status.name} label="Your name" onChange={onChange} onError={onError} />
+      <Accounts onError={onError} />
       <Part
         part="told"
         title="You told it"
@@ -55,6 +56,85 @@ export default function Memory({ status, onChange, onError }: Props) {
 
       <Everything onChange={onChange} onError={onError} />
     </div>
+  )
+}
+
+/** Who the user is in each app, so "you" is always them and nobody else. */
+function Accounts({ onError }: Pick<Props, "onError">) {
+  const [accounts, setAccounts] = useState<api.Account[]>([])
+  const [editing, setEditing] = useState<string | null>(null)
+  const [text, setText] = useState("")
+  const load = useCallback(() => api.accounts().then(setAccounts, onError), [onError])
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const save = (app: string, names: string[]) =>
+    api.setAccount(app, names).then(() => {
+      setEditing(null)
+      load()
+    }, onError)
+
+  if (accounts.length === 0) return null
+  return (
+    <section className="accounts">
+      <h2>You in your apps</h2>
+      <ul>
+        {accounts.map(({ app, names, told, ask }) => {
+          const all = [...new Set([...names, ...told])]
+          return (
+            <li key={app}>
+              <h3>{app}</h3>
+              {editing === app ? (
+                <form
+                  className="row"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    save(app, text.split(","))
+                  }}
+                >
+                  <input
+                    autoFocus
+                    value={text}
+                    placeholder="Your names there, with commas between"
+                    aria-label={`Your names in ${app}`}
+                    onChange={(event) => setText(event.target.value)}
+                  />
+                  <button className="primary">Save</button>
+                  <button type="button" className="quiet" onClick={() => setEditing(null)}>
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <div className="row">
+                  {ask.length > 0 ? (
+                    <>
+                      <p>Which one is you?</p>
+                      {ask.map((name) => (
+                        <button key={name} onClick={() => save(app, [name])}>
+                          {name}
+                        </button>
+                      ))}
+                    </>
+                  ) : (
+                    <p className="ellipsis">{all.join(", ")}</p>
+                  )}
+                  <button
+                    className="quiet"
+                    onClick={() => {
+                      setText(told.join(", "))
+                      setEditing(app)
+                    }}
+                  >
+                    {all.length > 0 ? "Add another name" : "None of these"}
+                  </button>
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }
 

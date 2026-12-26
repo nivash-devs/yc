@@ -2,14 +2,61 @@
 //! told apart by what they are and where they stand.
 use super::node::{Area, Kind, Node, View};
 use super::times::{clock, day, is_day_first, moment};
+use super::marked::{as_reply, place_of};
 use super::{Entry, List, Open};
-use crate::messages::{ME, Message, Talk};
+use crate::messages::{ME, Message, SOMEONE, Talk};
 use chrono::NaiveDate;
 use std::ops::Range;
 
 const DELETED: &[&str] = &["This message was deleted", "You deleted this message", "This message was deleted by admin"];
 const LABELS: &[&str] =
     &["Forwarded", "Forwarded many times", "Edited", "Pinned", "Starred", "Read more", "Business Account"];
+
+/// "Kiran joined via an invite link" stands in the list like a message, but nobody wrote it.
+pub fn is_event(text: &str) -> bool {
+    const ENDS: &[&str] = &[
+        "joined via an invite link",
+        "joined via invite link",
+        "joined using this group's invite link",
+        "joined using an invite link",
+        "joined using a group link",
+        "joined from the community",
+        "requested to join",
+        "was added",
+        "joined the group",
+        "joined the community",
+        "joined the chat",
+        "left the chat",
+        "now an admin",
+        "no longer an admin",
+    ];
+    const HAS: &[&str] = &[
+        "changed the group description",
+        "changed the group name",
+        "changed this group's",
+        "changed the subject from",
+        "changed the settings so",
+        "changed their phone number",
+        "end-to-end encrypted",
+        "reset this group's invite link",
+        "created this group",
+        "created this community",
+        "created group \"",
+        "disappearing messages",
+        "pinned a message",
+        "'s security code",
+        "you were added",
+    ];
+    if text.chars().count() > 160 {
+        return false;
+    }
+    let text = text.trim().trim_end_matches('.').to_lowercase().replace('\u{2019}', "'");
+    // Someone who is not saved is shown with a sign or the number, which nobody starts a message with
+    let is_stranger = text.starts_with('~') || text.starts_with("+") && text.chars().filter(char::is_ascii_digit).count() > 6;
+    ENDS.iter().any(|e| text.ends_with(e))
+        || HAS.iter().any(|e| text.contains(e))
+        || is_stranger && (text.ends_with(" left") || text.ends_with(" joined") || text.contains(" added "))
+}
 
 /// The list of chats on the left.
 fn grid(view: &View) -> Option<Range<usize>> {
@@ -33,7 +80,11 @@ fn entry(view: &View, row: usize, today: NaiveDate, day_first: bool) -> Option<E
     let cells = view.all(outer + 1..view.whole(outer).end, |n| n.kind == Kind::Row);
     let head = *cells.first()?;
     // "3 unread messages" is there for screen readers only, squeezed into a thin strip
-    let is_shown = |i: &usize| view.0[*i].area.height() < 60 && view.0[*i].area.width() > 3;
+    let says_unread = |i: &usize| {
+        let name = view.0[*i].name.to_lowercase();
+        name.starts_with(|c: char| c.is_ascii_digit()) && name.contains(" unread")
+    };
+    let is_shown = |i: &usize| view.0[*i].area.height() < 60 && view.0[*i].area.width() > 3 && !says_unread(i);
     let all = view.letters(view.whole(head));
     let shown: Vec<usize> = all.iter().copied().filter(is_shown).collect();
     let (time, title) = shown.split_last()?;
@@ -67,7 +118,7 @@ fn entry(view: &View, row: usize, today: NaiveDate, day_first: bool) -> Option<E
         None => day(time, today, day_first).map_or(0, |day| moment(day, chrono::NaiveTime::MIN)),
     };
     // Without the minute it can not be told apart from the same message in the chat
-    let is_clear = !has_sign && clock(time).is_some();
+    let is_clear = !has_sign && clock(time).is_some() && (is_group || !is_event(&text));
     let sender = match sender.as_deref().map(clean_name) {
         Some(name) if name == "You" => ME.to_string(),
         Some(name) => name,
@@ -75,7 +126,24 @@ fn entry(view: &View, row: usize, today: NaiveDate, day_first: bool) -> Option<E
         None => title.clone(),
     };
     let newest = is_clear.then(|| Message { time: last, sender, text, ..Default::default() });
-    Some(Entry { title, unread, quiet, newest, last, is_group, area: view.0[row].area, at: row })
+    let node = &view.0[row];
+    // The picture stands before the title
+    let face = view.0[outer..head].iter().map(|n| n.area).find(|a| {
+        (30..70).contains(&a.width()) && (a.width() - a.height()).abs() < 4
+    });
+    Some(Entry {
+        title,
+        unread,
+        quiet,
+        newest,
+        last,
+        is_group,
+        area: node.area,
+        at: row,
+        is_hidden: node.is_hidden || node.area.is_empty(),
+        face,
+        ..Default::default()
+    })
 }
 
 /// The marks under the user's own messages.
@@ -89,6 +157,24 @@ fn clean_name(name: &str) -> String {
     name.trim().trim_start_matches("Maybe ").trim_start_matches(['~', ' ', '\u{202f}', '\u{a0}']).trim().to_string()
 }
 
+/// The name and the number in "~ Kiran +91 00000 00000". One of them can be missing.
+fn name_and_number(text: &str) -> (String, String) {
+    let text = text.replace(['\u{202a}', '\u{202c}', '\u{2068}', '\u{2069}', '\u{200e}'], "").replace('\u{a0}', " ");
+    let at = text.find('+').filter(|at| is_number(&text[*at..]));
+    let number: String = at.map(|at| text[at..].chars().filter(char::is_ascii_digit).collect()).unwrap_or_default();
+    let name = clean_name(at.map_or(text.as_str(), |at| &text[..at]));
+    // Someone without a name is shown as the number
+    if name.is_empty() { (text.trim().to_string(), number) } else { (name, number) }
+}
+
+/// Whose picture stands beside a message. It opens their profile, and one stands beside all messages in a row of the
+/// same person, which share a frame.
+fn beside(view: &View, frame: Option<usize>, is_in_a_row: &impl Fn(usize) -> bool) -> Option<(String, String)> {
+    const OPENS: &str = "Open chat details for ";
+    let at = view.find(view.whole(frame?), |n| n.kind == Kind::Button && n.name.starts_with(OPENS))?;
+    (!is_in_a_row(at)).then(|| name_and_number(&view.0[at].name[OPENS.len()..]))
+}
+
 fn is_number(text: &str) -> bool {
     text.trim_start().starts_with('+')
         && text.chars().filter(char::is_ascii_digit).count() > 6
@@ -97,8 +183,17 @@ fn is_number(text: &str) -> bool {
 
 pub fn open_chat(view: &View, today: NaiveDate) -> Option<Open> {
     let list = grid(view).unwrap_or(0..0);
-    let write_box = view.last_box().filter(|b| *b > list.end)?;
-    let banner = view.0[list.end..write_box].iter().rposition(|n| n.kind == Kind::Banner).map(|i| i + list.end)?;
+    let is_banner = |n: &Node| n.kind == Kind::Banner;
+    let write_box = view.last_box().filter(|b| *b > list.end);
+    // Where the messages end, and where that is on the screen
+    let (write_box, end) = match write_box {
+        Some(b) => (b, view.0[b].area.top),
+        None => closed(view, list.end)?,
+    };
+    let banner = match view.0[list.end..write_box].iter().rposition(is_banner) {
+        Some(i) => i + list.end,
+        None => return None,
+    };
     let head = view.whole(banner);
     let head_letters = view.letters(head.clone());
     let top = head_letters.iter().map(|i| view.0[*i].area.top).min()?;
@@ -122,7 +217,9 @@ pub fn open_chat(view: &View, today: NaiveDate) -> Option<Open> {
     let day_first = is_day_first(&days, today);
 
     let mut date: Option<NaiveDate> = None;
-    let mut writer = String::new();
+    let mut top = pane.bottom;
+    // Who wrote last, with the frame of that message
+    let mut writer: Option<(Option<usize>, String, String)> = None;
     let mut messages: Vec<Message> = Vec::new();
     let mut undated: Vec<Message> = Vec::new();
     let mut parts: Vec<usize> = rows.iter().chain(&between).copied().collect();
@@ -132,21 +229,30 @@ pub fn open_chat(view: &View, today: NaiveDate) -> Option<Open> {
         if view.0[at].kind != Kind::Row {
             if let Some(found) = day(&view.0[at].name, today, day_first) {
                 date = Some(found);
-                writer.clear();
             }
+            writer = None;
             continue;
         }
-        let Some(said) = message(view, at, pane, is_group) else { continue };
-        let sender = match (said.is_user, said.name) {
-            (true, _) => ME.to_string(),
-            (false, Some(name)) => {
-                writer.clone_from(&name);
-                name
-            }
-            (false, None) if is_group => writer.clone(),
-            (false, None) => title.clone(),
+        let frame = view.parent(at);
+        let known = is_group.then(|| beside(view, frame, &in_a_row)).flatten();
+        let Some(said) = message(view, at, pane, is_group, known.as_ref()) else {
+            writer = None;
+            continue;
         };
-        let mut message = Message { sender, text: said.text, ..Default::default() };
+        let (sender, person) = match said.name.or(known) {
+            _ if said.is_user => (ME.to_string(), String::new()),
+            _ if !is_group => (title.clone(), String::new()),
+            Some((name, number)) => (name, number),
+            // Never the one before, unless both stand in the same frame
+            None => match &writer {
+                Some((before, name, number)) if *before == frame => (name.clone(), number.clone()),
+                _ => (SOMEONE.to_string(), String::new()),
+            },
+        };
+        top = top.min(view.0[at].area.top);
+        writer = (!said.is_user).then(|| (frame, sender.clone(), person.clone()));
+        let mut message =
+            Message { sender, person, text: said.text, reply: said.reply, photo: said.photo, ..Default::default() };
         match date {
             Some(date) => {
                 message.time = moment(date, said.time);
@@ -168,9 +274,21 @@ pub fn open_chat(view: &View, today: NaiveDate) -> Option<Open> {
         }
     }
     order(&mut messages);
-    let area = Area { top: pane.bottom, bottom: view.0[write_box].area.top - 12, ..pane };
+    let area = Area { top: pane.bottom, bottom: end - 12, ..pane };
     let talk = Talk { title, direct: !is_group, ..Default::default() };
-    Some(Open { talk, messages, area })
+    Some(Open { talk, messages, area, top, user: Vec::new() })
+}
+
+/// In some groups only admins may write, so a line stands where the box would be. Channels have neither, and are no chats.
+fn closed(view: &View, from: usize) -> Option<(usize, i32)> {
+    const SAYS: &[&str] = &["cansend", "can'tsend", "cannotsend", "nolongera"];
+    let last = view.all(from..view.0.len(), |n| n.kind == Kind::Row).pop()?;
+    // Some of the words are a button with another name, like "Message admin", and the spaces between them get lost
+    let after: Vec<usize> = (view.whole(last).end..view.0.len()).filter(|i| !view.0[*i].name.trim().is_empty()).collect();
+    let whole: String = after.iter().flat_map(|i| view.0[*i].name.chars()).filter(|c| !c.is_whitespace()).collect();
+    let whole = whole.to_lowercase().replace('\u{2019}', "'");
+    let first = *after.first().filter(|_| SAYS.iter().any(|s| whole.contains(s)))?;
+    Some((first, view.0[first].area.top))
 }
 
 /// Many messages share a minute. A few milliseconds keep them in their order.
@@ -186,12 +304,21 @@ pub fn order(messages: &mut [Message]) {
 
 struct Said {
     is_user: bool,
-    name: Option<String>,
+    /// The name and the number over the message, only if it is surely the writer
+    name: Option<(String, String)>,
     text: String,
+    reply: String,
+    photo: Option<Area>,
     time: chrono::NaiveTime,
 }
 
-fn message(view: &View, row: usize, pane: Area, is_group: bool) -> Option<Said> {
+fn message(
+    view: &View,
+    row: usize,
+    pane: Area,
+    is_group: bool,
+    known: Option<&(String, String)>,
+) -> Option<Said> {
     let whole = view.whole(row);
     let letters = view.letters(whole.clone());
     let end = letters.iter().rposition(|i| clock(&view.0[*i].name).is_some())?;
@@ -204,8 +331,16 @@ fn message(view: &View, row: usize, pane: Area, is_group: bool) -> Option<Said> 
     // The message this one answers is a button with another one in it
     let quoted = view.0[whole.clone()].iter().enumerate().map(|(i, n)| (i + whole.start, n)).find_map(|(i, n)| {
         let inside = view.whole(i);
-        let has_button = view.0[inside.start + 1..inside.end].iter().any(|n| n.kind == Kind::Button);
-        (n.kind == Kind::Button && has_button).then_some(inside)
+        // The name of a writer can be a button in a button too, but side by side
+        let has_under = |b: &Node| b.kind == Kind::Button && b.area.top > n.area.top + 8;
+        let is_quote = n.name.trim() == "Quoted message" || view.0[inside.start + 1..inside.end].iter().any(has_under);
+        (n.kind == Kind::Button && is_quote).then_some(inside)
+    });
+    let reply = quoted.clone().map(|quoted| {
+        let inner = view.find(quoted.start + 1..quoted.end, |n| n.kind == Kind::Button).map(|i| view.whole(i));
+        let is_text = |i: &usize| inner.as_ref().is_some_and(|r| r.contains(i));
+        let (text, who): (Vec<usize>, Vec<usize>) = view.letters(quoted).into_iter().partition(is_text);
+        as_reply(&name_and_number(&view.join(&who)).0, &view.join(&text))
     });
     let is_quoted = |i: &usize| quoted.as_ref().is_some_and(|q| q.contains(i));
     let mut pieces: Vec<usize> = letters[..end].iter().copied().filter(|i| !is_quoted(i)).collect();
@@ -216,10 +351,24 @@ fn message(view: &View, row: usize, pane: Area, is_group: bool) -> Option<Said> 
         let inside = view.whole(first);
         // Only the name is a button at the very start with more words after it
         if pieces.first().is_some_and(|p| inside.contains(p)) && !is_quoted(&first) {
-            name = Some(clean_name(&view.text(inside.clone()))).filter(|n| !n.is_empty());
-            pieces.retain(|i| !inside.contains(i));
-            if pieces.first().is_some_and(|i| is_number(&view.0[*i].name)) {
-                pieces.remove(0);
+            let shown = view.text(inside.clone());
+            let next = pieces.iter().find(|i| !inside.contains(i)).copied();
+            let number = next.map(|i| view.0[i].name.clone()).filter(|n| is_number(n));
+            let found = name_and_number(&format!("{shown} {}", number.as_deref().unwrap_or("")));
+            // Someone who is mentioned at the start of a message is a button too
+            let is_marked = shown.starts_with(['~', '+']) || shown.starts_with("Maybe ") || !found.1.is_empty();
+            let is_writer = match known {
+                Some((name, _)) => *name == found.0,
+                None => is_marked && !shown.starts_with('@'),
+            };
+            if is_writer {
+                pieces.retain(|i| !inside.contains(i));
+                if number.is_some() {
+                    pieces.remove(0);
+                }
+                let (name_known, number_known) = known.cloned().unwrap_or_default();
+                let number = if found.1.is_empty() { number_known } else { found.1 };
+                name = Some((if found.0.is_empty() { name_known } else { found.0 }, number));
             }
         }
     }
@@ -240,7 +389,14 @@ fn message(view: &View, row: usize, pane: Area, is_group: bool) -> Option<Said> 
         }
         text = format!("{text} {media}").trim().to_string();
     }
-    (!text.is_empty()).then_some(Said { is_user, name, text, time })
+    // Something to load first is only a blurry shadow of itself
+    let is_loaded = !view.0[whole.clone()].iter().any(|n| n.kind == Kind::Button && n.name.starts_with("Download"));
+    let photo = whole.clone().filter(|i| is_loaded && !is_quoted(i)).map(|i| &view.0[i]).find(|n| {
+        let is_big = n.area.width() >= 90 && n.area.height() >= 60;
+        is_big && matches!(self::media(n), Some("(photo)" | "(video)"))
+    });
+    let photo = photo.map(place_of);
+    (!text.is_empty()).then_some(Said { is_user, name, text, reply: reply.unwrap_or_default(), photo, time })
 }
 
 /// What a message is if it is more than text. Only the words of the app itself are looked at.
@@ -334,16 +490,55 @@ mod tests {
         button 707,-495 299x22 "~ Kiran changed their phone number"
           text 707,-495 245x15 "~ Kiran changed their phone number"
       text 830,-450 54x15 "Yesterday"
-      row 444,-400 826x100
-        button 515,-390 225x23 "Tara"
-          text 515,-390 60x16 "Tara"
-        button 515,-360 200x200 "Open picture"
-        text 660,-150 51x15 "8:14 pm"
-      row 444,-100 826x45
-        text 515,-90 100x17 "the new mat"
-        text 660,-80 51x15 "8:14 pm"
+      group 444,-400 826x300
+        button 466,-400 28x28 "Open chat details for Tara"
+        row 444,-400 826x100
+          button 515,-390 225x23 "Tara"
+            text 515,-390 60x16 "Tara"
+          button 515,-360 200x200 "Open picture"
+          text 660,-150 51x15 "8:14 pm"
+        row 444,-100 826x45
+          text 515,-90 100x17 "the new mat"
+          text 660,-80 51x15 "8:14 pm"
+      group 444,-50 826x45
+        row 444,-50 826x45
+          button 515,-50 60x16 "@Dev"
+            text 515,-50 60x16 "@Dev"
+          text 580,-50 100x17 "can you come"
+          text 700,-40 51x15 "8:15 pm"
+      group 444,0 826x90
+        button 466,0 28x28 "Open chat details for Maybe Kiran +91 00000 00002"
+        row 444,0 826x90
+          button 515,0 225x23 "Maybe Kiran +91 00000 00002"
+            button 515,0 100x23 "Maybe Kiran"
+              text 515,0 12x16 "~ "
+              text 527,0 60x16 "Kiran"
+            text 640,0 87x14 "+91 00000 00002"
+          button 509,30 321x40 "Quoted message"
+            text 521,32 100x16 "Tara"
+            button 521,50 200x16 "the new mat"
+              text 521,50 200x16 "the new mat"
+          text 515,75 100x17 "nice"
+          text 660,80 51x15 "8:16 pm"
   box 547,623 670x23 "Type a message to Badminton"
 "#;
+
+    #[test]
+    fn someone_who_joins_wrote_nothing() {
+        for text in [
+            "+91 90000 12345 joined via an invite link",
+            "Kiran joined using this group's invite link",
+            "~Tara left",
+            "~ Dev added ~ Sana",
+            "Messages and calls are end-to-end encrypted. Only people in this chat can read them.",
+            "You were added",
+        ] {
+            assert!(is_event(text), "{text}");
+        }
+        for text in ["I left", "Kiran left", "ok who joined", "+1", "they added me to the list", "is the bus here"] {
+            assert!(!is_event(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_group_is_read_with_names_and_days() {
@@ -364,9 +559,18 @@ mod tests {
                 "24 21:58 Kiran: Match on Saturday?",
                 "24 21:59 Me: yes, at 7",
                 "25 20:14 Tara: (photo)",
-                "25 20:14 Tara: the new mat"
+                "25 20:14 Tara: the new mat",
+                "25 20:15 Someone: @Dev can you come",
+                "25 20:16 Kiran: nice"
             ]
         );
+        // Two people with the same name, and what they answer
+        let known: Vec<(&str, &str)> =
+            open.messages.iter().map(|m| (m.person.as_str(), m.reply.as_str())).collect();
+        assert_eq!(known[0], ("910000000000", ""));
+        assert_eq!(known[1], ("", "Kiran: Match on Saturday?"));
+        assert_eq!(known[5], ("910000000002", "Tara: the new mat"));
+        assert!(open.messages[2].photo.is_some() && open.messages[3].photo.is_none());
         assert!(open.messages[3].time > open.messages[2].time);
     }
 
@@ -376,6 +580,7 @@ mod tests {
         let list = list(&view(WINDOW), today).unwrap();
         let [group, tara] = &list.entries[..] else { panic!("{list:?}") };
         assert_eq!((group.title.as_str(), group.unread, group.quiet, group.is_group), ("Badminton", true, true, true));
+        assert_eq!(group.face.map(|f| (f.left, f.width())), Some((88, 48)));
         let newest = group.newest.as_ref().unwrap();
         assert_eq!((newest.sender.as_str(), newest.text.as_str()), ("Kiran", "bring the ball ⚽"));
         assert_eq!((tara.title.as_str(), tara.unread, tara.is_group), ("Tara", false, false));

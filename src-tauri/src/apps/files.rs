@@ -310,6 +310,7 @@ impl Reading {
             let (media, caption): (Option<String>, Option<String>) = (r.get(9)?, r.get(10)?);
             let file = media.map(|m| self.pictures.join(m.trim_start_matches('/')));
             let Some(text) = with_media(&text, caption.as_deref(), whatsapp_kind(kind)) else { continue };
+            let person = jid.as_deref().filter(|_| own == 0).map(handle).unwrap_or_default();
             let sender = if own != 0 {
                 ME.to_string()
             } else if chat.talk.direct {
@@ -322,7 +323,8 @@ impl Reading {
             };
             let id = if stanza.is_empty() { format!("row{row}") } else { stanza };
             let time = START_2001 + (date * 1000.0) as i64;
-            messages.push(Message { id, time, sender, text, picture: file.and_then(picture) });
+            let picture = file.and_then(picture);
+            messages.push(Message { id, time, sender, person, text, picture, ..Default::default() });
         }
         Ok(messages)
     }
@@ -406,13 +408,15 @@ impl Reading {
                 _ => "(file)",
             });
             let Some(text) = with_media(&text, None, media) else { continue };
+            let person = from.clone().filter(|_| own == 0).unwrap_or_default();
             let sender = match (own != 0, chat.talk.direct) {
                 (true, _) => ME.to_string(),
                 (_, true) => chat.talk.title.clone(),
                 _ => self.person(&from.unwrap_or_default()),
             };
             let file = file.map(|f| f.strip_prefix("~/").map_or_else(|| PathBuf::from(&f), |f| self.home.join(f)));
-            messages.push(Message { id, time, sender, text, picture: file.and_then(picture) });
+            let picture = file.and_then(picture);
+            messages.push(Message { id, time, sender, person, text, picture, ..Default::default() });
         }
         Ok(messages)
     }

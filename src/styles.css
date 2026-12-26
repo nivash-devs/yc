@@ -540,7 +540,25 @@ li:focus-within > .remove {
 }
 
 .said p {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
   margin: 0;
+}
+
+.said strong {
+  flex: none;
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.said time {
+  flex: none;
+  font-size: 12.5px;
+}
+
+.said span {
+  min-width: 0;
 }
 
 .hint {
@@ -649,6 +667,11 @@ li:focus-within > .remove {
 .apps h2 {
   font-size: 14px;
   color: var(--ink);
+}
+
+.apps h2 .small {
+  margin-left: 8px;
+  font-weight: 400;
 }
 
 .apps li > button {
@@ -931,6 +954,9 @@ input:focus {
 
 /* Dark in both themes, like a part of the edge of the screen */
 .drawer {
+  --soft: #9aa1a9;
+  --accent: #55c79c;
+  color-scheme: dark;
   max-width: 100%;
   max-height: 580px;
   overflow: hidden;
@@ -1087,6 +1113,11 @@ input:focus {
   user-select: text;
 }
 
+.drawer-result > p:has(~ .talks, ~ .chat-open) {
+  flex: none;
+  max-height: 40%;
+}
+
 .todo-all {
   display: flex;
   flex-direction: column;
@@ -1212,46 +1243,66 @@ input:focus {
   object-position: top;
 }
 
-.cards,
-.chat-lines {
+.talks {
+  display: grid;
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.drawer .talks {
   min-height: 0;
   margin: 0 -20px;
-  padding: 0 20px;
+  padding: 2px 20px;
   overflow-y: auto;
-  scrollbar-color: #2b2f32 transparent;
 }
 
-.cards li + li {
-  border-top: 1px solid #1f2224;
+.talks h2 {
+  margin-bottom: 4px;
 }
 
+.talks ul,
+.talks ol,
+.chat-open ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The highlight reaches past the text on both sides */
 .cards .card {
   display: flex;
-  gap: 16px;
+  gap: 12px;
   align-items: flex-start;
-  width: 100%;
-  padding: 13px 0;
-  border-radius: 0;
+  width: calc(100% + 24px);
+  margin: 0 -12px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
   background: none;
+  color: inherit;
+  font: inherit;
   text-align: left;
   white-space: normal;
 }
 
-.cards button.card:hover .card-name {
-  color: #55c79c;
+.cards button.card:hover,
+.cards button.card:focus-visible {
+  background: color-mix(in oklab, var(--soft) 14%, transparent);
 }
 
 .card-words {
   display: grid;
   flex: 1;
-  gap: 3px;
+  gap: 2px;
+  justify-items: start;
   min-width: 0;
 }
 
 .card-top {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: baseline;
+  max-width: 100%;
 }
 
 .card-name {
@@ -1263,7 +1314,7 @@ input:focus {
 
 .card-where {
   flex: none;
-  color: #969ea5;
+  color: var(--soft);
   font-size: 12.5px;
 }
 
@@ -1277,59 +1328,50 @@ input:focus {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-}
-
-.card-text.raw,
-.chat-text.raw {
-  color: #969ea5;
-}
-
-.card-text.raw {
   -webkit-line-clamp: 2;
 }
 
 .card-waiting {
-  color: #55c79c;
+  color: var(--accent);
   font-size: 12.5px;
 }
 
-.card-side {
+.face {
   display: grid;
   flex: none;
-  gap: 4px;
-  justify-items: center;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: #f4f6f7;
+  font-size: 13px;
+  font-weight: 550;
+  object-fit: cover;
 }
 
 .card-picture {
   display: block;
   flex: none;
-  width: 104px;
-  height: 78px;
-  border-radius: 10px;
+  width: 72px;
+  height: 54px;
+  border-radius: 9px;
   object-fit: cover;
 }
 
-.card-picture.face {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-}
-
 .card-picture.wait {
-  background: #1f2224;
-}
-
-.card-more {
-  color: #969ea5;
-  font-size: 12px;
+  background: color-mix(in oklab, var(--soft) 18%, transparent);
 }
 
 .chat-open {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-height: 0;
+  margin-top: 14px;
+}
+
+.drawer .chat-open {
+  margin-top: 0;
 }
 
 .chat-open-head {
@@ -1342,43 +1384,70 @@ input:focus {
   flex: 1;
 }
 
+.chat-open-lines {
+  min-height: 0;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.drawer .chat-open-lines {
+  margin: 0 -20px;
+  padding: 0 20px;
+}
+
 .chat-lines {
   display: grid;
-  gap: 8px;
+  gap: 16px;
+}
+
+.talks h2 + .chat-lines {
+  margin-top: 10px;
 }
 
 .chat-lines li {
-  display: grid;
-  gap: 4px;
-  justify-items: start;
+  display: flex;
+  gap: 12px;
 }
 
-.chat-lines li.mine {
-  justify-items: end;
-}
-
-.chat-lines .chat-text {
-  max-width: 86%;
-  padding: 7px 12px;
-  border-radius: 12px;
-  background: #1f2224;
+.chat-text {
   white-space: pre-wrap;
   user-select: text;
 }
 
-.chat-lines .mine .chat-text {
-  background: #1d3029;
+.chat-text.soft {
+  color: var(--soft);
 }
 
+.chat-reply {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--soft);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-lines .card-words .quiet {
+  padding: 2px 0;
+  background: none;
+  color: var(--accent);
+}
+
+button.chat-picture,
 .drawer-result .chat-picture {
-  max-width: 70%;
+  max-width: min(70%, 340px);
+  margin: 4px 0;
   padding: 0;
+  border: 0;
   border-radius: 12px;
   background: none;
+  cursor: zoom-in;
 }
 
+button.chat-picture.whole,
 .drawer-result .chat-picture.whole {
   max-width: 100%;
+  cursor: zoom-out;
 }
 
 .chat-picture img {
@@ -1390,6 +1459,40 @@ input:focus {
 
 .chat-picture.whole img {
   max-height: none;
+}
+
+.accounts ul {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.accounts li {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.accounts h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.accounts .row {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.accounts input {
+  flex: 1;
+  min-width: 180px;
 }
 
 .drawer-result button {
@@ -1613,6 +1716,18 @@ input:focus {
   width: 100%;
 }
 
+.download-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: start;
+  gap: 16px;
+  width: 100%;
+}
+
+.download-row .quiet {
+  margin-top: -8px;
+}
+
 .dialog {
   width: min(560px, calc(100% - 64px));
   max-height: calc(100% - 64px);
@@ -1685,5 +1800,45 @@ input:focus {
   * {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* The ring that shows where the mouse goes */
+.pointer {
+  position: fixed;
+  inset: 14px;
+  border: 2.5px solid #55c79c;
+  border-radius: 50%;
+  background: rgb(85 199 156 / 14%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 18%);
+  transition:
+    transform 180ms cubic-bezier(0.165, 0.84, 0.44, 1),
+    opacity 180ms linear,
+    background 180ms linear;
+}
+
+.pointer.gone {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.pointer.press {
+  background: rgb(85 199 156 / 42%);
+  transform: scale(0.62);
+}
+
+.pointer.stay {
+  animation: here 900ms ease-in-out infinite alternate;
+}
+
+@keyframes here {
+  to {
+    transform: scale(1.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pointer.stay {
+    animation: none;
   }
 }

@@ -83,6 +83,8 @@ unsafe impl Send for Place {}
 unsafe impl Sync for Place {}
 
 pub enum Key {
+    /// Just went down, which can still become a tap
+    Down,
     Tapped(Tap),
     /// Still down, longer than a tap takes
     Held,
@@ -149,6 +151,7 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
             }
             if is_new {
                 unsafe { SetTimer(Some(window), 1, TAP as u32 + 20, None) };
+                on_key(Key::Down);
             } else if !is_down {
                 on_key(Key::Up);
             }

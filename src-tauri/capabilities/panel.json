@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "panel",
   "description": "The Magic Reply drawer only listens and asks the app",
-  "windows": ["panel"],
+  "windows": ["panel", "pointer"],
   "platforms": ["windows", "macOS"],
   "permissions": ["core:event:default"]
 }

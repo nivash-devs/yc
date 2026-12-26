@@ -33,7 +33,7 @@ async fn pictures_are_found_and_shown() {
         let mut answer = String::new();
         chat::reply(&core, &prepared, |text| answer.push_str(text)).await.unwrap();
         assert!(prepared.sources.iter().all(|s| s.shown), "{message}");
-        Turn { question: message.into(), answer, sources: prepared.sources }
+        Turn { question: message.into(), answer, sources: prepared.sources, ..Turn::default() }
     };
     let names = |turn: &Turn| turn.sources.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
 

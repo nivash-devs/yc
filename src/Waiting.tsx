@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
+import { when } from "./Cards"
 
 type Props = { onError: (error: unknown) => void; canWrite: boolean }
 
@@ -106,7 +107,11 @@ function Person({ person, canWrite, onChange, onError }: PersonProps) {
       {person.subject && <p className="subject">{person.subject}</p>}
       <div className="said">
         {person.lines.map((line, i) => (
-          <p key={i}>{line}</p>
+          <p key={i}>
+            {line.who && <strong>{line.who}</strong>}
+            <time>{when(line.time)}</time>
+            <span>{line.text}</span>
+          </p>
         ))}
       </div>
       {hint && <p className="hint">{hint}</p>}

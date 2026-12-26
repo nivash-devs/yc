@@ -55,7 +55,7 @@ impl Open {
                 open.name = Some(sender.to_string());
                 line = text;
             }
-            for sentence in sentences(line) {
+            for sentence in sentences(line).into_iter().flat_map(joined) {
                 match gap(sentence) {
                     Some(gap) if !open.gaps.contains(&gap) => open.gaps.push(gap),
                     Some(_) => {}
@@ -129,7 +129,7 @@ impl Open {
 
     /// The whole reply. `answer` is what the model wrote about the facts.
     pub fn finish(&self, answer: &str) -> String {
-        let answer = without_promises(answer.trim());
+        let answer = from_our_side(self.facts.as_deref().unwrap_or(""), &without_promises(answer.trim()));
         let mut gaps = self.gaps.clone();
         if answer.is_empty() {
             // After "Hi Tara," the sentence goes on
@@ -144,6 +144,26 @@ impl Open {
         }
         gaps.join(" ")
     }
+}
+
+/// "How much did you charge us" is answered with "we charged you". A small model repeats "you charged us".
+fn from_our_side(asked: &str, answer: &str) -> String {
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let is_us = |w: &str| ["us", "me"].contains(&w);
+    let asked: Vec<String> = asked.split_whitespace().map(bare).collect();
+    // The first letters are the same in "charge" and "charged"
+    let stem = |w: &str| w.chars().take(4).collect::<String>();
+    let done: Vec<String> = asked.windows(3).filter(|w| w[0] == "you" && is_us(&w[2])).map(|w| stem(&w[1])).collect();
+    let mut words: Vec<String> = answer.split(' ').map(String::from).collect();
+    for at in 0..words.len().saturating_sub(2) {
+        let (you, verb, us) = (bare(&words[at]), bare(&words[at + 1]), bare(&words[at + 2]));
+        if you == "you" && is_us(&us) && done.contains(&stem(&verb)) {
+            words[at] = if words[at].starts_with('Y') { "We" } else { "we" }.into();
+            let after = words[at + 2][us.len()..].to_string();
+            words[at + 2] = format!("you{after}");
+        }
+    }
+    words.join(" ")
 }
 
 fn sentences(line: &str) -> Vec<&str> {
@@ -213,8 +233,25 @@ fn asks(sentence: &str) -> bool {
 
 pub fn is_question(lower: &str) -> bool {
     let starts = ["what", "whats", "what's", "when", "who", "how", "where", "which", "why", "does", "did", "is"];
-    let first = lower.split_whitespace().find(|w| !["and", "also", "so", "but"].contains(w));
-    lower.contains('?') || first.is_some_and(|w| starts.contains(&w))
+    const BEFORE: &[&str] =
+        &["and", "also", "so", "but", "hey", "hi", "hello", "yo", "ok", "okay", "bro", "um", "btw", "quick", "question"];
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let first = lower.split_whitespace().map(bare).find(|w| !w.is_empty() && !BEFORE.contains(&w.as_str()));
+    lower.contains('?') || first.is_some_and(|w| starts.contains(&w.as_str()))
+}
+
+/// "When does the lease end and are you free on Monday" is a question for the files and one for the user.
+fn joined(sentence: &str) -> Vec<&str> {
+    const AND: &str = " and ";
+    let is_asked = |part: &str, own: bool| own || is_question(&part.to_lowercase().replace('?', ""));
+    for (at, _) in sentence.match_indices(AND) {
+        let (first, second) = (&sentence[..at], &sentence[at + AND.len()..]);
+        let (own_first, own_second) = (gap(first).is_some(), gap(second).is_some());
+        if own_first != own_second && is_asked(first, own_first) && is_asked(second, own_second) {
+            return vec![first.trim_end_matches(','), second];
+        }
+    }
+    vec![sentence]
 }
 
 /// The answer to a question only the user can decide, with a gap where the decision goes.
@@ -228,6 +265,7 @@ fn gap(sentence: &str) -> Option<String> {
     let end = REASONS.iter().filter_map(|r| lower.find(r)).min().unwrap_or(whole.len());
     let words: Vec<&str> = whole.get(..end)?.split_whitespace().collect();
     let low: Vec<String> = words.iter().map(|w| w.trim_matches([',', ':']).to_lowercase()).collect();
+    let low: Vec<String> = low.into_iter().map(|w| if w == "r" { "are".into() } else { w }).collect();
     let low: Vec<&str> = low.iter().map(String::as_str).collect();
     (0..low.len().min(6)).find_map(|at| gap_at(&low[at..], &words[at..], &low[..at]))
 }
@@ -432,6 +470,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replies_come_from_the_user() {
+        let asked = "hey how much did you charge us for gst filing on FB-1041";
+        assert!(is_question(asked) && is_question("hi, what is the rent") && !is_question("hey nice, see you"));
+        let told = "Hi, you charged us Rs 12,000 for GST filing.";
+        assert_eq!(from_our_side(asked, told), "Hi, we charged you Rs 12,000 for GST filing.");
+        assert_eq!(from_our_side("did you invoice me?", "You invoiced me."), "We invoiced you.");
+        let fine = "Hi, you told us it is fine.";
+        assert_eq!(from_our_side(asked, fine), fine);
+    }
+
+    #[test]
     fn only_the_user_decides() {
         for (asked, answer) in [
             (
@@ -463,6 +512,21 @@ mod tests {
             ("Are you guys free tomorrow?", "We [are / aren't] free tomorrow."),
         ] {
             assert_eq!(gap(asked).as_deref(), Some(answer), "{asked}");
+        }
+    }
+
+    #[test]
+    fn two_questions_in_one_are_taken_apart() {
+        for (asked, fact, own) in [
+            ("when does the office lease end and are u free monday", "when does the office lease end", "I [am / am not] free monday."),
+            ("r u free monday and what is the rent?", "what is the rent?", "I [am / am not] free monday."),
+            ("what is the total, and can you send it today?", "what is the total", "I [can / can't] send it today."),
+        ] {
+            let open = Open::new(asked, false);
+            assert_eq!((open.facts.as_deref(), open.gaps.as_slice()), (Some(fact), &[own.to_string()][..]), "{asked}");
+        }
+        for whole in ["what is the rent and the deposit?", "Can you come and help?"] {
+            assert_eq!(joined(whole), [whole]);
         }
     }
 

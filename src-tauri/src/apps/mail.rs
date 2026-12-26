@@ -45,7 +45,7 @@ fn gmail(view: &View, window: &str) -> Option<Open> {
         let sender = if is_user { ME.into() } else { sender };
         messages.push(Message { time, sender, text, ..Default::default() });
     }
-    Some(Open { talk: talk(&subject_text, &from), messages, area })
+    Some(Open { talk: talk(&subject_text, &from), messages, area, ..Default::default() })
 }
 
 fn outlook(view: &View) -> Option<Open> {
@@ -65,7 +65,7 @@ fn outlook(view: &View) -> Option<Open> {
     let text = view.text(view.whole(body));
     let sender = if from.is_empty() { "Someone".to_string() } else { from.clone() };
     let messages = vec![Message { time, sender, text, ..Default::default() }];
-    Some(Open { talk: talk(&view.named(subject), &from), messages, area: view.0[body].area })
+    Some(Open { talk: talk(&view.named(subject), &from), messages, area: view.0[body].area, ..Default::default() })
 }
 
 /// "Thu, Dec 24, 10:45 PM (2 days ago)"

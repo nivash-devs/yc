@@ -6,9 +6,12 @@ import "./styles.css"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import App from "./App"
 import Drawer from "./Drawer"
+import Pointer from "./Pointer"
+
+const label = getCurrentWindow().label
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    {getCurrentWindow().label === "panel" ? <Drawer /> : <App />}
+    {label === "panel" ? <Drawer /> : label === "pointer" ? <Pointer /> : <App />}
   </StrictMode>,
 )

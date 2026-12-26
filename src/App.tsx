@@ -14,7 +14,7 @@ import Speed from "./Speed"
 import Waiting from "./Waiting"
 
 const STARTERS = ["What's in my folders?", "What do you know about me?"]
-const CHAT_STARTER = "What are my latest messages about?"
+const CHAT_STARTER = "What's going on?"
 const NOT_FOUND = /couldn't find/
 
 const some = (count: number, thing: string) => `${count.toLocaleString()} ${thing}${count === 1 ? "" : "s"}`
@@ -115,6 +115,7 @@ export default function App() {
             update((turn) => ({ ...turn, answer: turn.answer + event.text }))
             setPhase("writing")
           }
+          if (event.type === "shown") update((turn) => ({ ...turn, shown: event.shown }))
           if (event.type === "done") setPhase("done")
           if (event.type === "error") fail(event.message)
         })

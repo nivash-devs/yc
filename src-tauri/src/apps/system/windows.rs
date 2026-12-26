@@ -1,11 +1,18 @@
 use super::Window;
 use crate::apps::node::{Area, Kind, Node, View};
 use anyhow::{Result, bail};
+use image::RgbaImage;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Globalization::GetUserDefaultGeoName;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDC, GetDIBits, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC,
+    SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
 use windows::Win32::System::Power::{
     CallNtPowerInformation, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING,
@@ -24,15 +31,16 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_CALLBACK, EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, OBJID_CLIENT, SW_RESTORE, SW_SHOWMINNOACTIVE, SetCursorPos, SetForegroundWindow,
-    ShowWindow,
+    DEVICE_NOTIFY_CALLBACK, EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_CLIENT, SET_WINDOW_POS_FLAGS,
+    SW_RESTORE, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    ShowWindow, WindowFromPoint,
 };
 use windows::core::{BOOL, Interface, PWSTR};
 
@@ -131,7 +139,17 @@ fn program(window: HWND) -> Option<String> {
 }
 
 /// Everything in a window, also while it is minimized or behind others.
+/// Only the page, if there is one.
 pub fn snapshot(window: isize) -> Result<Snapshot> {
+    look(window, true)
+}
+
+/// With the tabs, menus and buttons around the page.
+pub fn snapshot_whole(window: isize) -> Result<Snapshot> {
+    look(window, false)
+}
+
+fn look(window: isize, only_page: bool) -> Result<Snapshot> {
     const FEW: usize = 12;
     let automation = automation()?;
     let handle = HWND(window as _);
@@ -146,6 +164,7 @@ pub fn snapshot(window: isize) -> Result<Snapshot> {
             UIA_AutomationIdPropertyId,
             UIA_ClassNamePropertyId,
             UIA_AriaRolePropertyId,
+            UIA_IsOffscreenPropertyId,
         ] {
             what.AddProperty(property)?;
         }
@@ -156,7 +175,8 @@ pub fn snapshot(window: isize) -> Result<Snapshot> {
         let top = automation.ElementFromHandle(handle)?;
         loop {
             let page = top.FindFirst(TreeScope_Subtree, &is_page);
-            if let Ok(found) = page.as_ref().unwrap_or(&top).BuildUpdatedCache(&what) {
+            let part = page.as_ref().ok().filter(|_| only_page).unwrap_or(&top);
+            if let Ok(found) = part.BuildUpdatedCache(&what) {
                 let mut snapshot = Snapshot { view: View::default(), scale, elements: Vec::new() };
                 collect(&found, 0, &mut snapshot);
                 // Browsers only describe a page once someone asks for it
@@ -210,6 +230,7 @@ unsafe fn collect(element: &Element, depth: usize, into: &mut Snapshot) {
                 right: size(area.right),
                 bottom: size(area.bottom),
             },
+            is_hidden: element.CachedIsOffscreen().is_ok_and(|off| off.as_bool()),
         });
         into.elements.push(element.clone());
         let Ok(inside) = element.GetCachedChildren() else { return };
@@ -238,9 +259,57 @@ fn kind(control: UIA_CONTROLTYPE_ID, role: &str) -> Kind {
         c if c == UIA_HyperlinkControlTypeId => Kind::Link,
         c if c == UIA_TextControlTypeId => Kind::Text,
         c if c == UIA_ImageControlTypeId => Kind::Picture,
-        c if c == UIA_EditControlTypeId => Kind::Box,
+        // A search field with suggestions, like the one of YouTube, says it is a combo box
+        c if c == UIA_EditControlTypeId || c == UIA_ComboBoxControlTypeId => Kind::Box,
         _ => Kind::Other,
     }
+}
+
+/// What a window looks like, also behind others. Nothing if it is minimized, because then nobody draws it.
+pub fn picture(window: isize) -> Option<RgbaImage> {
+    let handle = HWND(window as _);
+    if unsafe { IsIconic(handle) }.as_bool() {
+        return None;
+    }
+    let area = area(window);
+    let (width, height) = (area.width(), area.height());
+    if width < 40 || height < 40 || width > 20_000 || height > 20_000 {
+        return None;
+    }
+    let mut pixels = vec![0u8; width as usize * height as usize * 4];
+    // Also what the graphics card draws
+    const EVERYTHING: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(2);
+    let is_done = unsafe {
+        let screen = GetDC(None);
+        let copy = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let old = SelectObject(copy, bitmap.into());
+        let is_drawn = PrintWindow(handle, copy, EVERYTHING).as_bool();
+        SelectObject(copy, old);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative means the first row is the top one
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rows = GetDIBits(copy, bitmap, 0, height as u32, Some(pixels.as_mut_ptr() as _), &mut info, DIB_RGB_COLORS);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(copy);
+        ReleaseDC(None, screen);
+        is_drawn && rows > 0
+    };
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    RgbaImage::from_raw(width as u32, height as u32, pixels).filter(|_| is_done)
 }
 
 /// When the last click or scroll of this app was, so it is not taken for the user's.
@@ -262,6 +331,17 @@ fn point_at((x, y): (i32, i32)) -> bool {
     let moved = unsafe { SetCursorPos(x, y) }.is_ok();
     OWN_CURSOR.store((x as u32 as u64) << 32 | y as u32 as u64, Ordering::SeqCst);
     moved
+}
+
+pub fn cursor() -> (i32, i32) {
+    let mut now = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut now) };
+    (now.x, now.y)
+}
+
+pub fn move_to(at: (i32, i32)) -> bool {
+    // A real move, so that what lies under the mouse notices it
+    point_at(at) && send(&[mouse(MOUSEEVENTF_MOVE, 0)])
 }
 
 pub fn click(at: (i32, i32)) -> bool {
@@ -310,6 +390,8 @@ pub struct Before {
     front: isize,
     cursor: POINT,
     was_minimized: bool,
+    /// Where the window was, if it had to be moved
+    place: Option<RECT>,
 }
 
 /// Brings a window to the front. The user does not mind, because they asked for it or are not there.
@@ -320,6 +402,7 @@ pub fn raise(window: &Window) -> Option<Before> {
             front: GetForegroundWindow().0 as isize,
             cursor: POINT::default(),
             was_minimized: IsIconic(handle).as_bool(),
+            place: None,
         };
         let _ = GetCursorPos(&mut before.cursor);
         if before.was_minimized {
@@ -330,14 +413,54 @@ pub fn raise(window: &Window) -> Option<Before> {
         send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
         let _ = SetForegroundWindow(handle);
         OWN_CURSOR.store(0, Ordering::SeqCst);
+        before.place = into_view(handle);
         std::thread::sleep(Duration::from_millis(700));
         (GetForegroundWindow() == handle).then_some(before)
     }
 }
 
+const QUIETLY: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOZORDER.0 | SWP_NOACTIVATE.0);
+
+/// Moves a window that hangs off the screen or behind the taskbar to where all of it can be clicked. Gives the place
+/// it had.
+fn into_view(window: HWND) -> Option<RECT> {
+    /// Windows have a border that nobody sees
+    const BORDER: i32 = 12;
+    let (mut old, mut screen) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        if IsZoomed(window).as_bool() || GetWindowRect(window, &mut old).is_err() {
+            return None;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut screen).as_bool() {
+            return None;
+        }
+        let free = screen.rcWork;
+        let is_in_view = old.left >= free.left - BORDER
+            && old.top >= free.top - BORDER
+            && old.right <= free.right + BORDER
+            && old.bottom <= free.bottom + BORDER;
+        if is_in_view {
+            return None;
+        }
+        let (width, height) = ((old.right - old.left).min(free.right - free.left), (old.bottom - old.top).min(free.bottom - free.top));
+        let left = old.left.clamp(free.left, free.right - width);
+        let top = old.top.clamp(free.top, free.bottom - height);
+        SetWindowPos(window, None, left, top, width, height, QUIETLY).is_ok().then_some(old)
+    }
+}
+
+/// If a click there would reach this window, and not something that lies over it.
+pub fn is_over(window: isize, (x, y): (i32, i32)) -> bool {
+    unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT).0 as isize == window }
+}
+
 pub fn put_back(window: &Window, before: Before, user_is_back: bool) {
     let handle = HWND(window.id as _);
     unsafe {
+        if let Some(p) = before.place.filter(|_| !user_is_back) {
+            let _ = SetWindowPos(handle, None, p.left, p.top, p.right - p.left, p.bottom - p.top, QUIETLY);
+        }
         if before.was_minimized {
             let _ = ShowWindow(handle, SW_SHOWMINNOACTIVE);
         }
@@ -356,10 +479,39 @@ pub fn is_in_front(window: &Window) -> bool {
 /// If the mouse can be used without disturbing anyone. Not while the screen is locked or off, and not while a film
 /// or a game runs.
 pub fn may_use_mouse() -> bool {
+    if is_locked() {
+        return false;
+    }
     unsafe {
         let Ok(desktop) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) else { return false };
         let _ = CloseDesktop(desktop);
         is_screen_on() && !is_watching()
+    }
+}
+
+/// The picture with the time counts too. Windows only calls it locked once it wants the PIN, which can be minutes later,
+/// and until then the picture is a window like any other.
+pub fn is_locked() -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    is_session_locked() || !front.is_invalid() && program(front).is_some_and(|p| p.eq_ignore_ascii_case("LockApp.exe"))
+}
+
+fn is_session_locked() -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    unsafe {
+        let (mut info, mut size) = (windows::core::PWSTR::null(), 0);
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut size).is_err() {
+            return false;
+        }
+        let is_whole = size as usize >= size_of::<WTSINFOEXW>();
+        let is_locked = is_whole && {
+            let info = (info.0 as *const WTSINFOEXW).read_unaligned();
+            info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        };
+        WTSFreeMemory(info.0 as _);
+        is_locked
     }
 }
 
@@ -421,7 +573,7 @@ pub fn region() -> Option<String> {
 /// The size of a window on the screen.
 pub fn area(window: isize) -> Area {
     let mut area = RECT::default();
-    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(window as _), &mut area) };
+    let _ = unsafe { GetWindowRect(HWND(window as _), &mut area) };
     Area { left: area.left, top: area.top, right: area.right, bottom: area.bottom }
 }
 

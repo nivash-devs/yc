@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import * as api from "./api"
 import type { Status } from "./api"
 import { fileName } from "./text"
@@ -11,6 +11,21 @@ export default function Setup({ status, onChange, onSkip }: Props) {
   const { loading, error, start } = useDownload(onChange)
   const [problem, setProblem] = useState<string | null>(null)
   const fail = (e: unknown) => setProblem(String(e))
+  // It starts by itself, unless that could cost money
+  const [metered, setMetered] = useState<boolean | null>(null)
+  const begun = useRef(false)
+  const { modelsReady, mind } = status
+  useEffect(() => {
+    if (modelsReady || begun.current) return
+    begun.current = true
+    api.isMetered().then(
+      (costs) => {
+        setMetered(costs)
+        if (!costs) start(mind)
+      },
+      () => setMetered(true),
+    )
+  })
   const pick = () => api.addFolder().then(onChange, fail)
 
   return (
@@ -24,16 +39,25 @@ export default function Setup({ status, onChange, onSkip }: Props) {
         {!status.modelsReady ? (
           loading ? (
             <>
-              <DownloadBar loading={loading} />
+              <div className="download-row">
+                <DownloadBar loading={loading} />
+                <button className="quiet" onClick={() => api.pauseDownload()}>
+                  Pause
+                </button>
+              </div>
+              <p className="small">
+                The AI is on its way, only once. It goes on by itself if you close Ardent and open it again.
+              </p>
               <Folders status={status} pick={pick} />
             </>
-          ) : (
+          ) : metered === null ? null : (
             <>
               <button className="primary" onClick={() => start(status.mind)}>
-                Download the AI
+                {metered ? "Download the AI" : "Go on with the download"}
               </button>
               <p className="small">
-                {gigabytes(status.downloads[status.mind])}, only once. After that it works without internet.
+                {metered && "You seem to be on mobile data or a hotspot, so it waits for your OK. "}
+                {gigabytes(status.downloads[status.mind])} to go, only once. After that it works without internet.
               </p>
             </>
           )

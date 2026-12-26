@@ -27,7 +27,7 @@ pub struct Waiting {
     pub subject: Option<String>,
     pub app: String,
     /// What came in since the user's last message, oldest first
-    pub lines: Vec<String>,
+    pub lines: Vec<Line>,
     pub time: i64,
     /// Empty until it is written
     pub reply: String,
@@ -37,6 +37,14 @@ pub struct Waiting {
     pub sources: Vec<String>,
     /// If the user is free then
     pub hint: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Line {
+    /// Empty where only one person writes
+    pub who: String,
+    pub text: String,
+    pub time: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -84,11 +92,19 @@ pub fn waiting(db: &Db, most: usize) -> Result<Vec<Waiting>> {
         let is_mail = chat.is_mail();
         let unanswered = chat.unanswered();
         let newest = &unanswered[unanswered.len().saturating_sub(4)..];
-        let line = |m: &Message| {
-            let text = chat::cut(m.text.trim(), 600);
-            if chat.talk.direct || is_mail { text.to_string() } else { format!("{}: {text}", m.sender) }
+        let line = |m: &Message| Line {
+            who: if chat.talk.direct || is_mail { String::new() } else { m.sender.clone() },
+            text: chat::cut(m.text.trim(), 600).into(),
+            time: m.time,
         };
-        let asked = newest.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
+        // Each counts from the day it was sent, and the last one that names a day is the one to answer
+        let mut hint = None;
+        for message in newest.iter().rev() {
+            hint = calendar::hint(db, chat::cut(&message.text, 1500), message.time)?;
+            if hint.is_some() {
+                break;
+            }
+        }
         found.push(Waiting {
             id: chat.id.clone(),
             name: if is_mail { newest.last().map_or(String::new(), |m| m.sender.clone()) } else { chat.talk.title.clone() },
@@ -99,7 +115,7 @@ pub fn waiting(db: &Db, most: usize) -> Result<Vec<Waiting>> {
             asks: ["yes", "words"].into_iter().find(|a| *a == state),
             reply,
             sources,
-            hint: calendar::hint(db, chat::cut(&asked, 1500))?,
+            hint,
         });
         if found.len() >= most {
             break;
@@ -128,7 +144,8 @@ async fn wants_answer(core: &Core, chat: &Chat) -> Result<bool> {
     }
     let unanswered = chat.unanswered();
     let newest = &unanswered[unanswered.len().saturating_sub(4)..];
-    let lines: Vec<String> = newest.iter().map(|m| format!("{}: {}", m.sender, chat::cut(&m.text, 900))).collect();
+    let line = |m: &Message| format!("{}: {}", m.sender, calendar::dated(chat::cut(&m.text, 900), m.time));
+    let lines: Vec<String> = newest.iter().map(line).collect();
     messages.push(json!({ "role": "user", "content": crate::search::harmless(&lines.join("\n")) }));
     let mut answer = String::new();
     core.engine.generate(&messages.into(), 4, None, |text| answer.push_str(text)).await?;
@@ -299,7 +316,7 @@ impl Db {
              ORDER BY time DESC, id DESC LIMIT 24) ORDER BY time, id",
         )?;
         let rows = query.query_map([id], |r| {
-            Ok(Message { id: r.get(0)?, time: r.get(1)?, sender: r.get(2)?, text: r.get(3)?, picture: None })
+            Ok(Message { id: r.get(0)?, time: r.get(1)?, sender: r.get(2)?, text: r.get(3)?, ..Default::default() })
         })?;
         let messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
         if messages.is_empty() {
@@ -311,10 +328,17 @@ impl Db {
     /// Only counts as long as nothing new came in.
     fn reply_for(&self, chat: &Chat) -> Result<(String, String, Vec<String>)> {
         let db = self.lock();
-        let sql = "SELECT state, text, sources FROM replies WHERE chat_id = ?1 AND time = ?2";
-        let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?));
+        let sql = "SELECT state, text, sources, written FROM replies WHERE chat_id = ?1 AND time = ?2";
+        let row = |r: &rusqlite::Row| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+        };
         let found = db.query_row(sql, params![chat.id, chat.time()], row).optional()?;
-        let (state, text, sources) = found.unwrap_or_default();
+        let (state, mut text, sources, written) = found.unwrap_or_default();
+        if written > 0 && !text.is_empty() {
+            // "See you tomorrow" was written last night. If it can't be put right, it is written again.
+            let Some(now) = calendar::carried_over(&text, written) else { return Ok(Default::default()) };
+            text = now;
+        }
         Ok((state, text, serde_json::from_str(&sources).unwrap_or_default()))
     }
 
@@ -327,8 +351,15 @@ impl Db {
 
     fn save_reply(&self, chat: &Chat, state: &str, text: &str, sources: &[String]) -> Result<()> {
         self.lock().execute(
-            "INSERT OR REPLACE INTO replies (chat_id, time, state, text, sources) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![chat.id, chat.time(), state, text, serde_json::to_string(sources)?],
+            "INSERT OR REPLACE INTO replies (chat_id, time, state, text, sources, written) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                chat.id,
+                chat.time(),
+                state,
+                text,
+                serde_json::to_string(sources)?,
+                chrono::Utc::now().timestamp_millis()
+            ],
         )?;
         Ok(())
     }

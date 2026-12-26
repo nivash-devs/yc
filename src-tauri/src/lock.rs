@@ -16,7 +16,9 @@ pub enum Key {
 
 impl Key {
     pub fn of(data: &Path) -> Self {
-        Self::System(data.to_string_lossy().into_owned())
+        let place = data.to_string_lossy();
+        // The same folder can be written in two ways, and a second key would lose everything
+        Self::System(if cfg!(windows) { place.replace('/', "\\") } else { place.into_owned() })
     }
 
     pub fn for_tests() -> Self {

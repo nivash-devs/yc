@@ -18,7 +18,8 @@ const MINDS: { id: Mind; name: string; about: string }[] = [
   },
 ]
 
-export type Loading = { mind: Mind; done: number; total: number }
+/** Without a total after it began, it waits for the internet. */
+export type Loading = { mind: Mind; done: number; total: number; waits?: boolean }
 
 /** Downloads what a model still needs and switches to it. */
 export function useDownload(onChange: () => void) {
@@ -28,9 +29,11 @@ export function useDownload(onChange: () => void) {
     setError(null)
     setLoading({ mind, done: 0, total: 0 })
     try {
-      await api.useMind(mind, (done, total) => setLoading({ mind, done, total }))
+      await api.useMind(mind, (done, total) =>
+        setLoading((last) => (total ? { mind, done, total } : { ...(last ?? { mind, done, total }), waits: true })),
+      )
     } catch (problem) {
-      setError(String(problem))
+      if (problem !== "Paused") setError(String(problem))
     }
     setLoading(null)
     onChange()
@@ -43,7 +46,11 @@ export function DownloadBar({ loading }: { loading: Loading }) {
     <div className="download">
       <Bar value={loading.total ? loading.done / loading.total : 0} />
       <p className="small">
-        {loading.total ? `${gigabytes(loading.done)} of ${gigabytes(loading.total)}` : "Getting ready"}
+        {loading.waits
+          ? "No internet right now. It goes on by itself when it is back."
+          : loading.total
+            ? `${gigabytes(loading.done)} of ${gigabytes(loading.total)}`
+            : "Getting ready"}
       </p>
     </div>
   )

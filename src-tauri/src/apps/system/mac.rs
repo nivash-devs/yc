@@ -95,6 +95,15 @@ pub fn wake(app: &Element, process: i32, name: &str) -> bool {
 
 /// Everything in a window, also while it is behind others.
 pub fn snapshot(window: isize) -> Result<Snapshot> {
+    look(window, true)
+}
+
+/// With the tabs, menus and buttons around the page.
+pub fn snapshot_whole(window: isize) -> Result<Snapshot> {
+    look(window, false)
+}
+
+fn look(window: isize, only_page: bool) -> Result<Snapshot> {
     const FEW: usize = 12;
     if !mac::may_read_windows() {
         bail!("Your Mac doesn't let me read windows yet. Open Ardent and allow it there");
@@ -110,7 +119,7 @@ pub fn snapshot(window: isize) -> Result<Snapshot> {
             let page = page_of(&top, 0);
             // Until then a browser only shows its own buttons
             let is_ready = page.is_some() || !is_waking;
-            let top = page.unwrap_or(top);
+            let top = page.filter(|_| only_page).unwrap_or(top);
             let mut snapshot = Snapshot { view: View::default(), scale: 1.0, elements: Vec::new() };
             collect(&top, 0, &names, Instant::now(), &mut snapshot);
             if is_ready && snapshot.view.0.len() > FEW || start.elapsed() > most {
@@ -166,6 +175,7 @@ fn collect(element: &Element, depth: usize, names: &Names, start: Instant, into:
             right: (at.x + size.width).round() as i32,
             bottom: (at.y + size.height).round() as i32,
         },
+        is_hidden: false,
     });
     into.elements.push(element.clone());
     // A piece of text has its lines inside once more
@@ -206,6 +216,18 @@ fn now() -> u64 {
 fn remember(at: Option<Point>) {
     *OWN_CURSOR.lock().unwrap_or_else(|e| e.into_inner()) = at;
     OWN.store(now(), Ordering::SeqCst);
+}
+
+pub fn cursor() -> (i32, i32) {
+    let at = mac::cursor();
+    (at.x.round() as i32, at.y.round() as i32)
+}
+
+pub fn move_to((x, y): (i32, i32)) -> bool {
+    let at = Point { x: x as f64, y: y as f64 };
+    let is_done = mac::move_to(at);
+    remember(Some(at));
+    is_done
 }
 
 pub fn click((x, y): (i32, i32)) -> bool {
@@ -261,6 +283,11 @@ pub fn raise(window: &Window) -> Option<Before> {
     is_in_front(window).then_some(before)
 }
 
+/// A window on a Mac can't be behind the Dock and stay clickable, and nothing tells what lies over it.
+pub fn is_over(_: isize, _: (i32, i32)) -> bool {
+    true
+}
+
 pub fn put_back(window: &Window, before: Before, user_is_back: bool) {
     if before.was_minimized
         && let Some(window) = mac::window(window.id as u32)
@@ -276,6 +303,10 @@ pub fn put_back(window: &Window, before: Before, user_is_back: bool) {
 
 pub fn is_in_front(window: &Window) -> bool {
     mac::front() as isize == window.id
+}
+
+pub fn is_locked() -> bool {
+    mac::is_locked()
 }
 
 /// If the mouse can be used without disturbing anyone. Not while the screen is locked or off, and not while a film
@@ -294,6 +325,11 @@ pub fn region() -> Option<String> {
         let code: Option<Retained<NSString>> = msg_send![&*locale?, countryCode];
         code.map(|c| c.to_string())
     })
+}
+
+/// Copying a window needs one more permission here, and the apps keep their pictures as files anyway.
+pub fn picture(_: isize) -> Option<image::RgbaImage> {
+    None
 }
 
 /// The size of a window on the screen.

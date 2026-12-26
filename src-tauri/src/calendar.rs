@@ -424,6 +424,69 @@ const DAYS: [(Weekday, &str); 7] = [
 ];
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
+/// The day of a time, the way it is said today. "Saturday 26 December, which is today".
+fn said_today(day: NaiveDate, today: NaiveDate) -> String {
+    match (day - today).num_days() {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        _ => day.format("%A %-d %B").to_string(),
+    }
+}
+
+/// "See you tomorrow" from yesterday is about today. Small models take such words as if they were just written, so the
+/// real day is put behind them.
+pub fn dated(text: &str, sent: i64) -> String {
+    dated_on(text, local(sent).date_naive(), Local::now().date_naive())
+}
+
+fn dated_on(text: &str, sent: NaiveDate, today: NaiveDate) -> String {
+    if sent == today {
+        return text.into();
+    }
+    let word = |word: &str| {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let day = match bare.to_lowercase().as_str() {
+            "today" | "tonight" | "tonite" | "2day" | "aaj" => sent,
+            "tomorrow" | "tomorow" | "tommorow" | "tommorrow" | "tmrw" | "tmr" | "tmrrw" | "2moro" => sent + Days::new(1),
+            "yesterday" => sent - Days::new(1),
+            _ => return word.to_string(),
+        };
+        word.replacen(bare, &format!("{bare} (that is {})", said_today(day, today)), 1)
+    };
+    let lines = text.split('\n').map(|line| line.split(' ').map(word).collect::<Vec<_>>().join(" "));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// A reply that was written on another day than it is read. Nothing if it would say something wrong now.
+pub fn carried_over(reply: &str, written: i64) -> Option<String> {
+    carried_to(reply, local(written).date_naive(), Local::now().date_naive())
+}
+
+fn carried_to(reply: &str, written: NaiveDate, today: NaiveDate) -> Option<String> {
+    let days = (today - written).num_days();
+    let said = words(reply);
+    let has = |w: &str| said.iter().any(|s| s == w);
+    if days == 0 || !["today", "tonight", "tomorrow", "yesterday"].into_iter().any(has) {
+        return Some(reply.into());
+    }
+    if days != 1 || has("today") || has("tonight") || has("yesterday") {
+        return None;
+    }
+    let mut text = reply.to_string();
+    for (old, new) in [
+        ("tomorrow morning", "this morning"),
+        ("tomorrow afternoon", "this afternoon"),
+        ("tomorrow evening", "this evening"),
+        ("tomorrow night", "tonight"),
+        ("tomorrow", "today"),
+    ] {
+        let big = |s: &str| s[..1].to_uppercase() + &s[1..];
+        text = text.replace(old, new).replace(&big(old), &big(new));
+    }
+    Some(text)
+}
+
 /// Finds the days and the time in a text, as someone means them who writes it today.
 pub fn when(text: &str, today: NaiveDate) -> When {
     let said: Vec<String> = words(text);
@@ -559,13 +622,15 @@ pub fn about(db: &Db, question: &str) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// "Monday at 11:00 is free" for a message that asks. It is looked up, never guessed.
-pub fn hint(db: &Db, message: &str) -> Result<Option<String>> {
+/// "Monday at 11:00 is free" for a message that asks. It is looked up, never guessed. "Tomorrow" counts from the day it
+/// was sent.
+pub fn hint(db: &Db, message: &str, sent: i64) -> Result<Option<String>> {
     let today = Local::now().date_naive();
     if db.calendars()?.is_empty() {
         return Ok(None);
     }
-    let found = when(message, today);
+    let mut found = when(message, local(sent).date_naive());
+    found.days.retain(|day| *day >= today);
     if found.days.is_empty() || found.days.len() > 2 || !is_about_plans(message) && found.time.is_none() {
         return Ok(None);
     }
@@ -609,7 +674,7 @@ pub fn am_i_free(db: &Db, question: &str) -> Result<Option<String>> {
     // Without a day it is about today
     let has_day = !when(question, Local::now().date_naive()).days.is_empty();
     let question = if has_day { question.to_string() } else { format!("{question} today") };
-    Ok(hint(db, &question)?.map(|h| format!("{h}.")))
+    Ok(hint(db, &question, Local::now().timestamp_millis())?.map(|h| format!("{h}.")))
 }
 
 /// Small models point to the calendar like to a file.
@@ -658,6 +723,19 @@ BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20261228T043000Z\r\nDTEND:20261228T060000Z\r\nS
 BEGIN:VEVENT\r\nUID:c\r\nSTATUS:CANCELLED\r\nDTSTART:20261228T090000Z\r\nSUMMARY:Gone\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:d\r\nDTSTART;VALUE=DATE:20200101\r\nRRULE:FREQ=YEARLY\r\nSUMMARY:New Year\r\nEND:VEVENT\r\n\
 END:VCALENDAR\r\n";
+
+    #[test]
+    fn tomorrow_counts_from_the_day_it_was_sent() {
+        let (friday, saturday, sunday) = (day("2026-12-25"), day("2026-12-26"), day("2026-12-27"));
+        assert_eq!(dated_on("free tomorrow?", friday, saturday), "free tomorrow (that is today)?");
+        assert_eq!(dated_on("Come tonight, or tmrw", friday, sunday), "Come tonight (that is Friday 25 December), or tmrw (that is yesterday)");
+        assert_eq!(dated_on("free tomorrow?", friday, friday), "free tomorrow?");
+        assert_eq!(carried_to("Tomorrow at 5 works.", friday, saturday).unwrap(), "Today at 5 works.");
+        assert_eq!(carried_to("See you tomorrow night!", friday, saturday).unwrap(), "See you tonight!");
+        assert_eq!(carried_to("On Monday then.", friday, sunday).unwrap(), "On Monday then.");
+        assert_eq!(carried_to("I can come today.", friday, saturday), None);
+        assert_eq!(carried_to("Tomorrow is fine.", friday, sunday), None);
+    }
 
     #[test]
     fn calendars_are_read() {
@@ -746,7 +824,7 @@ END:VCALENDAR\r\n";
     #[test]
     fn free_time_is_looked_up() {
         let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
-        assert_eq!(hint(&db, "free tomorrow at 11?").unwrap(), None);
+        assert_eq!(hint(&db, "free tomorrow at 11?", Local::now().timestamp_millis()).unwrap(), None);
         let place = "https://calendar.example/a.ics".to_string();
         db.save_calendars(&[Calendar { name: "Work".into(), place: place.clone(), error: String::new() }]).unwrap();
         let (from, _) = span(Local::now().date_naive() + Duration::days(1));
@@ -758,7 +836,7 @@ END:VCALENDAR\r\n";
             place: "Room 2".into(),
         };
         db.save_events(&[(place.clone(), vec![event])], &db.calendars().unwrap()).unwrap();
-        let say = |text: &str| hint(&db, text).unwrap();
+        let say = |text: &str| hint(&db, text, Local::now().timestamp_millis()).unwrap();
         assert_eq!(say("are you free tomorrow at 11:30?").unwrap(), "Tomorrow at 11:30 you have GST review until 12:00");
         assert_eq!(say("call tomorrow at 5?").unwrap(), "Tomorrow at 17:00 is free");
         assert_eq!(say("any time tomorrow to meet?").unwrap(), "Tomorrow you have 11:00 to 12:00 \"GST review\" (Room 2)");

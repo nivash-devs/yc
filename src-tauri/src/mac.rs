@@ -503,8 +503,16 @@ pub fn put_cursor(at: Point) -> bool {
     unsafe { CGWarpMouseCursorPosition(at) == 0 }
 }
 
+const MOVED: u32 = 5;
+
+/// A real move, so that what lies under the mouse notices it.
+pub fn move_to(at: Point) -> bool {
+    let Some(event) = Cf::made(unsafe { CGEventCreateMouseEvent(null(), MOVED, at, 0) }) else { return false };
+    unsafe { CGEventPost(TO_SESSION, event.0) };
+    true
+}
+
 pub fn click(at: Point) -> bool {
-    const MOVED: u32 = 5;
     const DOWN: u32 = 1;
     const UP: u32 = 2;
     [MOVED, DOWN, UP].into_iter().all(|kind| {

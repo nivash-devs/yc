@@ -86,6 +86,11 @@ export default function Magic({ status, onChange, onError }: Props) {
         <Switch on={on} onChange={(next) => act(api.setMagic(next))}>
           Use Magic Reply, also while this window is closed
         </Switch>
+        {on && (
+          <Switch on={status.cursor} onChange={(next) => act(api.setCursor(next))}>
+            Experiment. Let it move the mouse and click when I ask, like “click the search bar”
+          </Switch>
+        )}
         <Switch on={status.atLogin} onChange={(next) => act(api.setAtLogin(next))}>
           Start with the computer
         </Switch>

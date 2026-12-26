@@ -10,7 +10,7 @@ pub mod times;
 pub mod whatsapp;
 
 use crate::messages::{Message, Talk};
-use node::{Area, View, bare};
+use node::{Area, View};
 
 /// How an app is read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,6 +31,8 @@ pub struct App {
     /// Where its website is, if it is read in the browser
     pub site: Option<&'static str>,
     pub is_mail: bool,
+    /// Read from its real window, not only from made-up ones
+    pub is_tested: bool,
 }
 
 pub const APPS: &[App] = &[
@@ -41,6 +43,7 @@ pub const APPS: &[App] = &[
         pages: &["whatsapp"],
         site: Some("https://web.whatsapp.com"),
         is_mail: false,
+        is_tested: true,
     },
     App {
         name: "Gmail",
@@ -49,6 +52,7 @@ pub const APPS: &[App] = &[
         pages: &["gmail"],
         site: Some("https://mail.google.com"),
         is_mail: true,
+        is_tested: true,
     },
     App {
         name: "Outlook",
@@ -57,6 +61,7 @@ pub const APPS: &[App] = &[
         pages: &["outlook"],
         site: Some("https://outlook.live.com/mail"),
         is_mail: true,
+        is_tested: true,
     },
     App {
         name: "Teams",
@@ -65,6 +70,7 @@ pub const APPS: &[App] = &[
         pages: &["microsoft teams"],
         site: Some("https://teams.microsoft.com"),
         is_mail: false,
+        is_tested: false,
     },
     App {
         name: "Slack",
@@ -73,6 +79,7 @@ pub const APPS: &[App] = &[
         pages: &["slack"],
         site: Some("https://app.slack.com/client"),
         is_mail: false,
+        is_tested: true,
     },
     App {
         name: "Telegram",
@@ -81,6 +88,7 @@ pub const APPS: &[App] = &[
         pages: &["telegram web", "telegram"],
         site: Some("https://web.telegram.org/a"),
         is_mail: false,
+        is_tested: false,
     },
     App {
         name: "Discord",
@@ -89,6 +97,7 @@ pub const APPS: &[App] = &[
         pages: &["discord"],
         site: Some("https://discord.com/channels/@me"),
         is_mail: false,
+        is_tested: true,
     },
     App {
         name: "Instagram",
@@ -97,10 +106,27 @@ pub const APPS: &[App] = &[
         pages: &["instagram"],
         site: Some("https://www.instagram.com/direct/inbox"),
         is_mail: false,
+        is_tested: false,
     },
     // Only on a Mac, where every iPhone message is too
-    App { name: "Messages", way: Way::Opens, programs: &["messages"], pages: &[], site: None, is_mail: false },
-    App { name: "Signal", way: Way::Watches, programs: &["signal"], pages: &[], site: None, is_mail: false },
+    App {
+        name: "Messages",
+        way: Way::Opens,
+        programs: &["messages"],
+        pages: &[],
+        site: None,
+        is_mail: false,
+        is_tested: true,
+    },
+    App {
+        name: "Signal",
+        way: Way::Watches,
+        programs: &["signal"],
+        pages: &[],
+        site: None,
+        is_mail: false,
+        is_tested: false,
+    },
 ];
 
 const BROWSERS: &[&str] =
@@ -157,13 +183,19 @@ pub struct Open {
     pub talk: Talk,
     /// Oldest first
     pub messages: Vec<Message>,
-    /// Where they stand, for scrolling
+    /// Where they can be seen, for scrolling
     pub area: Area,
+    /// Where the oldest of them starts, which can be far over the part that is seen
+    pub top: i32,
+    /// Who is signed in, as far as the window shows it. The name on their messages comes first.
+    pub user: Vec<String>,
 }
 
 /// A chat in the list of an app.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
+    /// What the app itself knows the chat by, or empty
+    pub id: String,
     pub title: String,
     /// Opening it would tell the other side that it was read
     pub unread: bool,
@@ -174,6 +206,10 @@ pub struct Entry {
     pub last: i64,
     pub is_group: bool,
     pub area: Area,
+    /// Scrolled out of sight, so nobody could click it
+    pub is_hidden: bool,
+    /// Where the picture of the person or group stands
+    pub face: Option<Area>,
     /// Its place in the view, to click it
     pub at: usize,
 }
@@ -193,7 +229,9 @@ pub fn open_chat(app: &App, view: &View, title: &str) -> Option<Open> {
     };
     open.talk.app = app.name.into();
     open.talk.title = open.talk.title.trim().to_string();
-    (!bare(&open.talk.title).is_empty()).then_some(open)
+    // A chat can be called by an emoji alone
+    let is_name = |c: char| !c.is_whitespace() && !c.is_ascii_punctuation();
+    open.talk.title.contains(is_name).then_some(open)
 }
 
 /// What stands in the chat a window shows, for a reply. Nothing if it is no chat app. Here a place that is not kept,

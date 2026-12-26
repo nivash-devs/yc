@@ -1,6 +1,7 @@
 import { useState } from "react"
 import * as api from "./api"
 import type { Hit, Turn } from "./api"
+import Cards, { asText } from "./Cards"
 import Pictures from "./Pictures"
 import { citedSources, withCitations, withoutCitations, withoutMadeUp } from "./text"
 
@@ -33,19 +34,24 @@ type Props = {
 
 export default function Message({ turn, before, phase, error, open, onOpen, onGrow }: Props) {
   const [copied, setCopied] = useState(false)
-  const { sources } = turn
+  const { sources, shown: chats } = turn
   const answer = withoutMadeUp(turn.answer)
   const named = citedSources(answer, sources.length)
   // Drafts carry no numbers, but what they say can still be checked
-  const cited = named.length ? named : sources.flatMap((s, i) => (s.used ? [i] : []))
-  const missed = phase === "done" && !cited.length && /couldn't find that/i.test(answer)
+  const used = named.length ? named : sources.flatMap((s, i) => (s.used ? [i] : []))
+  // A chat that is shown needs no button to show it
+  const hasChats = chats !== undefined && chats.cards.length > 0
+  const isShown = (source: Hit) => hasChats && source.path.startsWith("chat:")
+  const cited = used.filter((i) => !isShown(sources[i]))
+  const missed = phase === "done" && !used.length && /couldn't find that/i.test(answer)
 
   const shown = sources.filter((s) => s.shown)
   const seen = before ? picturesOf(before).map((s) => s.path) : []
   const pictures = shown.length ? shown : picturesOf(turn).filter((s) => !seen.includes(s.path))
 
   const copy = async () => {
-    await navigator.clipboard.writeText(withoutCitations(answer))
+    const text = withoutCitations(answer)
+    await navigator.clipboard.writeText(chats?.view === "news" ? `${text}\n\n${asText(chats)}`.trim() : text)
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1500)
   }
@@ -56,8 +62,9 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
       {answer && (
         <p className="answer">{withCitations(answer, sources.length, (i) => onOpen(sources[i]))}</p>
       )}
-      {!answer && WAITING[phase] && <p className="waiting">{WAITING[phase]}</p>}
-      {!answer && phase === "done" && <p className="small">Stopped before an answer</p>}
+      {hasChats && <Cards {...chats} />}
+      {!answer && !hasChats && WAITING[phase] && <p className="waiting">{WAITING[phase]}</p>}
+      {!answer && !hasChats && phase === "done" && <p className="small">Stopped before an answer</p>}
       {phase === "error" && (
         <p className="error" role="alert">
           {error}
@@ -66,16 +73,16 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
       {phase !== "writing" && answer && pictures.length > 0 && (
         <Pictures hits={pictures} named={shown.length > 0} open={open} onOpen={onOpen} onGrow={onGrow} />
       )}
-      {phase !== "writing" && answer && !missed && !shown.length && (
+      {phase !== "writing" && (answer || hasChats) && !missed && !shown.length && (
         <div className="under">
-          {cited.map((i, place) => (
+          {cited.map((i) => (
             <button
               key={sources[i].chunkId}
               className={open === sources[i] ? "source open" : "source"}
               onClick={() => onOpen(sources[i])}
               title={api.isChat(sources[i].path) ? sources[i].name : sources[i].path}
             >
-              {named.length > 0 && <span className="number">{place + 1}</span>}
+              {named.length > 0 && <span className="number">{used.indexOf(i) + 1}</span>}
               <span className="ellipsis">{sources[i].name}</span>
               {sources[i].label && <span className="small ellipsis">{sources[i].label}</span>}
             </button>

@@ -97,7 +97,10 @@ impl Mind {
     }
 
     pub fn left_to_download(&self, paths: &Paths) -> u64 {
-        self.missing(paths).iter().map(|m| m.size).sum()
+        let dir = paths.models_download_dir();
+        // What is there already, if it was paused
+        let there = |m: &Model| std::fs::metadata(part_of(m, &dir)).map_or(0, |f| f.len());
+        self.missing(paths).iter().map(|m| m.size.saturating_sub(there(m))).sum()
     }
 }
 
@@ -138,6 +141,11 @@ async fn download_all(
         before += model.size;
     }
     Ok(())
+}
+
+/// If only the internet is missing, so it can go on by itself later.
+pub fn is_offline(error: &anyhow::Error) -> bool {
+    error.chain().any(|e| e.downcast_ref::<reqwest::Error>().is_some_and(|e| !e.is_status() && !e.is_builder()))
 }
 
 fn part_of(model: &Model, dir: &Path) -> PathBuf {

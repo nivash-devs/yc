@@ -165,6 +165,11 @@ pub fn read(_: &DynamicImage) -> Result<Vec<Piece>> {
     anyhow::bail!("Reading pictures is not supported on this system")
 }
 
+/// How much bigger than the picture the places are that `read` gives. Only for pictures that are not huge.
+pub fn enlarged(image: &DynamicImage) -> f32 {
+    if image.width().max(image.height()) < 1000 { 2.0 } else { 1.0 }
+}
+
 /// Shrinks pictures the OCR cannot take and enlarges tiny ones, which it reads badly.
 #[cfg(any(windows, target_os = "macos"))]
 fn fit(image: &DynamicImage, max: u32) -> std::borrow::Cow<'_, DynamicImage> {

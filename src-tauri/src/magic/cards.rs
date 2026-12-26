@@ -1,60 +1,6 @@
-//! Chats and mails as cards for the drawer, each with one sentence about it.
+//! Mails as cards for the drawer, and the sentences the model writes for the cards of chats.
 use crate::messages::Recent;
-use serde::Serialize;
-
-#[derive(Serialize, Clone, Default, Debug, PartialEq)]
-pub struct Card {
-    pub title: String,
-    /// The app a chat is in, empty for a mail
-    pub network: String,
-    /// When the newest message came, 0 if that is not known
-    pub time: i64,
-    /// Someone wrote to the user alone and got no answer yet
-    pub waiting: bool,
-    /// One sentence about it, or the last message until that is written
-    pub text: String,
-    pub is_written: bool,
-    pub lines: Vec<Line>,
-    /// The picture of the person or group
-    pub face: Option<u32>,
-}
-
-#[derive(Serialize, Clone, Default, Debug, PartialEq)]
-pub struct Line {
-    pub who: String,
-    pub text: String,
-    pub time: i64,
-    /// Numbers to ask for the pictures with
-    pub pictures: Vec<u32>,
-}
-
-/// `keep` gives a picture its number.
-pub fn of_chats(recent: &[Recent], mut keep: impl FnMut(&str) -> u32) -> Vec<Card> {
-    let card = |chat: &Recent| {
-        let lines: Vec<Line> = chat
-            .lines
-            .iter()
-            .map(|l| Line {
-                who: l.who.clone(),
-                text: l.text.clone(),
-                time: l.time,
-                pictures: l.pictures.iter().map(|p| keep(p)).collect(),
-            })
-            .collect();
-        let last = lines.last().cloned().unwrap_or_default();
-        Card {
-            title: chat.title.clone(),
-            network: chat.network.clone(),
-            time: last.time,
-            waiting: chat.is_waiting(),
-            text: if chat.direct { last.text } else { format!("{}: {}", last.who, last.text) },
-            is_written: false,
-            lines,
-            face: chat.face.as_deref().map(&mut keep),
-        }
-    };
-    recent.iter().map(card).collect()
-}
+use crate::recap::{self, Card};
 
 /// The cards of the chats that an answer names with [2]. All of them would bury the answer.
 pub fn named(cards: Vec<Card>, answer: &str) -> Vec<Card> {
@@ -72,20 +18,23 @@ pub fn named(cards: Vec<Card>, answer: &str) -> Vec<Card> {
     cards.map(|(_, card)| Card { is_written: true, ..card }).collect()
 }
 
-/// Puts "2. Tara asks for the logo" on the second card.
-pub fn fill(cards: &mut [Card], told: &str) {
-    for line in told.lines() {
+/// Puts "2. Tara asks for the logo" on the card of the second chat. Only whole lines count, and a sentence that gives
+/// someone the words of someone else is left out. The last message stays there then.
+pub fn fill(cards: &mut [Card], chats: &[&Recent], told: &str, is_done: bool) {
+    let end = if is_done { told.len() } else { told.rfind('\n').unwrap_or(0) };
+    for line in told[..end].lines() {
         let line = line.trim().replace("**", "");
         let digits = line.chars().take_while(char::is_ascii_digit).count();
-        let Some(card) = line[..digits].parse::<usize>().ok().and_then(|n| cards.get_mut(n.checked_sub(1)?)) else {
+        let Some(chat) = line[..digits].parse::<usize>().ok().and_then(|n| chats.get(n.checked_sub(1)?)) else {
             continue;
         };
+        let Some(card) = cards.iter_mut().find(|c| c.id == chat.id) else { continue };
         let mut text = line[digits..].trim_start_matches(['.', ')', ':', ' ']).trim();
         // The small model likes to repeat the name
         if let Some(rest) = text.strip_prefix(card.title.as_str()).and_then(|t| t.strip_prefix(':')) {
             text = rest.trim();
         }
-        if !text.is_empty() {
+        if !text.is_empty() && recap::is_true(chat, text) && !recap::is_about_another(chat, chats, text) {
             card.text = text.to_string();
             card.is_written = true;
         }
@@ -119,11 +68,17 @@ mod tests {
 
     #[test]
     fn sentences_go_on_their_cards() {
-        let card = |title: &str| Card { title: title.into(), text: "raw".into(), ..Default::default() };
-        let mut cards = [card("Riya Sen"), card("Cricket"), card("Dev")];
-        fill(&mut cards, "1. Riya Sen: Is coming at 6.\n2) Match moved to 7:30.\n9. Nobody\nHello\n3.");
+        let chat = |id: &str, line: &str| Recent { id: id.into(), ..Recent::made_up(id, &[line]) };
+        let chats = [chat("Riya Sen", "Riya Sen: coming at 6"), chat("Cricket", "Dev: 7:30 now"), chat("Dev", "Dev: join call")];
+        let mut cards: Vec<Card> = chats.iter().map(recap::card).collect();
+        let chats: Vec<&Recent> = chats.iter().collect();
+        let told = "1. Riya Sen: Is coming at 6.\n2) Match moved to 7:30.\n9. Nobody\nHello\n3. You said to join the call";
+        fill(&mut cards, &chats, told, false);
+        assert!(!cards[2].is_written && cards[1].is_written);
+        fill(&mut cards, &chats, told, true);
         let texts: Vec<(&str, bool)> = cards.iter().map(|c| (c.text.as_str(), c.is_written)).collect();
-        assert_eq!(texts, [("Is coming at 6.", true), ("Match moved to 7:30.", true), ("raw", false)]);
+        // The last one was not said by the user
+        assert_eq!(texts, [("Is coming at 6.", true), ("Match moved to 7:30.", true), ("Dev: join call", false)]);
         assert_eq!(as_text(&cards[..1]), "Riya Sen: Is coming at 6.");
     }
 
