@@ -177,7 +177,7 @@ mark.on { background-size: 100% 100%; transition: background-size 800ms cubic-be
 .download { position: relative; min-height: min(820px, 58vw); overflow: hidden; background: var(--plate) }
 .download > img { position: absolute; right: 47%; bottom: 0; width: max(100%, 1200px); max-width: none }
 .download .wrap { position: relative; padding-block: clamp(64px, 7vw, 104px) }
-.download h2 { max-width: 8.5em; margin-left: auto; width: min(560px, 100%) }
+.download h2 { margin-left: auto; width: min(560px, 100%) }
 .systems { display: grid; gap: 30px; width: min(560px, 100%); margin: 34px 0 0 auto }
 .systems p { margin-top: 12px; max-width: 30em; font-size: 15.5px; line-height: 1.5; color: #333336 }
 
