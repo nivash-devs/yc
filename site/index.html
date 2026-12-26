@@ -22,7 +22,8 @@
 <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="media/key-up.jpg" as="image">
 <link rel="stylesheet" href="style.css">
-<script src="main.js" defer></script>
+<script>if (!matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("moves")</script>
+<script src="main.js" defer onerror="document.documentElement.classList.remove('moves')"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
@@ -50,9 +51,12 @@
       </div>
     </div>
     <div class="shot">
+      <div class="board">
       <img id="up" src="media/key-up.jpg" width="2400" height="1400" alt="A white keyboard with one red key, the right Ctrl key">
       <img id="down" src="media/key-down.jpg" width="2400" height="1400" alt="" hidden>
       <button id="key" type="button" aria-label="Press the key"></button>
+      </div>
+      <div class="chat" id="chat" aria-hidden="true"><p class="asked"></p><p class="reply"></p></div>
     </div>
   </section>
 
@@ -63,7 +67,7 @@
         <button type="button" data-way="hold" aria-pressed="false"><b>Hold and talk</b><span>Ask or open anything</span></button>
         <button type="button" data-way="once" aria-pressed="false"><b>Tap once</b><span>Menu</span></button>
       </div>
-      <div class="desktop">
+      <div class="desktop" data-rise>
         <div class="mail">
           <div class="mail-head"><span>Inbox</span><i></i><i></i><i></i></div>
           <div class="mail-in">
@@ -95,7 +99,7 @@
         <h2>It already read the agreement.</h2>
         <p>Every answer shows the page it came from.</p>
       </div>
-      <div class="sheet">
+      <div class="sheet" id="sheet" data-rise>
         <div class="ask">
           <p class="q">when does the lease end?</p>
           <p class="a">28 February 2027.</p>
@@ -103,8 +107,8 @@
         </div>
         <div class="page">
           <h3>Term and exit</h3>
-          <p>The lease begins on 1 April 2026 and <mark>ends on 28 February 2027</mark>.</p>
-          <p>Either side may end the lease by giving 60 days written notice. The rent rises by 7 percent on renewal.</p>
+          <p>The lease begins on 1 April 2026 and <mark class="on">ends on 28 February 2027</mark>.</p>
+          <p>Either side may end the lease by giving <mark>60 days written notice</mark>. The rent <mark>rises by 7 percent</mark> on renewal.</p>
         </div>
       </div>
     </div>
@@ -121,7 +125,7 @@
 
   <section class="private" id="private">
     <div class="wrap">
-      <h2>Turn the wifi off. It still answers.</h2>
+      <h2 class="whole">Turn the wifi off. <button type="button" class="switch" id="wifi" role="switch" aria-checked="true" aria-label="Wifi"><i></i></button> <span class="still-on">It still answers.</span></h2>
     </div>
   </section>
 
@@ -129,7 +133,7 @@
     <img src="media/key-close.jpg" width="2400" height="1400" alt="" loading="lazy">
     <div class="wrap">
       <h2>Free for Windows and&nbsp;Mac.</h2>
-      <div class="systems">
+      <div class="systems" data-rise>
         <div>
           <a class="button" href="https://github.com/nivash-devs/yc/releases/latest/download/Ardent-Windows.exe">Download for Windows</a>
           <p>Windows 10 or 11, 16 GB of memory. If Windows warns you, choose More info, then Run anyway.</p>
