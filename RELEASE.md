@@ -8,7 +8,8 @@ What is new in this version
 - Ask who is waiting for you, sum up one chat, or say "tell Tara I'm late" and the text is written
 - It tells people with the same name apart, and knows which one is you
 - It hears you better when you hold the key and talk
-- An experiment you can turn on, the cursor clicks and scrolls when you say so
+- An experiment you can turn on, the cursor clicks, types and scrolls when you say so
+- Replies land in the WhatsApp box again, and "open Discord" works when it is minimized
 
 **Windows** 10 or 11, 64-bit. Download `Ardent-Windows.exe` and open it. Windows shows a warning because the app is not signed yet. Choose **More info**, then **Run anyway**.
 

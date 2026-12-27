@@ -663,33 +663,46 @@ fn picture(area: RECT) -> Result<DynamicImage> {
     Ok(DynamicImage::ImageRgba8(image))
 }
 
-/// Pastes what was copied, but only if the user is still in the same box. False if they moved on.
-/// With `over_all` it replaces everything in the box.
+/// Pastes into the box, if it is still the one with the focus. The focus is never set here. In an app like WhatsApp, a page
+/// inside of a window, that brings an invisible window to the front, which then takes the clicks of every other app.
 pub fn paste_into(place: &Place, over_all: bool) -> bool {
-    let is_same = || unsafe {
-        let automation = automation().ok()?;
-        let now = focused(&automation, place.window)?;
-        let same = automation.CompareElements(&place.element, &now).ok()?.as_bool();
-        // In a page inside of a window the keys can still go to the window around it
-        if same && automation.GetFocusedElement().is_ok_and(|e| !can_write(&e)) {
-            place.element.SetFocus().ok()?;
-            std::thread::sleep(Duration::from_millis(120));
-        }
-        Some(same && GetForegroundWindow() == place.window)
+    let Ok(automation) = automation() else { return false };
+    let is_same = unsafe {
+        focused(&automation, place.window)
+            .is_some_and(|now| automation.CompareElements(&place.element, &now).is_ok_and(|same| same.as_bool()))
+            && GetForegroundWindow() == place.window
     };
-    if is_same() != Some(true) {
+    if !is_same {
         return false;
     }
     if over_all {
         press_ctrl(VK_A);
         std::thread::sleep(Duration::from_millis(150));
         // Some apps select more than the box, and that must not be replaced
-        let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
         if selection(&place.element).is_none_or(|s| letters(&s) != letters(&place.written)) {
             return false;
         }
     }
-    press_ctrl(VK_V)
+    // Only the page knows which box it is, so the keys could still go to the window around it
+    let is_page = unsafe { automation.GetFocusedElement() }.is_ok_and(|e| !can_write(&e));
+    if !press_ctrl(VK_V) {
+        return false;
+    }
+    if !is_page || over_all {
+        return true;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(100));
+        if written(&place.element).is_none_or(|now| letters(&now) != letters(&place.written)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn letters(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 #[cfg(test)]

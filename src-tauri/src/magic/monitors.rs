@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 #[cfg_attr(windows, path = "monitors_windows.rs")]
 #[cfg_attr(target_os = "macos", path = "monitors_mac.rs")]
 mod system;
+#[cfg(windows)]
+pub use system::open_windows;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {

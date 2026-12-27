@@ -114,6 +114,8 @@ fn on_a_mac_the_key_is_noticed() {
     std::thread::spawn(move || {
         watch_keys(move |key| {
             let _ = send.send(match key {
+                // Comes before every one of the others
+                Key::Down => return,
                 Key::Tapped(Tap::Once) => "one",
                 Key::Tapped(Tap::Twice) => "two",
                 Key::Held => "held",

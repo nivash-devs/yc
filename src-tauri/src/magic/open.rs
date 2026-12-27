@@ -546,6 +546,8 @@ pub fn open(things: &[Thing], monitor: Option<&Monitor>) -> Result<bool> {
             continue;
         }
         let before = monitor.map(|_| monitors::before());
+        #[cfg(windows)]
+        let was_open = matches!(thing.place, Place::App(_)) && monitor.is_none() && system::window_of(&thing.name).is_some();
         let opened = match &thing.place {
             Place::Site(url) => {
                 let program = named.or_else(|| monitor.and_then(|_| system::default_browser()));
@@ -562,6 +564,10 @@ pub fn open(things: &[Thing], monitor: Option<&Monitor>) -> Result<bool> {
         };
         if !opened {
             bail!("I couldn't open {}", thing.name);
+        }
+        #[cfg(windows)]
+        if was_open {
+            system::bring_back(&thing.name);
         }
         if let (Some(before), Some(monitor)) = (before, monitor) {
             is_there &= monitors::bring(&before, &short_name(thing), monitor);

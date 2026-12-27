@@ -1613,10 +1613,11 @@ async fn chat_reply(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(Str
     let mut written = String::new();
     core.engine.generate(&news::chat_reply(said, notes), 200, None, |text| written.push_str(text)).await?;
     let written = written.trim().trim_start_matches("You:").trim();
-    if news::is_only_gaps(written) {
+    let written = if notes.is_empty() { news::with_fitting_gaps(written, &newest) } else { written.to_string() };
+    if news::is_only_gaps(&written) {
         bail!("Only you know that one. Tell me what to say, like \"yes, but at 5\"");
     }
-    Ok((written.to_string(), Vec::new()))
+    Ok((written, Vec::new()))
 }
 
 /// The next message in a chat that is not open.

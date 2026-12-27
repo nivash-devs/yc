@@ -212,7 +212,56 @@ pub fn start_app(id: &str) -> bool {
     run(&format!("shell:AppsFolder\\{id}"), None)
 }
 
+/// The window of an app that is already open, the one that was used last.
+pub fn window_of(name: &str) -> Option<crate::apps::system::Window> {
+    let real = super::monitors::open_windows();
+    crate::apps::system::windows().into_iter().find(|w| real.contains(&w.id) && is_window_of(name, &w.program, &w.title))
+}
+
+fn is_window_of(name: &str, program: &str, title: &str) -> bool {
+    let bare = |text: &str| text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let program = program.to_lowercase();
+    let last = title.rsplit(" - ").next().unwrap_or(title);
+    !bare(name).is_empty() && (bare(program.trim_end_matches(".exe")) == bare(name) || bare(last) == bare(name))
+}
+
+/// Some apps, like Discord, only blink in the taskbar if they are open already.
+pub fn bring_back(name: &str) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, ShowWindow};
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let front = crate::apps::system::window(crate::magic::desktop::front());
+        if front.is_some_and(|w| is_window_of(name, &w.program, &w.title)) {
+            return;
+        }
+    }
+    let Some(window) = window_of(name) else { return };
+    let handle = HWND(window.id as _);
+    unsafe {
+        if IsIconic(handle).as_bool() {
+            let _ = ShowWindow(handle, SW_RESTORE);
+        }
+    }
+    crate::magic::desktop::to_front(window.id);
+}
+
 /// With a window of its own the other tabs stay where they are.
 pub fn browse(program: &str, url: &str, new_window: bool) -> bool {
     if new_window { run(program, Some(&format!("--new-window {url}"))) } else { run(program, Some(url)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_belong_to_their_app() {
+        assert!(is_window_of("Discord", "Discord.exe", "Friends - Discord"));
+        assert!(is_window_of("Google Chrome", "chrome.exe", "Mails - Google Chrome"));
+        assert!(is_window_of("Visual Studio Code", "Code.exe", "main.rs - shop - Visual Studio Code"));
+        assert!(is_window_of("WhatsApp", "WhatsApp.Root.exe", "WhatsApp"));
+        assert!(!is_window_of("Discord", "brave.exe", "Discord help - Brave"));
+        assert!(!is_window_of("", "a.exe", ""));
+    }
 }
