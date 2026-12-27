@@ -98,6 +98,8 @@ export type AppState = {
   isMail: boolean
   isOpen: boolean
   fromFiles: boolean
+  /** Read behind other windows, while the user goes on working */
+  staysBehind: boolean
   on: boolean
   read: number
   chats: number

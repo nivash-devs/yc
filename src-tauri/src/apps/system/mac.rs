@@ -20,6 +20,15 @@ impl Snapshot {
         self.elements.get(at).is_some_and(|e| e.act("AXPress"))
     }
 
+    pub fn pick(&self, at: usize) -> bool {
+        self.press(at)
+    }
+
+    /// Not tried on a Mac yet, see `READS_COVERED`.
+    pub fn show(&self, _: usize) -> bool {
+        false
+    }
+
     pub fn find(&self, element: &Element) -> Option<usize> {
         self.elements.iter().position(|e| e == element)
     }
@@ -299,6 +308,18 @@ pub fn put_back(window: &Window, before: Before, user_is_back: bool) {
     }
     mac::put_cursor(before.cursor);
     mac::to_front(before.front as u32);
+}
+
+/// If the chats of a window can be opened while it is behind others. Nobody tried that on a Mac yet, and WhatsApp and
+/// Messages are read from their files there.
+pub const READS_COVERED: bool = false;
+
+pub fn open_behind(_: &Window) {}
+
+pub fn minimize(_: &Window) {}
+
+pub fn is_seen(_: &Window) -> bool {
+    true
 }
 
 pub fn is_in_front(window: &Window) -> bool {

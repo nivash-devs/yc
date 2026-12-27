@@ -5,6 +5,7 @@ What is new in this version
 - The AI downloads by itself the first time you open Ardent, and goes on where it stopped
 - "What's going on" shows what is new in each app, with faces and photos
 - "Read my WhatsApp" and "Read my Slack" get through your whole list of chats
+- On Windows, WhatsApp is read behind your other windows, so you can go on working. New messages in Slack too
 - Ask who is waiting for you, sum up one chat, or say "tell Tara I'm late" and the text is written
 - It tells people with the same name apart, and knows which one is you
 - It hears you better when you hold the key and talk

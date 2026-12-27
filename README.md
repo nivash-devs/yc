@@ -15,11 +15,11 @@ A private assistant that has read your files. Ask it anything about them, or let
 - As an experiment, moves the mouse for you. Turn it on under Magic Reply and say "click the search bar", "scroll down" or "type lofi in the search box". Buttons that send, pay, delete or call are only pointed at, never clicked
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
-- Reads your chats and mail with one button for each app, "Read my WhatsApp" and so on. It needs no password and no login, it reads what the app shows on your screen. You pick the chats, and touching the mouse pauses it
+- Reads your chats and mail with one button for each app, "Read my WhatsApp" and so on. It needs no password and no login, it reads what the app shows on your screen. You pick the chats, and touching the mouse pauses it. On Windows the WhatsApp app is read behind your other windows, so you can go on working
   - WhatsApp, Teams, Slack, Telegram, Gmail and Outlook are gone through by themselves
   - Discord, Instagram and Signal are read while you open and scroll through the chats
   - On a Mac WhatsApp and Messages are read straight from their files
-- Keeps up with new messages, and catches up on the rest while you are away. Every app has a switch
+- Keeps up with new messages in WhatsApp and Slack behind your other windows on Windows, and catches up on the rest while you are away. Every app has a switch
 - Knows what is in your folders, videos and other files it cannot read included
 - Writes the replies before you ask. In the morning it says who is waiting, with the answer ready to check. One button puts it into the chat, and you press send. If only you know the answer, it asks you first
 - Knows your calendar from Google, Outlook, iCloud or the Mac, so it can tell you if you are free

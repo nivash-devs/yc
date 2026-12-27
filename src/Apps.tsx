@@ -53,7 +53,7 @@ export default function Apps({ reading, onChange, onError }: Props) {
       </p>
 
       <Permissions only={["windows", "disk"]} onError={onError} />
-      <Now reading={reading} onStop={() => act(api.stopReading())} />
+      <Now reading={reading} staysBehind={apps.some((a) => a.name === reading.app && a.staysBehind)} onStop={() => act(api.stopReading())} />
 
       {picking ? (
         <Picker
@@ -123,7 +123,7 @@ function listed(names: string[]) {
 }
 
 /** What it is doing at the moment. */
-function Now({ reading, onStop }: { reading: Reading; onStop: () => void }) {
+function Now({ reading, staysBehind, onStop }: { reading: Reading; staysBehind: boolean; onStop: () => void }) {
   const { app, state, done, total, messages, unread, missed, gone, text } = reading
   if (!state) return null
   if (state === "failed") {
@@ -156,7 +156,7 @@ function Now({ reading, onStop }: { reading: Reading; onStop: () => void }) {
         <p className="small ellipsis">
           {state === "paused"
             ? "It goes on once you leave the mouse alone for 15 seconds"
-            : text || "Leave the mouse alone while it reads"}
+            : text || (staysBehind ? "You can go on working" : "Leave the mouse alone while it reads")}
         </p>
       </div>
       {state !== "looking" && <button onClick={onStop}>Stop</button>}
@@ -247,7 +247,9 @@ function Picker({ app, chats, onRead, onCancel }: PickerProps) {
       <p className="small">
         {app.fromFiles
           ? `It reads them straight from this computer, so nothing gets marked as read.`
-          : `${app.name} comes to the front and the mouse moves by itself. It stops if it can't read the first three. Touch the mouse and it stops at once.`}
+          : app.staysBehind
+            ? `It reads behind your other windows, so you can go on working. If that doesn't work, ${app.name} comes to the front once you leave the mouse alone.`
+            : `${app.name} comes to the front and the mouse moves by itself. It stops if it can't read the first three. Touch the mouse and it stops at once.`}
       </p>
     </section>
   )

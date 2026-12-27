@@ -39,7 +39,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_CALLBACK, EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_CLIENT, SET_WINDOW_POS_FLAGS,
-    SW_RESTORE, SW_SHOWMINNOACTIVE, SWP_NOACTIVATE, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos,
+    HWND_BOTTOM, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos,
     ShowWindow, WindowFromPoint,
 };
 use windows::core::{BOOL, Interface, PWSTR};
@@ -72,6 +72,27 @@ impl Snapshot {
                 old.CurrentDefaultAction().is_ok_and(|a| !a.is_empty()) && old.DoDefaultAction().is_ok()
             })
         }
+    }
+
+    /// Picks a row of a list, like a file in a folder. The chats of WhatsApp say they can be pressed too, but nothing
+    /// happens then.
+    pub fn pick(&self, at: usize) -> bool {
+        let row = self.elements.get(at).and_then(|element| unsafe {
+            element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).ok()
+        });
+        match row {
+            Some(row) => unsafe { row.Select() }.is_ok(),
+            None => self.press(at),
+        }
+    }
+
+    /// Scrolls something into sight inside its own window, without the mouse. Also if that window is behind others.
+    pub fn show(&self, at: usize) -> bool {
+        self.elements.get(at).is_some_and(|element| unsafe {
+            element
+                .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+                .is_ok_and(|part| part.ScrollIntoView().is_ok())
+        })
     }
 }
 
@@ -448,6 +469,36 @@ fn into_view(window: HWND) -> Option<RECT> {
         let top = old.top.clamp(free.top, free.bottom - height);
         SetWindowPos(window, None, left, top, width, height, QUIETLY).is_ok().then_some(old)
     }
+}
+
+/// If the chats of a window can be opened while it is behind others.
+pub const READS_COVERED: bool = true;
+
+/// Opens a minimized window behind all others, so the user goes on with what they do.
+pub fn open_behind(window: &Window) {
+    let handle = HWND(window.id as _);
+    let stay = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0);
+    unsafe {
+        let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(handle, Some(HWND_BOTTOM), 0, 0, 0, 0, stay);
+    }
+    std::thread::sleep(Duration::from_millis(700));
+}
+
+pub fn minimize(window: &Window) {
+    let _ = unsafe { ShowWindow(HWND(window.id as _), SW_SHOWMINNOACTIVE) };
+}
+
+/// If the user can see some of a window, and not only its edge.
+pub fn is_seen(window: &Window) -> bool {
+    let mut area = RECT::default();
+    if unsafe { GetWindowRect(HWND(window.id as _), &mut area) }.is_err() {
+        return false;
+    }
+    let part = |from: i32, to: i32, n: i32| from + (to - from) * n / 8;
+    let mut spots = (1..8).flat_map(|x| (1..8).map(move |y| (x, y)));
+    !window.is_minimized
+        && spots.any(|(x, y)| is_over(window.id, (part(area.left, area.right, x), part(area.top, area.bottom, y))))
 }
 
 /// If a click there would reach this window, and not something that lies over it.

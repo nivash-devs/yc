@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "ardent"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "calamine",
