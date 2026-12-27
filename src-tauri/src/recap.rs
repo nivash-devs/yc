@@ -5,10 +5,10 @@ use crate::db::{Db, Hit};
 use crate::library;
 use crate::magic::orders::{self, Order};
 use crate::messages::{PREFIX, Recent, SOMEONE, Said};
-use crate::pictures::{self, FromChats};
+use crate::pictures::{self, FromChats, Period};
 use crate::search::words;
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 
 const MINUTE: i64 = 60 * 1000;
@@ -88,6 +88,20 @@ pub enum Wish {
     Photos(FromChats),
     /// People who wrote last and got no answer
     Waiting(Option<&'static str>),
+    /// The newest mails
+    Mails(Mails),
+}
+
+/// Which mails someone wants to see.
+#[derive(Debug, PartialEq)]
+pub struct Mails {
+    /// Words from the name or the address of who wrote them
+    from: Vec<String>,
+    period: Option<Period>,
+    most: usize,
+    /// Which ones are unread is not stored
+    unread: bool,
+    sums_up: bool,
 }
 
 pub struct Answer {
@@ -155,6 +169,13 @@ pub fn wish(db: &Db, said: &str, before: Option<&Shown>) -> Result<Option<Wish>>
     if let Some(wish) = before.and_then(|b| about_them(said, b)) {
         return Ok(Some(wish));
     }
+    if let Some(mails) = mails_wish(said, Local::now().date_naive())
+        && db.networks()?.iter().any(|app| is_mail(app))
+        // Someone without a mail may be meant in other words, which the search finds
+        && (mails.from.is_empty() || !db.mails_from(&mails.from)?.is_empty())
+    {
+        return Ok(Some(Wish::Mails(mails)));
+    }
     if let Some(topics) = orders::asks_who_mentioned(said) {
         let app = orders::app_named(&words(said));
         // Nothing with that word can still be there in other words, which the model finds
@@ -186,6 +207,38 @@ fn about_them(said: &str, before: &Shown) -> Option<Wish> {
     // In a group it is about the one who wrote
     let writer = card.lines.last().map(|l| l.who.clone()).filter(|w| !card.direct && !["You", SOMEONE].contains(&w.as_str()));
     Some(Wish::Chat(card.id.clone(), writer.filter(|_| before.view == "messages")))
+}
+
+/// "What are my latest emails", "any mails from Kiran today" or "the last 3 mails", with nothing else to look for.
+fn mails_wish(said: &str, today: NaiveDate) -> Option<Mails> {
+    const MAILS: &[&str] = &["email", "emails", "mail", "mails", "inbox", "gmail"];
+    const FILLER: &[&str] = &[
+        "a", "all", "and", "any", "are", "at", "bro", "can", "check", "da", "did", "do", "for", "get", "give", "got", "hey", "i", "in",
+        "is", "just", "list", "me", "most", "my", "new", "now", "of", "ok", "on", "please", "pls", "plz", "received", "recently", "see",
+        "show", "tell", "the", "there", "to", "up", "was", "were", "what", "whats", "which", "you", "have", "has", "came", "come",
+        "summarize", "summarise", "sum", "recap", "summary", "unread", "missed", "from",
+    ];
+    const MOST: usize = 10;
+    if !matches!(orders::order(said), Order::Mails | Order::AskMails) {
+        return None;
+    }
+    let (period, mut left) = pictures::period(&words(said), today);
+    let count = left.iter().position(|w| w.parse::<usize>().is_ok_and(|n| (1..=20).contains(&n)));
+    let count: Option<usize> = count.and_then(|place| left.remove(place).parse().ok());
+    let has = |w: &str| left.iter().any(|l| l == w);
+    let is_one = (has("email") || has("mail")) && left.iter().any(|w| pictures::NEWEST.contains(&w.as_str()));
+    let is_known = |w: &String| [MAILS, FILLER, pictures::NEWEST].iter().any(|list| list.contains(&w.as_str()));
+    // Only a name behind "from" can be looked up
+    let from: Vec<String> = match left.iter().rposition(|w| w == "from") {
+        Some(at) => left[at + 1..].iter().filter(|w| !is_known(w)).cloned().collect(),
+        None => Vec::new(),
+    };
+    let unknown = left.iter().filter(|w| !is_known(w)).count();
+    if unknown != from.len() || from.len() > 3 {
+        return None;
+    }
+    let most = count.unwrap_or(if is_one { 1 } else { MOST });
+    Some(Mails { from, period, most, unread: has("unread"), sums_up: orders::wants_summary(said) })
 }
 
 /// Pictures from chats, unless the ones in the folders are meant.
@@ -332,7 +385,52 @@ pub fn answer(db: &Db, wish: Wish) -> Result<Answer> {
         Wish::About(app, topics) => about(db, app, &topics),
         Wish::Photos(ask) => photos(db, &ask),
         Wish::Waiting(app) => waiting(db, app),
+        Wish::Mails(ask) => mails(db, &ask),
     }
+}
+
+/// The newest mails that others wrote, each with the ones before it in its conversation.
+fn mails(db: &Db, ask: &Mails) -> Result<Answer> {
+    const BEFORE: usize = 5;
+    let now = Local::now();
+    let day = |time: i64| Local.timestamp_millis_opt(time).single().map(|t| t.date_naive());
+    let mut found = db.mails_from(&ask.from)?;
+    found.retain(|(_, time)| ask.period.as_ref().is_none_or(|p| day(*time).is_some_and(|d| p.contains(&d))));
+    let total = found.len();
+    found.truncate(ask.most);
+    let mut recent = Vec::new();
+    for (id, time) in found {
+        recent.extend(db.one_chat(&id, 0, time, BEFORE)?.filter(|c| !c.lines.is_empty()));
+    }
+    let today = now.date_naive();
+    let is_day = |date: NaiveDate| ask.period.as_ref().is_some_and(|p| *p.start() == date && *p.end() == date);
+    let when = match &ask.period {
+        None => "",
+        Some(_) if is_day(today) => " today",
+        Some(_) if is_day(today - chrono::Days::new(1)) => " yesterday",
+        Some(_) => " in that time",
+    };
+    let writer = recent.first().and_then(|c| c.lines.last()).map(|l| l.who.clone()).unwrap_or_default();
+    let from = if ask.from.is_empty() { String::new() } else { format!(" from {writer}") };
+    let mut text = match recent.as_slice() {
+        [] if ask.from.is_empty() => format!("You got no emails{when}."),
+        [] => format!("You got no emails from {}{when}.", ask.from.join(" ")),
+        [one] if ask.most == 1 => {
+            let time = one.lines.last().map_or(0, |l| l.time);
+            format!("Your newest email{} is from {writer}, {}.", when, spoken(time, now))
+        }
+        [_] => format!("You got one email{from}{when}."),
+        all if !when.is_empty() && all.len() == total => format!("You got {total} emails{from}{when}."),
+        all if !when.is_empty() => format!("You got {total} emails{from}{when}. Here are the newest {}.", all.len()),
+        all => format!("Here are your {} newest emails{from}.", all.len()),
+    };
+    if ask.unread && !recent.is_empty() {
+        text = format!("I can't see which ones you have read. {text}");
+    }
+    let cards = recent.iter().map(card).collect();
+    // The start of a mail says enough, unless the user wants a summary
+    let recent = if ask.sums_up { recent } else { Vec::new() };
+    Ok(Answer { text, shown: Shown { view: "news", cards }, recent })
 }
 
 fn known_apps(db: &Db, app: Option<&str>) -> Result<Vec<String>> {
@@ -911,6 +1009,42 @@ mod tests {
         assert_eq!(Shown::restore(&db, &kept).unwrap(), answer.shown);
         db.forget_chat(&answer.shown.cards[0].id, false).unwrap();
         assert_eq!(Shown::restore(&db, &kept).unwrap().cards.len(), 3);
+    }
+
+    #[test]
+    fn mails_are_looked_up() {
+        let db = made_up();
+        let mail = |subject: &str, lines: &[Message]| {
+            let talk = Talk { title: subject.into(), app: "Gmail".into(), quiet: true, ..Default::default() };
+            db.keep(&talk, lines).unwrap();
+        };
+        let day = 24 * 60;
+        mail("Lease", &[said(20 * day, "Kiran Rao", "The lease is attached"), said(19 * day, ME, "Thanks")]);
+        mail("Lunch", &[said(3 * day, "Kiran Rao", "Lunch on Friday?"), said(1, ME, "Sure")]);
+        mail("Statement", &[said(40 * day, "Metro Bank", "Your statement is ready")]);
+        let ask = |text: &str| wish(&db, text, None).unwrap().map(|w| answer(&db, w).unwrap());
+        let titles = |text: &str| -> Vec<String> {
+            ask(text).unwrap_or_else(|| panic!("{text}")).shown.cards.into_iter().map(|c| c.title).collect()
+        };
+        for all in ["what are my latest emails?", "show me my emails", "Just tell me my recent emails.", "whats in my inbox", "summarize my mails"] {
+            assert_eq!(titles(all), ["Lift", "Lunch", "Lease", "Statement"], "{all}");
+        }
+        assert_eq!(titles("what's my latest email?"), ["Lift"]);
+        assert_eq!(titles("show me the last 2 emails"), ["Lift", "Lunch"]);
+        assert_eq!(titles("any emails from kiran?"), ["Lunch", "Lease"]);
+        assert_eq!(titles("the last mail from Metro Bank"), ["Statement"]);
+        // The user answered later, but the mail came three days ago
+        let one = ask("latest mail from kiran").unwrap();
+        assert!(one.text.starts_with("Your newest email is from Kiran Rao, on "), "{}", one.text);
+        assert_eq!(one.shown.cards[0].text, "Kiran Rao: Lunch on Friday?");
+        assert!(ask("any unread emails?").unwrap().text.starts_with("I can't see which ones you have read. Here are your 4"));
+        // The model still has to read for these
+        for other in ["is there a mail about the lease?", "did the bank email me", "draft an email to Kiran", "emails from Meghana", "how many emails did I get"] {
+            assert!(!matches!(wish(&db, other, None).unwrap(), Some(Wish::Mails(_))), "{other}");
+        }
+        assert!(ask("whats going on").unwrap().shown.cards.iter().all(|c| c.network != "Gmail"));
+        let kept = one.shown.keep().unwrap();
+        assert_eq!(Shown::restore(&db, &kept).unwrap(), one.shown);
     }
 
     #[test]

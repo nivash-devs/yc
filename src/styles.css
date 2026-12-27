@@ -1494,7 +1494,7 @@ button.chat-picture.whole,
   gap: 8px;
 }
 
-.accounts input {
+.accounts input:not([type="checkbox"]) {
   flex: 1;
   min-width: 180px;
 }

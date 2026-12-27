@@ -81,7 +81,7 @@ export function Google({ all, act, onError }: Part & { onError: OnError }) {
       <div className="account">
         <div>
           <p>Say yes in your browser</p>
-          <p className="soft">Pick your account on Google's page and leave the ticks there on.</p>
+          <p className="soft">Pick your account on Google's page and tick every box there. They start off, and without them Ardent can't read anything.</p>
         </div>
         <button onClick={() => act(api.stopConnecting())}>Stop</button>
       </div>

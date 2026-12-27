@@ -1,6 +1,6 @@
 //! What is new in the user's chats and mails, and answers in a chat.
 use super::talk::{self, Said};
-use crate::calendar::dated;
+use crate::calendar::{dated, moved};
 use crate::chat::cut;
 use crate::messages::Recent;
 use crate::recap::{blocks, when};
@@ -64,7 +64,7 @@ pub fn find(recent: &[Recent], calendar: &str, question: &str) -> Value {
     let now = chrono::Local::now();
     let chats = recent.iter().enumerate().map(|(i, chat)| {
         let line = |l: &crate::messages::Said| {
-            let text = dated(cut(&l.text.replace('\n', " "), 260), l.time);
+            let text = moved(cut(&l.text.replace('\n', " "), 260), l.time);
             format!("{} {}: {text}", when(l.time, now), l.who)
         };
         format!("Chat {}, {}\n{}", i + 1, chat.title, chat.lines.iter().map(line).collect::<Vec<_>>().join("\n"))

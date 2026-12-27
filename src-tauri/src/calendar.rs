@@ -492,16 +492,44 @@ fn dated_on(text: &str, sent: NaiveDate, today: NaiveDate) -> String {
     }
     let word = |word: &str| {
         let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
-        let day = match bare.to_lowercase().as_str() {
-            "today" | "tonight" | "tonite" | "2day" | "aaj" => sent,
-            "tomorrow" | "tomorow" | "tommorow" | "tommorrow" | "tmrw" | "tmr" | "tmrrw" | "2moro" => sent + Days::new(1),
-            "yesterday" => sent - Days::new(1),
-            _ => return word.to_string(),
-        };
+        let Some(day) = day_word(bare, sent) else { return word.to_string() };
         word.replacen(bare, &format!("{bare} (that is {})", said_today(day, today)), 1)
     };
     let lines = text.split('\n').map(|line| line.split(' ').map(word).collect::<Vec<_>>().join(" "));
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The same with the word that is right today, so "come today" from yesterday becomes "come yesterday". For questions, where
+/// a small model takes any "today" for the day it is.
+pub fn moved(text: &str, sent: i64) -> String {
+    moved_to(text, local(sent).date_naive(), Local::now().date_naive())
+}
+
+fn moved_to(text: &str, sent: NaiveDate, today: NaiveDate) -> String {
+    if sent == today {
+        return text.into();
+    }
+    let word = |word: &str| {
+        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+        day_word(bare, sent).map_or(word.to_string(), |day| word.replacen(bare, &on_day(day, today), 1))
+    };
+    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// "today" or "on Monday 28 December".
+fn on_day(day: NaiveDate, today: NaiveDate) -> String {
+    let said = said_today(day, today);
+    if said.contains(' ') { format!("on {said}") } else { said }
+}
+
+/// The day a word like "tomorrow" means, if it was said on that day.
+fn day_word(word: &str, sent: NaiveDate) -> Option<NaiveDate> {
+    Some(match word.to_lowercase().as_str() {
+        "today" | "tonight" | "tonite" | "2day" | "aaj" => sent,
+        "tomorrow" | "tomorow" | "tommorow" | "tommorrow" | "tmrw" | "tmr" | "tmrrw" | "2moro" => sent + Days::new(1),
+        "yesterday" => sent - Days::new(1),
+        _ => return None,
+    })
 }
 
 /// A reply that was written on another day than it is read. Nothing if it would say something wrong now.
@@ -666,6 +694,74 @@ pub fn about(db: &Db, question: &str) -> Result<Option<String>> {
         text.push_str(&format!("{}: {events}\n", day.format("%A %-d %B")));
     }
     Ok(Some(text))
+}
+
+/// What the calendar has for a question about meetings, ready to be read. It also says when there is nothing.
+pub fn meetings(db: &Db, question: &str) -> Result<Option<String>> {
+    const MEETINGS: &[&str] = &[
+        "meet", "meeting", "meetings", "gmeet", "zoom", "call", "calls", "calendar", "schedule", "scheduled", "appointment",
+        "appointments", "agenda", "event", "events",
+    ];
+    // Only what is ahead is looked up
+    const BEFORE: &[&str] = &["yesterday", "last", "ago", "did", "was", "were", "had", "missed"];
+    let said = words(question);
+    let has = |list: &[&str]| said.iter().any(|w| list.contains(&w.as_str()));
+    let calendars = db.calendars()?;
+    if calendars.is_empty() || !has(MEETINGS) || has(BEFORE) {
+        return Ok(None);
+    }
+    let today = Local::now().date_naive();
+    let mut days = when(question, today).days;
+    let named = days.len();
+    if days.is_empty() {
+        days = (0..7).map(|d| today + Days::new(d)).collect();
+    }
+    days.sort();
+    let mut lines = Vec::new();
+    for day in &days {
+        let (from, to) = span(*day);
+        let name = said_today(*day, today);
+        let name = name[..1].to_uppercase() + &name[1..];
+        for event in db.events(from, to)? {
+            let place = if event.place.is_empty() { String::new() } else { format!(" ({})", event.place) };
+            let time = match event.all_day {
+                true => "all day".to_string(),
+                false => format!("{} to {}", clock_text(event.start), clock_text(event.end)),
+            };
+            lines.push(format!("- {name}, {time}: {}{place}", event.title));
+        }
+    }
+    if !lines.is_empty() {
+        return Ok(Some(format!("In your calendar\n{}", lines.join("\n"))));
+    }
+    if calendars.iter().any(|c| !c.error.is_empty()) {
+        return Ok(Some("I can't reach your calendar right now.".into()));
+    }
+    let time = match days.as_slice() {
+        _ if named == 0 => "for the next seven days".into(),
+        [one] => on_day(*one, today),
+        _ if has(&["next"]) && has(&["week"]) => "next week".into(),
+        _ if has(&["week"]) => "for the rest of this week".into(),
+        _ => "on those days".into(),
+    };
+    Ok(Some(format!("Your calendar is empty {time}.")))
+}
+
+/// The answer to "what's on my calendar this week", which asks for nothing else.
+pub fn whole(db: &Db, question: &str) -> Result<Option<String>> {
+    const PLAIN: &[&str] = &[
+        "what", "whats", "is", "are", "on", "in", "my", "the", "for", "do", "i", "have", "any", "anything", "show", "me", "tell", "check",
+        "this", "next", "week", "today", "tomorrow", "tmrw", "tonight", "calendar", "schedule", "agenda", "meetings", "meeting", "events",
+        "event", "appointments", "appointment", "bro", "please", "pls", "there", "and", "looks", "like", "how", "does", "look", "google",
+        "scheduled", "upcoming", "got",
+    ];
+    let said = words(question);
+    let is_day = |w: &str| DAYS.iter().any(|(_, day)| *day == w);
+    let is_asked = said.iter().any(|w| ["calendar", "schedule", "agenda", "meetings", "events", "appointments"].contains(&w.as_str()));
+    if !is_asked || !said.iter().all(|w| PLAIN.contains(&w.as_str()) || is_day(w)) {
+        return Ok(None);
+    }
+    meetings(db, question)
 }
 
 /// "Monday at 11:00 is free" for a message that asks. It is looked up, never guessed. "Tomorrow" counts from the day it
@@ -865,6 +961,41 @@ END:VCALENDAR\r\n";
             let days: Vec<NaiveDate> = days.into_iter().map(day).collect();
             assert_eq!((found.days, found.time), (days, time), "{text}");
         }
+    }
+
+    #[test]
+    fn days_are_moved_to_today() {
+        let on = |text: &str, sent: &str| moved_to(text, day(sent), day("2026-12-28"));
+        assert_eq!(on("Come call today, ok", "2026-12-27"), "Come call yesterday, ok");
+        assert_eq!(on("free tmrw?", "2026-12-27"), "free today?");
+        assert_eq!(on("see you tomorrow", "2026-12-24"), "see you on Friday 25 December");
+        assert_eq!(on("Come call today", "2026-12-28"), "Come call today");
+    }
+
+    #[test]
+    fn an_empty_calendar_is_said() {
+        let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
+        assert_eq!(meetings(&db, "any meetings today?").unwrap(), None);
+        let calendar = |error: &str| Calendar { name: "Work".into(), place: "a".into(), error: error.into() };
+        db.save_calendars(&[calendar("")]).unwrap();
+        let told = |text: &str| meetings(&db, text).unwrap().unwrap_or_default();
+        assert_eq!(told("any meetings today?"), "Your calendar is empty today.");
+        assert_eq!(told("any meetings this week?"), match Local::now().weekday() {
+            Weekday::Sun => "Your calendar is empty today.",
+            _ => "Your calendar is empty for the rest of this week.",
+        });
+        assert_eq!(told("what about meetings next week"), "Your calendar is empty next week.");
+        assert_eq!(told("any upcoming calls?"), "Your calendar is empty for the next seven days.");
+        assert_eq!(told("did dev call me yesterday"), "");
+        assert_eq!(told("find the lease"), "");
+        let (from, _) = span(Local::now().date_naive() + Duration::days(1));
+        let event = Event { start: from + 11 * HOUR, end: from + 12 * HOUR, all_day: false, title: "GST review".into(), place: "Room 2".into() };
+        db.keep_events("a", vec![event]).unwrap();
+        assert_eq!(told("any meetings tomorrow?"), "In your calendar\n- Tomorrow, 11:00 to 12:00: GST review (Room 2)");
+        assert_eq!(whole(&db, "what's on my calendar tomorrow?").unwrap().unwrap(), told("any meetings tomorrow?"));
+        assert_eq!(whole(&db, "what did Tara say about the meetings").unwrap(), None);
+        db.save_calendars(&[calendar("No internet")]).unwrap();
+        assert_eq!(told("any meetings today?"), "I can't reach your calendar right now.");
     }
 
     #[test]

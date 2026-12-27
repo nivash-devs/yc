@@ -2,6 +2,9 @@ Reads your files and chats on your own computer, answers questions about them an
 
 What is new in this version
 
+- "What are my latest emails?" shows them at once, the newest first. "Any emails from Kiran?" and "emails today" work too
+- Questions about meetings say what your calendar has, also when it is empty. A "today" in an old message is no longer taken for today
+- Fixed: the tick boxes for Gmail, Calendar and Drive stand next to their names, and Ardent says that Google wants them ticked
 - A new setup asks what it may read, one question at a time
 - Connect Gmail, Google Calendar and Google Drive, straight from Google and only to read
 - Or let the Claude you already pay for read them. The same for ChatGPT, which is not tested yet

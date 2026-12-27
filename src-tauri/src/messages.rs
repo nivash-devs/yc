@@ -991,6 +991,31 @@ impl Db {
         self.chats_since(network, chrono::Utc::now().timestamp_millis() - DAYS, most, 12)
     }
 
+    /// Conversations by mail and when someone else last wrote in them, the newest first. With words it is only what came
+    /// from someone who is called like that, or whose address has them.
+    pub fn mails_from(&self, from: &[String]) -> Result<Vec<(String, i64)>> {
+        let apps: Vec<&str> = crate::apps::APPS.iter().filter(|a| a.is_mail).map(|a| a.name).collect();
+        let db = self.lock();
+        let mut query = db.prepare_cached(
+            "SELECT c.id, c.app, m.sender, m.person, max(m.time) FROM talks c JOIN messages m ON m.chat_id = c.id
+             WHERE m.sender <> ?1 AND NOT c.never GROUP BY c.id, m.sender, m.person ORDER BY 5 DESC",
+        )?;
+        let mut rows = query.query([ME])?;
+        let mut found: Vec<(String, i64)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(row) = rows.next()? {
+            let app: String = row.get(1)?;
+            let who = format!("{} {}", row.get::<_, String>(2)?, row.get::<_, String>(3)?).to_lowercase();
+            if apps.contains(&app.as_str()) && from.iter().all(|w| who.contains(w.as_str())) {
+                let id: String = row.get(0)?;
+                if seen.insert(id.clone()) {
+                    found.push((id, row.get(4)?));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     /// The same from a point in time on, with up to `longest` messages of each.
     pub fn chats_since(&self, network: Option<&str>, since: i64, most: usize, longest: usize) -> Result<Vec<Recent>> {
         let db = self.lock();

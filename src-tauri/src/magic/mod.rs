@@ -793,7 +793,7 @@ async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Res
     let said = full.as_deref().unwrap_or(said);
     let last = past(app).pop().map(|p| p.shown);
     let wish = recap::wish(&core.db, said, last.as_ref())?;
-    if let Some(wish @ (recap::Wish::Who(..) | recap::Wish::Chat(..) | recap::Wish::About(..) | recap::Wish::Photos(..) | recap::Wish::Waiting(..))) = wish {
+    if let Some(wish @ (recap::Wish::Who(..) | recap::Wish::Chat(..) | recap::Wish::About(..) | recap::Wish::Photos(..) | recap::Wish::Waiting(..) | recap::Wish::Mails(..))) = wish {
         return chats(app, core, wish).await;
     }
     if let Some(act) = orders::to_act(said) {
@@ -1131,13 +1131,33 @@ pub async fn find_in_chats(
     mut on_text: impl FnMut(&str),
 ) -> Result<(String, Vec<Card>)> {
     let recent = news::chosen(newest_chats(core, network, 40).await?, question, 6500);
+    // What stands in the calendar is looked up, a small model forgets to say that there is nothing
+    let planned = if network.is_none() { crate::calendar::meetings(&core.db, question)? } else { None };
+    if let Some(planned) = planned {
+        if recent.is_empty() {
+            return Ok((format!("{planned}\n\n{} in your messages of the last three days.", news::NOTHING), Vec::new()));
+        }
+        on_text(&planned);
+        let (text, cards) = from_chats(core, recent, "", question, |text| on_text(&format!("{planned}\n\n{text}"))).await?;
+        return Ok((format!("{planned}\n\n{text}"), cards));
+    }
     let calendar = crate::calendar::about(&core.db, question)?.unwrap_or_default();
     if recent.is_empty() && calendar.is_empty() {
         return Ok((format!("{} in the last three days.", news::NOTHING), Vec::new()));
     }
+    from_chats(core, recent, &calendar, question, on_text).await
+}
+
+async fn from_chats(
+    core: &Core,
+    recent: Vec<messages::Recent>,
+    calendar: &str,
+    question: &str,
+    mut on_text: impl FnMut(&str),
+) -> Result<(String, Vec<Card>)> {
     let mut whole = String::new();
     core.engine
-        .generate(&news::find(&recent, &calendar, question), 260, None, |text| {
+        .generate(&news::find(&recent, calendar, question), 260, None, |text| {
             whole.push_str(text);
             on_text(&chat::without_citations(chat::before_open_mark(&whole)));
         })
@@ -1156,7 +1176,11 @@ pub async fn find_in_chats(
 /// gets the words of someone else. The model only adds a sentence where there is too much to show.
 async fn chats(app: &AppHandle, core: &Core, wish: recap::Wish) -> Result<Note> {
     say(app, "reading", "Looking at your chats");
-    let title = if matches!(wish, recap::Wish::News(_)) { "What's new" } else { "Messages" };
+    let title = match wish {
+        recap::Wish::News(_) => "What's new",
+        recap::Wish::Mails(_) => "Emails",
+        _ => "Messages",
+    };
     let found = recap::answer(&core.db, wish)?;
     let Chats { view, cards } = found.shown;
     let mut note = Note { state: "result", title, text: found.text, cards, view, ..Default::default() };
