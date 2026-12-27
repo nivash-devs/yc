@@ -1,10 +1,12 @@
 pub mod apps;
 pub mod calendar;
 pub mod chat;
+pub mod connect;
 pub mod core;
 pub mod db;
 pub mod engine;
 pub mod extract;
+mod found;
 pub mod library;
 pub mod lock;
 #[cfg(target_os = "macos")]
@@ -81,6 +83,8 @@ struct Status {
     engine_failed: bool,
     /// What the user wants to be called
     name: String,
+    /// The user went through the setup
+    is_set_up: bool,
     /// If Magic Reply is on
     magic: bool,
     /// If it may use the mouse
@@ -149,6 +153,7 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
         name: core.db.setting("name").map_err(say)?,
+        is_set_up: !core.db.setting(SET_UP).map_err(say)?.is_empty(),
         magic: magic::is_on(&core),
         cursor: magic::may_click(&core),
         at_login: app.autolaunch().is_enabled().unwrap_or(false),
@@ -412,6 +417,9 @@ async fn page_picture(
     page: Option<u32>,
     small: bool,
 ) -> Reply<Response> {
+    if !connect::is_on_disk(&path) {
+        return Err("This one is not on your computer, so there is no picture of it".into());
+    }
     let path = indexed_path(&core, path)?;
     let library = core.paths.pdfium();
     let longest = if small { 900 } else { 2000 };
@@ -435,6 +443,9 @@ fn indexed_path(core: &Core, path: String) -> Reply<String> {
 
 #[tauri::command]
 async fn open_file(app: AppHandle, core: Shared<'_>, path: String) -> Reply<()> {
+    if let Some(page) = connect::page_of(&core.db, &path).filter(|_| core.db.has_file(&path).unwrap_or(false)) {
+        return app.opener().open_url(page, None::<&str>).map_err(say);
+    }
     app.opener().open_path(indexed_path(&core, path)?, None::<&str>).map_err(say)
 }
 
@@ -594,6 +605,8 @@ async fn forget_everything(app: AppHandle, core: Shared<'_>, session: Managed<'_
     stop(&session);
     core.reader.stop();
     core.learner.stop();
+    connect::disconnect_google(&core).await.map_err(say)?;
+    connect::disconnect_plan(&core).await.map_err(say)?;
     core.db.forget_everything().map_err(say)?;
     core.rescan();
     let _ = app.emit("changed", ());
@@ -652,8 +665,101 @@ async fn add_calendar(app: AppHandle, core: Shared<'_>, place: String) -> Reply<
 #[tauri::command]
 async fn forget_calendar(app: AppHandle, core: Shared<'_>, place: String) -> Reply<()> {
     core.db.forget_calendar(&place).map_err(say)?;
+    connect::leave_out_calendar(&core.db, &place).map_err(say)?;
     let _ = app.emit("changed", ());
     Ok(())
+}
+
+/// The accounts that mails, meetings and documents come from.
+#[tauri::command]
+async fn connections(core: Shared<'_>) -> Reply<connect::View> {
+    connect::view(&core).map_err(say)
+}
+
+/// Until this app has a permission of its own from Google, it takes the file from the user's own Google Cloud.
+#[tauri::command]
+async fn add_google_file(app: AppHandle, core: Shared<'_>) -> Reply<bool> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title("Pick the file from Google Cloud").add_filter("Google", &["json"]).pick_file(
+        move |file| {
+            let _ = send.send(file);
+        },
+    );
+    let Some(file) = receive.await.map_err(say)? else { return Ok(false) };
+    let text = std::fs::read_to_string(file.into_path().map_err(say)?).map_err(say)?;
+    let client = connect::google::Client::from_file(&text).map_err(say)?;
+    core.db.save_setting("google client", &serde_json::to_string(&client).map_err(say)?).map_err(say)?;
+    Ok(true)
+}
+
+/// Waits until the user is done on Google's page.
+#[tauri::command]
+async fn connect_google(app: AppHandle, core: Shared<'_>, wanted: connect::Wanted) -> Reply<()> {
+    let open = |page: &str| Ok(app.opener().open_url(page, None::<&str>)?);
+    let done = connect::connect_google(&core, wanted, open).await;
+    let _ = app.emit("changed", ());
+    done.map_err(say)?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_connecting(core: Shared<'_>) -> Reply<()> {
+    core.connect.google.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+async fn disconnect(app: AppHandle, core: Shared<'_>, google: bool) -> Reply<()> {
+    let done = if google { connect::disconnect_google(&core).await } else { connect::disconnect_plan(&core).await };
+    let _ = app.emit("changed", ());
+    done.map_err(say)
+}
+
+/// If the Claude or ChatGPT of the user can be used.
+#[tauri::command]
+async fn look_for_plan(id: connect::plan::Which) -> Reply<connect::plan::Found> {
+    Ok(connect::plan::look(id).await)
+}
+
+#[tauri::command]
+async fn sign_in_plan(id: connect::plan::Which) -> Reply<()> {
+    connect::plan::sign_in(id).await.map_err(say)
+}
+
+#[tauri::command]
+async fn connect_plan(app: AppHandle, core: Shared<'_>, id: connect::plan::Which, wanted: connect::Wanted) -> Reply<()> {
+    connect::connect_plan(&core, id, wanted).map_err(say)?;
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn read_accounts(core: Shared<'_>) -> Reply<()> {
+    core.connect.read_now();
+    calendar::nudge(&core);
+    Ok(())
+}
+
+/// The pages the setup sends the user to.
+#[tauri::command]
+async fn open_page(app: AppHandle, page: String) -> Reply<()> {
+    let place = match page.as_str() {
+        "google-cloud" => "https://console.cloud.google.com/auth/clients",
+        "claude-code" => "https://code.claude.com/docs/en/setup",
+        "codex" => "https://developers.openai.com/codex/cli",
+        "claude-connectors" => "https://claude.ai/settings/connectors",
+        "chatgpt-connectors" => "https://chatgpt.com/#settings/Connectors",
+        _ => return Err("There is no such page".into()),
+    };
+    app.opener().open_url(place, None::<&str>).map_err(say)
+}
+
+#[tauri::command]
+async fn finish_setup(core: Shared<'_>) -> Reply<()> {
+    core.db.save_setting(SET_UP, "yes").map_err(say)
 }
 
 /// Gets the new version, closes the app and opens it again.
@@ -791,6 +897,9 @@ fn forget_old_token(data: &std::path::Path) {
     });
 }
 
+/// The setting that says the user went through the setup
+const SET_UP: &str = "set up";
+
 /// Passed when the computer starts the app and not the user.
 const QUIETLY: &str = "--quietly";
 
@@ -849,6 +958,13 @@ pub fn run() {
             forget_old_token(&data);
             let core = Core::new(paths::Paths::new(data, app.path().resource_dir().ok()))?;
             app.manage(core.clone());
+            // Whoever used it before there were steps to go through does not need them
+            if core.db.setting(SET_UP)?.is_empty()
+                && core.mind().is_present(&core.paths)
+                && !(core.db.folders()?.is_empty() && core.db.app_counts()?.is_empty())
+            {
+                core.db.save_setting(SET_UP, "yes")?;
+            }
 
             // Another app may already own the shortcut, which is fine
             let main_key = if cfg!(target_os = "macos") { Modifiers::SUPER } else { Modifiers::CONTROL };
@@ -900,6 +1016,14 @@ pub fn run() {
                 .await;
             });
             let handle = app.handle().clone();
+            let accounts = core.clone();
+            tauri::async_runtime::spawn(async move {
+                connect::run(&accounts, || {
+                    let _ = handle.emit("changed", ());
+                })
+                .await;
+            });
+            let handle = app.handle().clone();
             let updater = core.clone();
             tauri::async_runtime::spawn(async move {
                 update::run(&updater, || {
@@ -945,6 +1069,17 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             status,
+            connections,
+            add_google_file,
+            connect_google,
+            stop_connecting,
+            disconnect,
+            look_for_plan,
+            sign_in_plan,
+            connect_plan,
+            read_accounts,
+            finish_setup,
+            open_page,
             add_folder,
             remove_folder,
             rescan,

@@ -15,13 +15,16 @@ A private assistant that has read your files. Ask it anything about them, or let
 - As an experiment, moves the mouse for you. Turn it on under Magic Reply and say "click the search bar", "scroll down" or "type lofi in the search box". Buttons that send, pay, delete or call are only pointed at, never clicked
 - Drafts replies, mails and posts with the right details from your files, in your own style
 - Gets to know you. It writes notes about your people, projects and plans while the computer is plugged in and you are away. You can read, change and delete all of it
-- Reads your chats and mail with one button for each app, "Read my WhatsApp" and so on. It needs no password and no login, it reads what the app shows on your screen. You pick the chats, and touching the mouse pauses it. On Windows the WhatsApp app is read behind your other windows, so you can go on working
+- Reads your chats and mail with one button for each app, "Read my WhatsApp" and so on. It needs no password and no login, it reads what the app shows on your screen. One click opens the app if it is closed and reads every chat you have read yourself. You can also pick the chats. On Windows WhatsApp and Slack stay behind your other windows, so you can go on working
   - WhatsApp, Teams, Slack, Telegram, Gmail and Outlook are gone through by themselves
   - Discord, Instagram and Signal are read while you open and scroll through the chats
   - On a Mac WhatsApp and Messages are read straight from their files
 - Keeps up with new messages in WhatsApp and Slack behind your other windows on Windows, and catches up on the rest while you are away. Every app has a switch
 - Knows what is in your folders, videos and other files it cannot read included
 - Writes the replies before you ask. In the morning it says who is waiting, with the answer ready to check. One button puts it into the chat, and you press send. If only you know the answer, it asks you first
+- Reads Gmail, Google Calendar and Google Drive in one of two ways
+  - Straight from Google. Ardent asks Google itself, may only read, and no one stands in between
+  - Through the Claude or ChatGPT you pay for. Ardent starts their own program with your own sign-in and allows only tools that read. What is read goes through Anthropic or OpenAI. ChatGPT is not tested yet
 - Knows your calendar from Google, Outlook, iCloud or the Mac, so it can tell you if you are free
 - Locks everything it saved with a key that only your user account on this computer has. You can forget one chat, one app or everything
 - Tells you when a new version is out and installs it with one click
@@ -82,6 +85,7 @@ The first command tests file reading and the index. The second one asks the ques
 | Reading chats and mail | `src-tauri/src/apps` |
 | Replies that are ready | `src-tauri/src/ready.rs` |
 | Calendar | `src-tauri/src/calendar.rs` |
+| Google, Claude and ChatGPT accounts | `src-tauri/src/connect` |
 | Locking what is saved | `src-tauri/src/lock.rs` |
 | New versions | `src-tauri/src/update.rs` |
 | Notes about the user | `src-tauri/src/memory.rs` |

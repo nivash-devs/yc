@@ -2,10 +2,10 @@ use super::Window;
 use crate::apps::node::{Area, Kind, Node, View};
 use anyhow::{Result, bail};
 use image::RgbaImage;
-use std::sync::Once;
+use std::sync::{Arc, Once};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Globalization::GetUserDefaultGeoName;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -37,10 +37,12 @@ use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_CALLBACK, EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
+    DEVICE_NOTIFY_CALLBACK, EVENT_OBJECT_SHOW, EnumWindows, OBJID_WINDOW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_CLIENT, SET_WINDOW_POS_FLAGS,
     HWND_BOTTOM, SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos,
-    ShowWindow, WindowFromPoint,
+    GWL_EXSTYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WindowFromPoint,
 };
 use windows::core::{BOOL, Interface, PWSTR};
 
@@ -107,6 +109,8 @@ fn automation() -> Result<IUIAutomation> {
         if let Ok(patient) = automation.cast::<IUIAutomation2>() {
             let _ = patient.SetConnectionTimeout(2000);
             let _ = patient.SetTransactionTimeout(6000);
+            // Otherwise whatever is pressed takes the keyboard, and its window jumps in front of what the user does
+            let _ = patient.SetAutoSetFocus(false);
         }
         Ok(automation)
     }
@@ -429,9 +433,7 @@ pub fn raise(window: &Window) -> Option<Before> {
         if before.was_minimized {
             let _ = ShowWindow(handle, SW_RESTORE);
         }
-        // Windows lets an app bring something to the front after a key press, and no keyboard has this key
-        let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), ..Default::default() };
-        send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
+        allow_front();
         let _ = SetForegroundWindow(handle);
         OWN_CURSOR.store(0, Ordering::SeqCst);
         before.place = into_view(handle);
@@ -477,12 +479,141 @@ pub const READS_COVERED: bool = true;
 /// Opens a minimized window behind all others, so the user goes on with what they do.
 pub fn open_behind(window: &Window) {
     let handle = HWND(window.id as _);
-    let stay = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0);
     unsafe {
         let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(handle, Some(HWND_BOTTOM), 0, 0, 0, 0, stay);
+        let _ = SetWindowPos(handle, Some(HWND_BOTTOM), 0, 0, 0, 0, IN_PLACE);
     }
     std::thread::sleep(Duration::from_millis(700));
+}
+
+/// How strong a window is painted while it is see-through, out of 255. Nobody sees that, and no app picks it by itself.
+const FAINT: u8 = 1;
+const IN_PLACE: SET_WINDOW_POS_FLAGS = SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0);
+const VEIL: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+
+/// Keeps a window over all others without anyone seeing it, and clicks go through to what is behind it. Most apps only
+/// load older messages while their window can be seen, and this counts. Over when it is dropped, or as soon as the user
+/// goes to the window.
+pub struct Veil {
+    window: Window,
+    is_over: Arc<AtomicBool>,
+}
+
+impl Veil {
+    pub fn over(window: &Window) -> Option<Self> {
+        let handle = HWND(window.id as _);
+        unsafe {
+            let style = GetWindowLongPtrW(handle, GWL_EXSTYLE);
+            // One that is painted in its own way or stays on top would not come back as it was
+            let is_special = style & (VEIL | WS_EX_TOPMOST.0 as isize) != 0;
+            if is_special || is_in_front(window) || IsIconic(handle).as_bool() {
+                return None;
+            }
+            SetWindowLongPtrW(handle, GWL_EXSTYLE, style | VEIL);
+            let is_faint = SetLayeredWindowAttributes(handle, COLORREF(0), FAINT, LWA_ALPHA).is_ok();
+            if !is_faint || SetWindowPos(handle, Some(HWND_TOPMOST), 0, 0, 0, 0, IN_PLACE).is_err() {
+                make_solid(window);
+                return None;
+            }
+        }
+        let is_over = Arc::new(AtomicBool::new(false));
+        let (watched, stop) = (window.clone(), is_over.clone());
+        std::thread::spawn(move || {
+            /// Apps only check again if they can be seen when some window appears or moves, so they get told that one did
+            const TELL_EVERY: Duration = Duration::from_secs(2);
+            let mut told: Option<Instant> = None;
+            while !stop.load(Ordering::SeqCst) {
+                if is_in_front(&watched) {
+                    make_solid(&watched);
+                    return;
+                }
+                if told.is_none_or(|t| t.elapsed() > TELL_EVERY) {
+                    told = Some(Instant::now());
+                    unsafe { NotifyWinEvent(EVENT_OBJECT_SHOW, HWND(watched.id as _), OBJID_WINDOW.0, 0) };
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+        Some(Self { window: window.clone(), is_over })
+    }
+}
+
+impl Drop for Veil {
+    fn drop(&mut self) {
+        self.is_over.store(true, Ordering::SeqCst);
+        make_solid(&self.window);
+    }
+}
+
+/// If a window is see-through, also from before Ardent was started again.
+pub fn is_see_through(window: &Window) -> bool {
+    let handle = HWND(window.id as _);
+    let mut alpha = 255;
+    unsafe {
+        GetWindowLongPtrW(handle, GWL_EXSTYLE) & VEIL == VEIL
+            && GetLayeredWindowAttributes(handle, None, Some(&mut alpha), None).is_ok()
+            && alpha == FAINT
+    }
+}
+
+/// Makes a see-through window normal again, behind the others unless the user just went to it.
+pub fn make_solid(window: &Window) {
+    if !is_see_through(window) {
+        return;
+    }
+    let handle = HWND(window.id as _);
+    unsafe {
+        let _ = SetWindowPos(handle, Some(HWND_NOTOPMOST), 0, 0, 0, 0, IN_PLACE);
+        if !is_in_front(window) {
+            let _ = SetWindowPos(handle, Some(HWND_BOTTOM), 0, 0, 0, 0, IN_PLACE);
+        }
+        let _ = SetLayeredWindowAttributes(handle, COLORREF(0), 255, LWA_ALPHA);
+        SetWindowLongPtrW(handle, GWL_EXSTYLE, GetWindowLongPtrW(handle, GWL_EXSTYLE) & !VEIL);
+    }
+}
+
+/// Starts an app and keeps its window behind all others, so the user goes on with what they do. Gives the window once it
+/// is there.
+pub fn start_behind(start: impl FnOnce() -> bool, is_it: impl Fn(&Window) -> bool) -> Option<Window> {
+    /// The first start after an update takes long
+    const LONGEST: Duration = Duration::from_secs(40);
+    /// Many show a small window first, and then the real one
+    const SETTLES: Duration = Duration::from_secs(4);
+    let front = unsafe { GetForegroundWindow() };
+    if !start() {
+        return None;
+    }
+    let begin = Instant::now();
+    let mut there: Option<(Window, Instant)> = None;
+    while begin.elapsed() < LONGEST && there.as_ref().is_none_or(|(_, since)| since.elapsed() < SETTLES) {
+        std::thread::sleep(Duration::from_millis(60));
+        let Some(window) = windows().into_iter().find(&is_it) else { continue };
+        let handle = HWND(window.id as _);
+        let is_new = there.as_ref().is_none_or(|(w, _)| w.id != window.id);
+        let is_in_front = is_in_front(&window);
+        // Later on it only comes to the front because the user wants it there
+        if is_new && window.is_minimized {
+            open_behind(&window);
+        } else if is_new || is_in_front && idle() > begin.elapsed() {
+            unsafe {
+                let _ = SetWindowPos(handle, Some(HWND_BOTTOM), 0, 0, 0, 0, IN_PLACE);
+                if is_in_front {
+                    allow_front();
+                    let _ = SetForegroundWindow(front);
+                }
+            }
+        }
+        if is_new {
+            there = Some((window, Instant::now()));
+        }
+    }
+    there.map(|(window, _)| window)
+}
+
+/// Windows lets an app bring something to the front after a key press, and no keyboard has this key.
+fn allow_front() {
+    let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), ..Default::default() };
+    send(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }]);
 }
 
 pub fn minimize(window: &Window) {

@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from "react"
 import * as api from "./api"
-import type { Status } from "./api"
+import type { PlanId, Status } from "./api"
+import { Google, Plan, PLANS, UsedPlan, useConnections } from "./Accounts"
+import Apps from "./Apps"
 import { fileName } from "./text"
 import Name from "./Name"
 import { DownloadBar, gigabytes, useDownload } from "./Speed"
 
-type Props = { status: Status; onChange: () => void; onSkip: () => void }
+type Step = "hello" | "plan" | "account" | "chats" | "folder" | "wait"
+type Props = { status: Status; onChange: () => void }
 
-export default function Setup({ status, onChange, onSkip }: Props) {
+const NEXT: Record<Step, Step> = { hello: "plan", plan: "account", account: "chats", chats: "folder", folder: "wait", wait: "wait" }
+const BACK: Partial<Record<Step, Step>> = { plan: "hello", account: "plan", chats: "plan", folder: "chats" }
+
+/** One question after the other, while the AI downloads. Each can be skipped. */
+export default function Setup({ status, onChange }: Props) {
   const { loading, error, start } = useDownload(onChange)
   const [problem, setProblem] = useState<string | null>(null)
-  const fail = (e: unknown) => setProblem(String(e))
+  const [step, setStep] = useState<Step>(status.isSetUp ? "wait" : "hello")
+  const [plan, setPlan] = useState<PlanId | null>(null)
+  const [isConnected, setIsConnected] = useState(false)
+  const { fail } = useRef({ fail: (e: unknown) => setProblem(String(e)) }).current
   // It starts by itself, unless that could cost money
   const [metered, setMetered] = useState<boolean | null>(null)
   const begun = useRef(false)
@@ -26,57 +36,100 @@ export default function Setup({ status, onChange, onSkip }: Props) {
       () => setMetered(true),
     )
   })
-  const pick = () => api.addFolder().then(onChange, fail)
+  const go = (next: Step) => {
+    setProblem(null)
+    setStep(next)
+    if (next === "wait") api.finishSetup().then(onChange, fail)
+  }
+  const choose = (next: PlanId | null) => {
+    setPlan(next)
+    go("account")
+  }
+  const back = BACK[step]
+  // Connecting is the main thing there until it is done
+  const isOptional = step === "account" && !isConnected
 
   return (
-    <main className="setup">
-      <div className="setup-steps">
-        <h1>It reads your files, then writes your replies</h1>
-        <p className="soft">All of it happens on this computer. Your files are not uploaded.</p>
-
-        <Name name={status.name} label="What should it call you?" onChange={onChange} onError={fail} />
-
-        {!status.modelsReady ? (
-          loading ? (
-            <>
-              <div className="download-row">
-                <DownloadBar loading={loading} />
-                <button className="quiet" onClick={() => api.pauseDownload()}>
-                  Pause
-                </button>
-              </div>
-              <p className="small">
-                The AI is on its way, only once. It goes on by itself if you close Ardent and open it again.
-              </p>
-              <Folders status={status} pick={pick} />
-            </>
-          ) : metered === null ? null : (
-            <>
-              <button className="primary" onClick={() => start(status.mind)}>
-                {metered ? "Download the AI" : "Go on with the download"}
-              </button>
-              <p className="small">
-                {metered && "You seem to be on mobile data or a hotspot, so it waits for your OK. "}
-                {gigabytes(status.downloads[status.mind])} to go, only once. After that it works without internet.
-              </p>
-            </>
-          )
-        ) : (
+    <main className="setup" data-step={step}>
+      <div className="setup-steps" key={step}>
+        {step === "hello" && (
           <>
-            <h2>What should it read first?</h2>
-            <div className="choices">
-              <button onClick={pick}>
-                <strong>A folder</strong>
-                <span className="soft">Contracts, invoices, notes and pictures</span>
-              </button>
-              <button onClick={onSkip}>
-                <strong>My chats and mail</strong>
-                <span className="soft">WhatsApp, Gmail, Outlook, Slack and more</span>
-              </button>
-            </div>
-            <p className="small">You can add the other one any time.</p>
+            <h1>It reads your files, then writes your replies</h1>
+            <p className="soft">All of it happens on this computer. Your files are not uploaded.</p>
+            <Name name={status.name} label="What should it call you?" onChange={onChange} onError={fail} />
           </>
         )}
+        {step === "plan" && (
+          <>
+            <h1>Do you pay for Claude or ChatGPT?</h1>
+            <p className="soft">Then yours can read your Gmail, Google Calendar and Drive for Ardent.</p>
+            <div className="choices">
+              {(Object.keys(PLANS) as PlanId[]).map((id) => (
+                <button key={id} onClick={() => choose(id)}>
+                  <strong>{PLANS[id].name}</strong>
+                  <span className="soft">What it reads goes through {PLANS[id].maker}</span>
+                </button>
+              ))}
+              <button onClick={() => choose(null)}>
+                <strong>No, neither</strong>
+                <span className="soft">Ardent asks Google itself, which is free and has no one in between</span>
+              </button>
+            </div>
+          </>
+        )}
+        {step === "account" && <Account plan={plan} onOther={() => setPlan(null)} onConnected={setIsConnected} onError={fail} />}
+        {step === "chats" && (
+          <>
+            <h1>Which chats should it know?</h1>
+            <Apps inSetup reading={status.reading} onChange={onChange} onError={fail} />
+          </>
+        )}
+        {step === "folder" && <Folders status={status} pick={() => api.addFolder().then(onChange, fail)} />}
+        {step === "wait" && (
+          <>
+            <h1>The AI is still on its way</h1>
+            <p className="soft">Ardent opens by itself when it is here. What you connected is being read meanwhile.</p>
+          </>
+        )}
+
+        {step !== "wait" && step !== "plan" && (
+          <div className="row setup-go">
+            <button className={isOptional ? undefined : "primary"} onClick={() => go(NEXT[step])}>
+              {step === "folder" ? "Done" : isOptional ? "Skip" : "Next"}
+            </button>
+            {back && <button className="quiet" onClick={() => go(back)}>Back</button>}
+          </div>
+        )}
+        {step === "plan" && (
+          <div className="row setup-go">
+            <button className="quiet" onClick={() => go("chats")}>
+              Skip
+            </button>
+            <button className="quiet" onClick={() => go("hello")}>
+              Back
+            </button>
+          </div>
+        )}
+
+        {!modelsReady &&
+          (loading ? (
+            <div className="download-row">
+              <DownloadBar loading={loading} />
+              <button className="quiet" onClick={() => api.pauseDownload()}>
+                Pause
+              </button>
+            </div>
+          ) : (
+            metered !== null && (
+              <div className="setup-load">
+                <button onClick={() => start(mind)}>{metered ? "Download the AI" : "Go on with the download"}</button>
+                <p className="small">
+                  {metered && "You seem to be on mobile data or a hotspot, so it waits for your OK. "}
+                  {gigabytes(status.downloads[mind])} to go, only once.
+                </p>
+              </div>
+            )
+          ))}
         {(error ?? problem) && (
           <p className="error" role="alert">
             {error ?? problem}
@@ -84,8 +137,36 @@ export default function Setup({ status, onChange, onSkip }: Props) {
         )}
       </div>
 
-      <Example />
+      {step === "hello" && <Example />}
     </main>
+  )
+}
+
+type AccountProps = {
+  plan: PlanId | null
+  onOther: () => void
+  onConnected: (yes: boolean) => void
+  onError: (e: unknown) => void
+}
+
+/** Mail, calendar and documents, the way the user picked. */
+function Account({ plan, onOther, onConnected, onError }: AccountProps) {
+  const { all, load } = useConnections(onError)
+  const isDone = all !== null && (all.google.isConnected || all.plan !== null)
+  useEffect(() => onConnected(isDone), [isDone, onConnected])
+  if (!all) return null
+  const act = (work: Promise<unknown>) => work.then(load, onError)
+  return (
+    <>
+      <h1>{isDone ? "It reads them from now on" : plan ? `Read with your ${PLANS[plan].name}` : "Connect Google"}</h1>
+      {all.plan ? (
+        <UsedPlan all={all} act={act} />
+      ) : plan && !all.google.isConnected ? (
+        <Plan id={plan} act={act} onOther={onOther} onError={onError} />
+      ) : (
+        <Google all={all} act={act} onError={onError} />
+      )}
+    </>
   )
 }
 
@@ -111,24 +192,17 @@ function Example() {
 /** Reading does not need the AI, so it can start while the download runs. */
 function Folders({ status, pick }: { status: Status; pick: () => void }) {
   const { folders, progress } = status
-  if (folders.length === 0) {
-    return (
-      <>
-        <button onClick={pick}>Pick a folder to read</button>
-        <p className="small">It starts reading while this downloads.</p>
-      </>
-    )
-  }
   return (
     <>
+      <h1>Which folder should it read?</h1>
       <p className="soft">
-        {progress.reading ? `Read ${progress.done} of ${progress.total} files` : `${status.counts.files} files read`}
-        {" in "}
-        {folders.map((folder) => fileName(folder.path)).join(", ")}
+        {folders.length === 0
+          ? "Pick the one with your contracts, invoices, notes and pictures. They stay where they are."
+          : `${progress.reading ? `Read ${progress.done} of ${progress.total} files` : "It has read everything"} in ${folders
+              .map((folder) => fileName(folder.path))
+              .join(", ")}`}
       </p>
-      <button className="quiet" onClick={pick}>
-        Add another folder
-      </button>
+      <button onClick={pick}>{folders.length === 0 ? "Pick a folder" : "Add another folder"}</button>
     </>
   )
 }

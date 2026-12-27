@@ -10,6 +10,7 @@ type Note = {
   state:
     | "menu"
     | "offer"
+    | "ask"
     | "listening"
     | "reading"
     | "waking"
@@ -119,6 +120,8 @@ export default function Drawer() {
         <Morning text={note.text} />
       ) : note.state === "offer" ? (
         <Offer />
+      ) : note.state === "ask" ? (
+        <Ask note={note} />
       ) : note.state === "listening" ? (
         <Listening />
       ) : (
@@ -248,6 +251,25 @@ function Offer() {
           Download
         </button>
         <button onClick={close}>Not now</button>
+      </div>
+    </div>
+  )
+}
+
+/** Only the user knows if it is a yes. The reply is written after the click. */
+function Ask({ note }: { note: Note }) {
+  const say = (text: string) => invoke("magic_do", { task: "say", text })
+  return (
+    <div className="drawer-result">
+      <Heard text={note.heard} />
+      <h1>{note.title}</h1>
+      <p>{note.text}</p>
+      <div className="drawer-buttons">
+        <button className="main" onClick={() => say("reply yes")}>
+          Yes
+        </button>
+        <button onClick={() => say("reply no")}>No</button>
+        <button onClick={close}>Close</button>
       </div>
     </div>
   )

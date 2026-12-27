@@ -1,5 +1,6 @@
 //! The user's meetings. They come from the private link every calendar has, from a file, or on a Mac from its own
 //! calendar. Only the days around now are kept.
+use crate::connect;
 use crate::core::Core;
 use crate::db::Db;
 use crate::search::words;
@@ -27,7 +28,7 @@ pub struct Event {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Calendar {
     pub name: String,
-    /// A link, a file or `mac`
+    /// A link, a file, `mac` or one of the accounts in `connect`
     pub place: String,
     #[serde(default)]
     pub error: String,
@@ -273,7 +274,7 @@ pub async fn refresh(core: &Core) -> Result<bool> {
     let mut calendars = core.db.calendars()?;
     let before = (calendars.clone(), core.db.events(from, to)?);
     let mut all = Vec::new();
-    for calendar in &mut calendars {
+    for calendar in calendars.iter_mut().filter(|c| c.place != connect::PLAN) {
         match events_of(core, &calendar.place, from, to).await {
             Ok((name, events)) => {
                 if calendar.name.is_empty() {
@@ -294,6 +295,9 @@ async fn events_of(core: &Core, place: &str, from: i64, to: i64) -> Result<(Stri
     if place == MAC {
         let file = mac_file().context("Your Mac doesn't let me read its calendar yet")?;
         return Ok(("Mac calendar".into(), read_mac(&file, &core.paths.data, from, to)?));
+    }
+    if place == connect::GOOGLE {
+        return Ok(("Google Calendar".into(), connect::events(core, from, to).await?));
     }
     let file = if place.starts_with("https://") { download(place).await? } else { std::fs::read_to_string(place)? };
     read(&file, from, to)
@@ -342,8 +346,45 @@ pub async fn run(core: &Core, changed: impl Fn()) {
         if core.db.calendars().is_ok_and(|c| !c.is_empty()) && refresh(core).await.unwrap_or(false) {
             changed();
         }
-        tokio::time::sleep(std::time::Duration::from_secs(15 * 60)).await;
+        let pause = std::time::Duration::from_secs(15 * 60);
+        let _ = tokio::time::timeout(pause, core.connect.calendar_wake.notified()).await;
     }
+}
+
+/// Reads the calendars again right away.
+pub fn nudge(core: &Core) {
+    core.connect.calendar_wake.notify_one();
+}
+
+/// A calendar that comes with an account.
+pub fn add_account(db: &Db, place: &str, name: &str) -> Result<()> {
+    let mut calendars = db.calendars()?;
+    calendars.retain(|c| c.place != place);
+    calendars.push(Calendar { name: name.into(), place: place.into(), error: String::new() });
+    db.save_calendars(&calendars)
+}
+
+/// From times like "2026-12-28T10:00:00+05:30", or only the day if it takes all of it.
+pub fn event(start: &str, end: &str, title: &str, place: &str) -> Option<Event> {
+    let at = |text: &str| match NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        Ok(day) => Some(Local.from_local_datetime(&day.and_time(NaiveTime::MIN)).earliest()?.timestamp_millis()),
+        Err(_) => DateTime::parse_from_rfc3339(text).ok().map(|t| t.timestamp_millis()),
+    };
+    let (all_day, start) = (start.len() == 10, at(start)?);
+    let end = at(end).filter(|end| *end >= start).unwrap_or(start + if all_day { 24 * HOUR } else { 0 });
+    let title = if title.trim().is_empty() { "Busy" } else { title.trim() };
+    Some(Event { start, end, all_day, title: title.into(), place: place.trim().into() })
+}
+
+/// Nothing for meetings that were called off or that the user said no to.
+pub fn from_google(value: &serde_json::Value) -> Option<Event> {
+    let is_no = |a: &serde_json::Value| a["self"] == true && a["responseStatus"] == "declined";
+    if value["status"] == "cancelled" || value["attendees"].as_array().into_iter().flatten().any(is_no) {
+        return None;
+    }
+    let at = |name: &str| value[name]["dateTime"].as_str().or(value[name]["date"].as_str()).unwrap_or_default();
+    let text = |name: &str| value[name].as_str().unwrap_or_default();
+    event(at("start"), at("end"), text("summary"), text("location"))
 }
 
 impl Db {
@@ -360,6 +401,11 @@ impl Db {
         calendars.retain(|c| c.place != place);
         self.lock().execute("DELETE FROM events WHERE calendar = ?1", [place])?;
         self.save_calendars(&calendars)
+    }
+
+    /// What another reader found, in place of what this calendar had.
+    pub fn keep_events(&self, place: &str, events: Vec<Event>) -> Result<()> {
+        self.save_events(&[(place.to_string(), events)], &self.calendars()?)
     }
 
     fn save_events(&self, all: &[(String, Vec<Event>)], calendars: &[Calendar]) -> Result<()> {

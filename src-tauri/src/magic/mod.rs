@@ -7,7 +7,7 @@ mod monitors;
 mod cards;
 mod cursor;
 pub mod news;
-mod open;
+pub mod open;
 pub mod orders;
 mod page;
 mod plan;
@@ -165,7 +165,7 @@ enum Task {
 /// What the drawer shows.
 #[derive(Serialize, Clone, Default)]
 struct Note {
-    /// menu, offer, listening, reading, waking, writing, done, problem, result or closed
+    /// menu, offer, ask, listening, reading, waking, writing, done, problem, result or closed
     state: &'static str,
     /// Over a result
     title: &'static str,
@@ -299,7 +299,7 @@ fn tapped(app: &AppHandle) {
     if !is_on(&core) || magic.running.load(Ordering::SeqCst) {
         return;
     }
-    if ["menu", "result", "offer", "morning"].contains(&state(app)) {
+    if ["menu", "result", "offer", "ask", "morning"].contains(&state(app)) {
         return close(app);
     }
     magic.target.store(desktop::front(), Ordering::SeqCst);
@@ -521,7 +521,7 @@ fn start(app: &AppHandle, task: Task) {
             Some(Ok(note)) => {
                 let heard = magic.heard.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 remember(&magic, if heard.is_empty() { said } else { heard }, &note);
-                let stays = ["result", "offer"].contains(&note.state);
+                let stays = ["result", "offer", "ask"].contains(&note.state);
                 show(&app, note);
                 if !stays {
                     hide_later(&app, Duration::from_secs(6));
@@ -545,7 +545,7 @@ fn start(app: &AppHandle, task: Task) {
 
 fn remember(magic: &Magic, said: String, note: &Note) {
     const MOST: usize = 3;
-    if said.is_empty() || note.state == "offer" {
+    if said.is_empty() || ["offer", "ask"].contains(&note.state) {
         return;
     }
     let written = Some(note.written.clone()).filter(|w| !w.is_empty());
@@ -600,7 +600,7 @@ fn show(app: &AppHandle, mut note: Note) -> u64 {
     *magic.state.lock().unwrap_or_else(|e| e.into_inner()) = note.state;
     if let Some(panel) = panel(app) {
         // Clicks go through it while there is nothing to click
-        let has_clicks = ["menu", "result", "offer", "morning"].contains(&note.state) || !note.parts.is_empty();
+        let has_clicks = ["menu", "result", "offer", "ask", "morning"].contains(&note.state) || !note.parts.is_empty();
         let _ = panel.set_ignore_cursor_events(!has_clicks);
         if note.state != "closed" {
             desktop::show(&panel);
@@ -718,6 +718,10 @@ async fn follow(app: &AppHandle, core: &Arc<Core>, orders: Vec<String>) -> Resul
         let before = desktop::front();
         let done = step(app, core, &order, &known).await;
         let (state, result) = match done {
+            Ok(note) if note.state == "ask" => {
+                has_failed = true;
+                ("failed", ONLY_YOU.to_string())
+            }
             Ok(note) if note.state == "result" => {
                 known.push_str(&format!("{}\n", note.text));
                 let part = Note { steps: Vec::new(), parts: Vec::new(), heard: String::new(), ..note };
@@ -773,6 +777,15 @@ async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Res
         && let Some(order) = orders::change_of_text(said)
     {
         return change(app, core, Some(&order), Some(last)).await;
+    }
+    // "Find my latest pdf" names a file, and nothing has to be written for that
+    if let Some((_, found)) = crate::found::answer(&core.db, said)? {
+        let first = found.first().filter(|f| crate::connect::is_on_disk(&f.path) && crate::found::wants_open(said));
+        let Some(file) = first else { return answer(app, core, said).await };
+        let (name, path) = (file.name.clone(), file.path.clone());
+        let thing = open::Thing { name: name.clone(), place: open::Place::File(path.into()) };
+        tokio::task::spawn_blocking(move || open::open(&[thing], None)).await??;
+        return Ok(Note { state: "done", text: format!("Opened {name}"), ..Default::default() });
     }
     let before = past(app);
     let before: Vec<(&str, &str)> = before.iter().map(|p| (p.said.as_str(), p.answer.as_str())).collect();
@@ -1030,7 +1043,7 @@ async fn to_open(app: &AppHandle, core: &Core, what: &str, is_sure: bool) -> Res
     let mut places: Vec<std::path::PathBuf> =
         known.into_iter().chain([paths.video_dir(), paths.audio_dir()]).flatten().collect();
     places.extend(core.db.folders()?);
-    let files = core.db.stamps()?.into_keys().filter(|p| !p.starts_with(messages::PREFIX)).map(Into::into).collect();
+    let files = core.db.stamps()?.into_keys().map(Into::into).collect();
     let said = what.to_string();
     let mut found = tokio::task::spawn_blocking(move || open::meant(&said, &open::all(places, files))).await?;
     // No file has that name, but one can be about it
@@ -1039,7 +1052,7 @@ async fn to_open(app: &AppHandle, core: &Core, what: &str, is_sure: bool) -> Res
         let hits = crate::search::find(core, what).await.unwrap_or_default();
         let is_about = |hit: &&crate::db::Hit| {
             let there = words(&format!("{} {}", hit.name, hit.text));
-            !hit.path.starts_with(messages::PREFIX) && asked.iter().all(|w| there.contains(w))
+            crate::connect::is_on_disk(&hit.path) && asked.iter().all(|w| there.contains(w))
         };
         found.extend(
             hits.iter()
@@ -1204,14 +1217,17 @@ pub async fn sum_up_chats(core: &Core, found: &recap::Answer, mut on_cards: impl
 }
 
 async fn ask_mails(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
-    let inbox = read_inbox(app, 6000).await?;
+    let inbox = read_inbox(app, core, 6000).await?;
     wake_up(app, core, "Looking at your inbox").await?;
     tell(app, core, "Emails", &news::find_mail(&inbox, question), 260).await
 }
 
-/// The text of the inbox in the browser, so no password is needed.
-async fn read_inbox(app: &AppHandle, most: usize) -> Result<String> {
+/// The newest mails from the account, or the text of the inbox in the browser, so no password is needed.
+async fn read_inbox(app: &AppHandle, core: &Core, most: usize) -> Result<String> {
     say(app, "reading", "Looking at your inbox");
+    if crate::connect::has_mail(&core.db) && core.db.app_counts()?.iter().any(|c| c.app == "Gmail") {
+        return crate::connect::inbox(&core.db, most);
+    }
     let is_inbox = |title: &str| {
         let title = title.to_lowercase();
         title.starts_with("inbox") && title.contains("gmail") || title.contains("outlook") && title.starts_with("mail")
@@ -1233,7 +1249,7 @@ async fn read_inbox(app: &AppHandle, most: usize) -> Result<String> {
 
 /// The newest mails.
 async fn mails(app: &AppHandle, core: &Core) -> Result<Note> {
-    let inbox = read_inbox(app, 3200).await?;
+    let inbox = read_inbox(app, core, 3200).await?;
     wake_up(app, core, "Looking at your inbox").await?;
     let mut note = Note { state: "result", title: "Emails", ..Default::default() };
     core.engine
@@ -1274,7 +1290,20 @@ async fn write(app: &AppHandle, core: &Arc<Core>) -> Result<Note> {
     };
     wake_up(app, core, "Reading the message").await?;
     let found = || say(app, "writing", "Writing");
-    let (reply, sources) = reply_in(core, &place, place.selected.trim(), found).await?;
+    let notes = place.selected.trim();
+    if notes.is_empty() && !place.said.is_empty() {
+        found();
+        let (reply, sources) = next_message(core, &place.said, "").await?;
+        if crate::ready::asks(&reply) == Some("yes") {
+            let asked = talk::unanswered(&place.said).last().map(|s| chat::cut(s.text.trim(), 200).to_string());
+            return Ok(Note { state: "ask", title: "Yes or no?", text: asked.unwrap_or_default(), ..Default::default() });
+        }
+        if news::is_only_gaps(&reply) {
+            bail!(ONLY_YOU);
+        }
+        return paste(app, place, reply, false, before, sources).await;
+    }
+    let (reply, sources) = reply_in(core, &place, notes, found).await?;
     paste(app, place, reply, false, before, sources).await
 }
 
@@ -1432,7 +1461,9 @@ const MOST_PAGES: usize = 12;
 /// A question goes to the files, like in the main window.
 async fn answer(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
     say(app, "reading", "Looking in your files");
-    wake_up(app, core, "Looking in your files").await?;
+    if crate::found::answer(&core.db, question)?.is_none() {
+        wake_up(app, core, "Looking in your files").await?;
+    }
     let today = chrono::Local::now().format("%A, %-d %B %Y").to_string();
     let prepared = chat::prepare(core, &[], question, &today).await?;
     let mut note = Note { state: "result", title: "Answer", ..Default::default() };
@@ -1464,7 +1495,7 @@ async fn answer(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
     }
     for hit in asked_for.iter().chain(chat::named_sources(&whole, &prepared.sources)) {
         let page = Shown { name: hit.name.clone(), path: hit.path.clone(), page: hit.page };
-        if !hit.path.starts_with(crate::messages::PREFIX) && !note.pages.contains(&page) && note.pages.len() < MOST_PAGES {
+        if crate::connect::is_on_disk(&hit.path) && !note.pages.contains(&page) && note.pages.len() < MOST_PAGES {
             note.pages.push(page);
         }
     }
@@ -1595,8 +1626,19 @@ async fn is_in_files(core: &Core, question: &str) -> bool {
     })
 }
 
-/// The user's next message in an open chat, from the last few messages in it.
+const ONLY_YOU: &str = "Only you know that one. Tell me what to say, like \"yes, but at 5\"";
+
+/// The user's next message in an open chat, if it says something.
 async fn chat_reply(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(String, Vec<String>)> {
+    let (written, sources) = next_message(core, said, notes).await?;
+    if news::is_only_gaps(&written) {
+        bail!(ONLY_YOU);
+    }
+    Ok((written, sources))
+}
+
+/// The user's next message in an open chat, from the last few messages in it. Only gaps if nobody but the user knows.
+async fn next_message(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(String, Vec<String>)> {
     let day = |s: &Said| if s.time > 0 { crate::calendar::dated(&s.text, s.time) } else { s.text.clone() };
     let newest: Vec<String> = talk::unanswered(said).iter().map(day).collect();
     if newest.is_empty() && notes.is_empty() {
@@ -1613,10 +1655,10 @@ async fn chat_reply(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(Str
     let mut written = String::new();
     core.engine.generate(&news::chat_reply(said, notes), 200, None, |text| written.push_str(text)).await?;
     let written = written.trim().trim_start_matches("You:").trim();
-    let written = if notes.is_empty() { news::with_fitting_gaps(written, &newest) } else { written.to_string() };
-    if news::is_only_gaps(&written) {
-        bail!("Only you know that one. Tell me what to say, like \"yes, but at 5\"");
-    }
+    let written = match notes.is_empty() {
+        true => news::without_guesses(&news::with_fitting_gaps(written, &newest)),
+        false => written.to_string(),
+    };
     Ok((written, Vec::new()))
 }
 
@@ -1627,7 +1669,8 @@ pub async fn answer_chat(
     messages: Vec<messages::Message>,
     notes: &str,
 ) -> Result<(String, Vec<String>)> {
-    chat_reply(core, &talk::from_app(direct, messages), notes).await
+    // One that only has gaps turns into a question to the user
+    next_message(core, &talk::from_app(direct, messages), notes).await
 }
 
 /// The reply to a mail that is not open.
@@ -1985,6 +2028,10 @@ mod tests {
                 ("Them: k ill be there at 6\nThem: ty for waiting", ""),
                 ("Them: idk what to get mom for her bday\nThem: any idea", ""),
                 ("Them: kal aa raha hai kya", ""),
+                ("Them: yo u on?", ""),
+                ("Them: join call", ""),
+                ("Them: did you finish the homework", ""),
+                ("Them: can i borrow your cycle tmrw", ""),
                 ("Them: wyd", ""),
                 ("Them: ravi wanted to play\nThem: yes!! what time sunday and do i bring the bat", ""),
                 ("Them: hey what is the monthly rent for ur indiranagar office", ""),
@@ -1995,8 +2042,13 @@ mod tests {
                 ("Them: party on saturday, u in?", "Tell them yes, but I'll be late."),
             ] {
                 let start = std::time::Instant::now();
-                let written = chat_reply(&core, &said(chat), notes).await.unwrap().0;
+                let written = next_message(&core, &said(chat), notes).await.unwrap().0;
                 println!("### {} | {notes}\n{:.1?} {written}", chat.replace('\n', " / "), start.elapsed());
+                if notes.is_empty() && crate::ready::asks(&written) == Some("yes") {
+                    for answer in ["reply yes", "reply no"] {
+                        println!("  {answer}: {}", next_message(&core, &said(chat), answer).await.unwrap().0);
+                    }
+                }
             }
             let recent = crate::messages::Recent::made_up;
             let group = "Them: Tara the bus leaves at 6:40 not 7\nThem: Dev whyyy\nYou: ok ill tell the others\n\

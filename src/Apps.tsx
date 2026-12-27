@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from "react"
 import * as api from "./api"
 import type { AppState, Known, Pick, Reading } from "./api"
+import Accounts, { useConnections } from "./Accounts"
 import Calendars from "./Calendars"
 import Permissions from "./Permissions"
 import { Bar } from "./Sidebar"
 
-type Props = { reading: Reading; onChange: () => void; onError: (error: unknown) => void }
+type Props = { inSetup?: boolean; reading: Reading; onChange: () => void; onError: (error: unknown) => void }
 
 const some = (count: number, thing: string) => `${count.toLocaleString()} ${thing}${count === 1 ? "" : "s"}`
 
 /** "Read my WhatsApp" and the like, with a switch for each app. */
-export default function Apps({ reading, onChange, onError }: Props) {
+export default function Apps({ inSetup, reading, onChange, onError }: Props) {
   const [apps, setApps] = useState<AppState[]>([])
   const [known, setKnown] = useState<Known[]>([])
+  const accounts = useConnections(onError)
   const [picking, setPicking] = useState<{ app: AppState; chats: Pick[] } | null>(null)
 
   const load = useCallback(
@@ -32,29 +34,38 @@ export default function Apps({ reading, onChange, onError }: Props) {
   const act = (work: Promise<unknown>) => work.then(load, onError).then(onChange)
   const busy = ["looking", "reading", "paused"].includes(reading.state)
 
-  const read = async (app: AppState) => {
+  const read = async (app: AppState, choose = false) => {
     // Only a chat app that goes through its chats by itself has something to pick
     if (app.needs) return act(api.askPermission(app.needs))
     if (!app.opens || app.isMail) return act(api.readApp(app.name, [], [], false))
     try {
       const chats = await api.appChats(app.name)
-      setPicking({ app, chats })
+      if (choose) return setPicking({ app, chats })
+      const [never, open] = [chats.filter((c) => c.never), chats.filter((c) => !c.never)]
+      act(api.readApp(app.name, open.map((c) => c.key), never.map((c) => c.key), false))
     } catch (error) {
       onError(error)
     }
   }
 
+  // Mails from the account make reading the page in the browser needless
+  const hasMail = accounts.all?.plan?.has.mail || (accounts.all?.google.isConnected && accounts.all.google.has.mail)
+  const shown = apps.filter((app) =>
+    inSetup ? !app.isMail && (app.isOpen || app.fromFiles || app.isInstalled || app.read > 0) : !(hasMail && app.name === "Gmail"),
+  )
+
   return (
-    <div className="panel">
-      <h1>Your chats and mail</h1>
+    <div className={inSetup ? "in-setup" : "panel"}>
+      {!inSetup && <h1>Your chats and mail</h1>}
       <p className="soft">
-        Open an app, press the button, and it reads your messages from the window. It never sends anything, and what it
-        reads is stored locked on this computer.
+        Press a button and it reads your chats from the app. It leaves unread chats alone, never sends anything, and
+        stores what it reads locked on this computer.
       </p>
 
       <Permissions only={["windows", "disk"]} onError={onError} />
       <Now reading={reading} staysBehind={apps.some((a) => a.name === reading.app && a.staysBehind)} onStop={() => act(api.stopReading())} />
 
+      {!inSetup && !picking && accounts.all && <Accounts all={accounts.all} load={accounts.load} onError={onError} />}
       {picking ? (
         <Picker
           app={picking.app}
@@ -67,7 +78,7 @@ export default function Apps({ reading, onChange, onError }: Props) {
         />
       ) : (
         <ul className="apps">
-          {apps.map((app) => (
+          {shown.map((app) => (
             <li key={app.name}>
               <div>
                 <h2>
@@ -87,10 +98,17 @@ export default function Apps({ reading, onChange, onError }: Props) {
                   Keep up to date
                 </label>
               )}
-              {app.isOpen || app.fromFiles || app.needs ? (
-                <button disabled={busy} onClick={() => read(app)}>
-                  {app.read > 0 ? "Read again" : `Read my ${app.name}`}
-                </button>
+              {app.isOpen || app.fromFiles || app.needs || (app.isInstalled && app.opens && !app.isMail) ? (
+                <>
+                  {app.opens && !app.isMail && !app.needs && (
+                    <button className="quiet" disabled={busy} onClick={() => read(app, true)}>
+                      Choose chats
+                    </button>
+                  )}
+                  <button disabled={busy} onClick={() => read(app)}>
+                    {app.read > 0 ? "Read again" : `Read my ${app.name}`}
+                  </button>
+                </>
               ) : (
                 <button onClick={() => act(api.openApp(app.name))}>Open {app.name}</button>
               )}
@@ -99,8 +117,8 @@ export default function Apps({ reading, onChange, onError }: Props) {
         </ul>
       )}
 
-      {!picking && <Calendars onError={onError} />}
-      {!picking && known.length > 0 && <Stored known={known} act={act} />}
+      {!picking && !inSetup && <Calendars onError={onError} />}
+      {!picking && !inSetup && known.length > 0 && <Stored known={known} act={act} />}
     </div>
   )
 }
@@ -110,7 +128,7 @@ function about(app: AppState) {
     app.messages > 0 ? `${some(app.messages, "message")} from ${some(app.chats, app.isMail ? "mail" : "chat")}` : ""
   if (has) return has
   if (app.fromFiles) return "Read straight from this computer"
-  if (!app.isOpen) return "Not open yet"
+  if (!app.isOpen) return app.isInstalled && app.opens && !app.isMail ? "I open it for you" : "Not open yet"
   return app.opens ? "Open and ready" : "It saves the chats you open and scroll through yourself"
 }
 
@@ -248,7 +266,7 @@ function Picker({ app, chats, onRead, onCancel }: PickerProps) {
         {app.fromFiles
           ? `It reads them straight from this computer, so nothing gets marked as read.`
           : app.staysBehind
-            ? `It reads behind your other windows, so you can go on working. If that doesn't work, ${app.name} comes to the front once you leave the mouse alone.`
+            ? `${app.name} stays behind your other windows, so you can go on working. If that doesn't work, it comes to the front once you leave the mouse alone.`
             : `${app.name} comes to the front and the mouse moves by itself. It stops if it can't read the first three. Touch the mouse and it stops at once.`}
       </p>
     </section>

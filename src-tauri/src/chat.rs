@@ -153,6 +153,9 @@ pub async fn prepare(core: &Core, history: &[Turn], message: &str, today: &str) 
     if let Some((text, sources)) = pictures::answer(core, &last, message).await? {
         return Ok(Prepared { sources, ready: Some(text), ..Prepared::default() });
     }
+    if let Some((text, sources)) = crate::found::answer(&core.db, message)? {
+        return Ok(Prepared { sources, ready: Some(text), ..Prepared::default() });
+    }
     if let Some(last) = history.last().filter(|t| changes_text(message) && !t.answer.trim().is_empty()) {
         return rewrite(core, last, message);
     }

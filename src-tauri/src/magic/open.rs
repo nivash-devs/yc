@@ -576,6 +576,16 @@ pub fn open(things: &[Thing], monitor: Option<&Monitor>) -> Result<bool> {
     Ok(is_there)
 }
 
+/// The app with exactly this name among those that are installed. "Microsoft Teams" is Teams.
+pub fn installed(name: &str, apps: &[Thing]) -> Option<Thing> {
+    let bare = |text: &str| text.to_lowercase().replace("microsoft ", "").replace(" desktop", "");
+    apps.iter().find(|t| bare(&t.name) == bare(name)).cloned()
+}
+
+pub fn programs() -> Vec<Thing> {
+    system::apps()
+}
+
 /// The name without its ending.
 pub fn short_name(thing: &Thing) -> String {
     match &thing.place {
@@ -589,6 +599,17 @@ pub fn short_name(thing: &Thing) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_app_itself_is_installed() {
+        let app = |name: &str| Thing { name: name.into(), place: Place::App(name.into()) };
+        let apps = [app("Slack Helper"), app("Microsoft Teams"), app("Slack"), app("Telegram Desktop")];
+        let found = |name: &str| installed(name, &apps).map(|t| t.name);
+        assert_eq!(found("Slack").as_deref(), Some("Slack"));
+        assert_eq!(found("Teams").as_deref(), Some("Microsoft Teams"));
+        assert_eq!(found("Telegram").as_deref(), Some("Telegram Desktop"));
+        assert_eq!(found("Signal"), None);
+    }
 
     #[test]
     #[cfg(windows)]

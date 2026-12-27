@@ -1,4 +1,5 @@
 use crate::apps::reader::Reader;
+use crate::connect::Connect;
 use crate::db::{CRASHED, Db};
 use crate::engine::{Engine, State};
 use crate::extract;
@@ -21,6 +22,8 @@ pub struct Core {
     pub engine: Engine,
     pub learner: Learner,
     pub reader: Reader,
+    /// Accounts that mails, meetings and documents come from
+    pub connect: Connect,
     /// The model that writes
     mind: Mutex<&'static Mind>,
     progress: Mutex<Progress>,
@@ -82,6 +85,9 @@ impl Core {
         if let Err(error) = db.drop_doubles() {
             eprintln!("Doubled messages stay: {error:#}");
         }
+        if let Err(error) = db.drop_strays() {
+            eprintln!("Messages in the wrong chat stay: {error:#}");
+        }
         let mind = Mind::chosen(&db.setting("mind")?, &paths);
         Ok(Arc::new(Self {
             db,
@@ -90,6 +96,7 @@ impl Core {
             paths,
             learner: Learner::default(),
             reader: Reader::default(),
+            connect: Connect::default(),
             progress: Mutex::default(),
             generation: AtomicU64::new(0),
             wake: Notify::new(),

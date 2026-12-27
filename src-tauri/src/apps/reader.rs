@@ -5,6 +5,7 @@ use super::node::{Area, Kind, View, bare, is_same_title};
 use super::system::{self, Window};
 use super::{App, Entry, List, Open, Way, app_of, by_name, list, mail, marked, open_chat};
 use crate::core::Core;
+use crate::magic::open;
 use crate::db::Db;
 use crate::messages::{Kept, Known, Talk};
 use anyhow::{Context, Result, bail};
@@ -57,6 +58,8 @@ pub struct AppState {
     from_files: bool,
     /// Read behind other windows, while the user goes on working
     stays_behind: bool,
+    /// It can be opened by itself when the user wants it read
+    is_installed: bool,
     on: bool,
     read: i64,
     chats: i64,
@@ -110,6 +113,8 @@ struct Job {
     asked: bool,
     /// The user said it may open unread chats too, although that marks them as read
     unread_too: bool,
+    /// Older messages did not load behind other windows, so the rest is read in front
+    in_front: bool,
 }
 
 impl Job {
@@ -119,6 +124,7 @@ impl Job {
             wanted,
             asked,
             unread_too: false,
+            in_front: false,
             done: 0,
             messages: 0,
             unread: Vec::new(),
@@ -178,6 +184,10 @@ pub trait Desk {
     fn is_behind(&self) -> bool {
         false
     }
+    /// If the window shows what is really there. Most apps stop painting messages while nobody can see them.
+    fn is_fresh(&self, _: &Window) -> bool {
+        true
+    }
     /// If a window may come to the front now, after it did not work behind the others.
     fn may_raise(&self) -> bool {
         true
@@ -197,6 +207,8 @@ struct RealDesk {
     front: Cell<Option<isize>>,
     /// The window that is used behind the others, and if it was minimized
     behind: RefCell<Option<(Window, bool)>>,
+    /// Lets that window load older messages although nobody sees it
+    veil: RefCell<Option<system::Veil>>,
     /// The user just pressed a button for this and waits for it
     is_asked: bool,
     /// The user asked for these chats, so they may change in front of them
@@ -279,15 +291,20 @@ impl Desk for RealDesk {
     fn stay_behind(&self, window: &Window) -> bool {
         let is_away = system::idle() > AWAY;
         // Nobody wants the chats to change while they look at them
-        let is_in_use = system::is_seen(window) || window.is_minimized;
+        let is_in_use = !system::is_locked() && (system::is_seen(window) || window.is_minimized);
         let is_rude = is_in_use && !is_away && !self.is_wanted;
-        // Whoever asks for chats wants all of them, back to the first message
-        let is_enough = !self.is_wanted || loads_behind(window);
-        if !system::READS_COVERED || self.needs_mouse || system::is_locked() || is_rude || !is_enough {
+        if !system::READS_COVERED || self.needs_mouse || !works_now(window) || is_rude {
             return false;
         }
         if window.is_minimized {
             system::open_behind(window);
+        }
+        if !self.is_fresh(window) {
+            let veil = system::Veil::over(window);
+            if veil.is_none() {
+                return false;
+            }
+            *self.veil.borrow_mut() = veil;
         }
         *self.behind.borrow_mut() = Some((window.clone(), window.is_minimized));
         true
@@ -295,6 +312,10 @@ impl Desk for RealDesk {
 
     fn is_behind(&self) -> bool {
         self.behind.borrow().is_some()
+    }
+
+    fn is_fresh(&self, window: &Window) -> bool {
+        !system::READS_COVERED || loads_behind(window) || system::is_seen(window)
     }
 
     fn may_raise(&self) -> bool {
@@ -310,6 +331,7 @@ impl Desk for RealDesk {
     }
 
     fn put_back(&self, window: &Window) {
+        self.veil.borrow_mut().take();
         if let Some((window, was_minimized)) = self.behind.borrow_mut().take() {
             if was_minimized && !system::is_in_front(&window) {
                 system::minimize(&window);
@@ -325,7 +347,7 @@ impl Desk for RealDesk {
         const NOW: Duration = Duration::from_secs(3);
         if let Some((window, _)) = &*self.behind.borrow() {
             // Whatever they do in another window is no reason to stop
-            return system::is_locked() || system::is_in_front(window) && system::idle() < NOW;
+            return !works_now(window) || system::is_in_front(window) && system::idle() < NOW;
         }
         if self.is_asked { system::mouse_was_taken() } else { system::user_is_back() }
     }
@@ -347,9 +369,14 @@ enum End {
     Deep(Vec<String>),
 }
 
-/// Most apps only load older messages while someone could see them. WhatsApp for Windows always does.
+/// WhatsApp for Windows always loads older messages. Others can stop while nobody could see them.
 fn loads_behind(window: &Window) -> bool {
     window.program.eq_ignore_ascii_case("WhatsApp.Root.exe")
+}
+
+/// While the screen is locked, most apps stop loading and would show old messages. They are read once it is unlocked.
+fn works_now(window: &Window) -> bool {
+    loads_behind(window) || !system::is_locked()
 }
 
 /// Follows a pass while it goes on.
@@ -369,6 +396,11 @@ trait Follow {
     }
 }
 
+/// If an app says that older messages are still on their way.
+fn is_loading(view: &View) -> bool {
+    view.0.iter().any(|n| n.class.contains("list__loading"))
+}
+
 /// Goes down the list once and opens every chat that is wanted.
 fn read_chats(desk: &dyn Desk, db: &Db, app: &App, wanted: Vec<String>, follow: &mut dyn Follow) -> Result<End> {
     let window = desk.window(app).with_context(|| format!("Open {} first", app.name))?;
@@ -385,8 +417,6 @@ fn read_chats(desk: &dyn Desk, db: &Db, app: &App, wanted: Vec<String>, follow: 
         desk.put_back(&window);
         match end? {
             End::Stuck(left) | End::Deep(left) if desk.may_raise() => wanted = left,
-            // It is lined up again as long as the newest message that was read is not the newest there is
-            End::Deep(left) => return Ok(End::Left(left)),
             end => return Ok(end),
         }
     }
@@ -556,7 +586,8 @@ fn pass(
                 }
             }
             let found = if came == Came::Chat {
-                if entry.unread {
+                // Slack opens a chat where it was left, and what is newer than that would be missed
+                if entry.unread || app.name == "Slack" {
                     go_to_end(desk, app, window)?;
                 }
                 let found = read_open(desk, db, app, window, entry.quiet, shown, follow)?;
@@ -866,6 +897,11 @@ fn wait_for(
         // Two chats can share a title, then it has to show something else than before the click
         let ends = |o: &Open| o.messages.last().map(|m| (m.time, m.text.clone()));
         let is_old = before.is_some_and(|b| b.talk.title == open.talk.title && ends(b) == ends(&open));
+        // Slack can show the new name over the old messages for as long as nobody sees its window. They would be saved
+        // as if someone else had written them.
+        if is_other && before.is_some_and(|b| is_left_over(&open.messages, &b.messages)) {
+            continue;
+        }
         // Some lists shorten the name. A chat that was not open before the click is the right one too.
         let is_new = turn > SOON && is_other;
         if !(is_named && (!is_old || turn > SOON) || is_new) {
@@ -880,6 +916,11 @@ fn wait_for(
         }
     }
     Ok(came)
+}
+
+/// If these are nothing but messages of the chat that was open before.
+fn is_left_over(shown: &[crate::messages::Message], before: &[crate::messages::Message]) -> bool {
+    !shown.is_empty() && shown.iter().all(|m| before.iter().any(|b| (b.time, &b.text) == (m.time, &m.text)))
 }
 
 /// What reading a chat gave.
@@ -903,6 +944,9 @@ fn read_open(
 ) -> Result<Option<Read>> {
     /// Photos are only there while they are in sight, so for the newest ones it goes slower
     const MOST_STEPS: usize = 24;
+    const PATIENCE: u64 = 14;
+    /// Without a paid plan Slack hides what is older, and looks as if it still loads
+    const SLACK_KEEPS: i64 = 89 * DAY;
     const RECENT: i64 = 14 * DAY;
     let mut new = 0;
     let mut newest = 0;
@@ -913,6 +957,7 @@ fn read_open(
     let mut first: Option<(i64, usize)> = None;
     let now = chrono::Utc::now().timestamp_millis();
     let mut talk: Option<Talk> = None;
+    let today = now;
     let mut seen = 0;
     for _ in 0..MOST_SCROLLS + MOST_STEPS {
         let view = desk.look(window)?;
@@ -954,18 +999,24 @@ fn read_open(
                 break;
             }
             let now = (oldest, open.messages.len());
-            if first == Some(now) {
+            // Far up an app forgets what is below, so only something older counts
+            let is_older = first.is_none_or(|f| oldest < f.0 || oldest == f.0 && now.1 > f.1);
+            if !is_older {
                 stuck += 1;
-                // Nothing older comes, so this is where the chat starts
-                if stuck > 3 {
-                    is_whole = loads;
+                // Nothing older comes, so this is where the chat starts. Behind other windows an app takes its time, and
+                // as long as it says that more is on its way it is worth the wait.
+                if stuck > if desk.is_behind() && is_loading(&view) && oldest > today - SLACK_KEEPS { PATIENCE } else { 3 } {
+                    // Slack shows when there is more, so without that this is where the chat starts
+                    is_whole = loads || app.name == "Slack" && (!is_loading(&view) || oldest <= today - SLACK_KEEPS);
                     break;
                 }
             } else {
                 loads |= first.is_some_and(|f| now.0 < f.0);
                 stuck = 0;
             }
-            first = Some(now);
+            if is_older {
+                first = Some(now);
+            }
             // Apps empty what is far away, so it goes on where the oldest message can still be seen after it
             ((open.area.top - open.top + height * 3 / 4) / 100).clamp(3, 30)
         };
@@ -974,13 +1025,15 @@ fn read_open(
         }
         if desk.is_behind() {
             let photo = photo.filter(|_| stuck == 0).and_then(|p| view.0.iter().position(|n| n.area == p));
-            let _ = photo.or_else(|| end_of(&view, &open, true)).is_some_and(|at| desk.show(at));
+            // At the top nothing moves any more, and only what moves loads more. So it goes down and up again.
+            let is_up = loads_behind(window) || stuck % 2 == 0;
+            let _ = photo.or_else(|| end_of(&view, &open, is_up)).is_some_and(|at| desk.show(at));
             // The picture has to stand still before it is taken
             desk.wait(Duration::from_millis(if photo.is_some() { 700 } else { 0 }));
         } else {
             desk.scroll(open.area.middle(), notches);
         }
-        desk.wait(Duration::from_millis(350 + 250 * stuck));
+        desk.wait(Duration::from_millis(350 + 250 * stuck.min(4)));
     }
     if let Some(talk) = talk.filter(|_| is_whole) {
         db.set_seen(&talk, newest)?;
@@ -1451,7 +1504,7 @@ fn glance(desk: &dyn Desk, db: &Db, app: &App, window: &Window, later: &[String]
     let title = desk.title(window);
     let all = if app.is_mail { None } else { list(app, &view) };
     let shown = |title: &str| all.iter().flat_map(|l| &l.entries).filter(|e| e.title == title).count();
-    if let Some(mut open) = open_chat(app, &view, &title).filter(|o| !o.messages.is_empty())
+    if let Some(mut open) = open_chat(app, &view, &title).filter(|o| !o.messages.is_empty() && desk.is_fresh(window))
         && {
             let count = shown(&open.talk.title);
             db.tell_apart(&mut open.talk, &open.messages, count)?
@@ -1658,11 +1711,37 @@ pub fn is_on(db: &Db, app: &str) -> bool {
     choices(db).is_ok_and(|c| c.get(app).is_some_and(|c| c.on))
 }
 
+/// The apps that can be started. Asking the start menu takes a moment, so that is not done every time.
+fn installed() -> HashSet<&'static str> {
+    const FOR: Duration = Duration::from_secs(60);
+    static LAST: Mutex<Option<(Instant, HashSet<&'static str>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, known)) = last.as_ref().filter(|(at, _)| at.elapsed() < FOR) {
+        return known.clone();
+    }
+    let programs = open::programs();
+    let known: HashSet<&str> =
+        super::APPS.iter().map(|a| a.name).filter(|n| open::installed(n, &programs).is_some()).collect();
+    *last = Some((Instant::now(), known.clone()));
+    known
+}
+
+/// Opens an app behind the others if it is not open yet.
+fn open_app(app: &App) {
+    let is_it = |w: &Window| app_of(&w.program, &w.title).is_some_and(|a| a.name == app.name);
+    if !system::windows().iter().any(is_it)
+        && let Some(thing) = open::installed(app.name, &open::programs())
+    {
+        system::start_behind(move || open::open(&[thing], None).is_ok(), is_it);
+    }
+}
+
 /// The apps with their switches, those that are open first.
 pub fn apps(core: &Core) -> Result<Vec<AppState>> {
     let choices = choices(&core.db)?;
     let counts = core.db.app_counts()?;
     let windows = system::windows();
+    let installed = installed();
     let named = |w: &Window| app_of(&w.program, &w.title).map(|a| a.name);
     let open: HashSet<&str> = windows.iter().filter_map(named).collect();
     let mut apps: Vec<AppState> = super::APPS
@@ -1680,8 +1759,10 @@ pub fn apps(core: &Core) -> Result<Vec<AppState>> {
                 is_open: open.contains(app.name),
                 from_files: files.is_some(),
                 stays_behind: system::READS_COVERED
-                    && !needs_mouse(core, app)
-                    && windows.iter().find(|w| named(w) == Some(app.name)).is_some_and(loads_behind),
+                    && app.way == Way::Opens
+                    && !app.is_mail
+                    && !needs_mouse(core, app),
+                is_installed: installed.contains(app.name),
                 needs: match &files {
                     Some(files) => (!files.may_read()).then_some("disk"),
                     None => (!system::may_read_windows()).then_some("windows"),
@@ -1714,6 +1795,7 @@ pub async fn picks(core: &Arc<Core>, app: &str) -> Result<Vec<Pick>> {
             // Nothing is opened, so nobody sees that it was read
             return Ok(chats?.into_iter().take(MOST * 2).map(|c| pick(c.talk.title.clone(), c.talk.title, false, false)).collect());
         }
+        open_app(app);
         let found = all_chats(&RealDesk { is_wanted: true, ..Default::default() }, app, MOST)?;
         Ok(found.into_iter().map(|e| pick(key(&e), e.title, e.unread, e.quiet)).collect())
     };
@@ -1758,6 +1840,8 @@ pub fn forget_app(core: &Core, app: &str) -> Result<()> {
 pub async fn run(core: &Arc<Core>, changed: impl Fn() + Send + Sync + 'static) {
     let changed: Arc<dyn Fn() + Send + Sync> = Arc::new(changed);
     let mut looked: Option<Instant> = None;
+    // The computer can go off while a window is see-through, and nobody would find it again
+    system::windows().iter().for_each(system::make_solid);
     loop {
         let job = core.reader.job.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(job) = job {
@@ -1765,7 +1849,8 @@ pub async fn run(core: &Arc<Core>, changed: impl Fn() + Send + Sync + 'static) {
             let is_first = job.done == 0 && core.reader.progress().state == "reading";
             let may = if job.asked { is_first || system::idle() > SHORT_BREAK } else { system::idle() > AWAY };
             let is_free = may && (job.app.is_mail || system::may_use_mouse());
-            if files_of(job.app).is_some() || is_free || may_stay_behind(core, job.app) {
+            let may_behind = !job.in_front && may_stay_behind(core, job.app, job.asked);
+            if files_of(job.app).is_some() || is_free || may_behind {
                 work(core, job, &changed).await;
                 changed();
             } else {
@@ -1787,7 +1872,7 @@ async fn work(core: &Arc<Core>, mut job: Job, changed: &Arc<dyn Fn() + Send + Sy
     let _hands = core.reader.hands.lock().await;
     let (worker, tell) = (core.clone(), changed.clone());
     let finished = tokio::task::spawn_blocking(move || {
-        let needs_mouse = needs_mouse(&worker, job.app);
+        let needs_mouse = job.in_front || needs_mouse(&worker, job.app);
         let desk = RealDesk { is_wanted: job.asked, needs_mouse, ..Default::default() };
         let app = job.app;
         worker.reader.tell(&job, "reading", "");
@@ -1839,6 +1924,7 @@ async fn work(core: &Arc<Core>, mut job: Job, changed: &Arc<dyn Fn() + Send + Sy
     if matches!(result, Ok(End::Stuck(_))) {
         reader.needs_mouse.lock().unwrap_or_else(|e| e.into_inner()).insert(job.app.name, Instant::now());
     }
+    job.in_front |= matches!(result, Ok(End::Deep(_)));
     match result {
         _ if stopped => reader.set(Progress::default()),
         Ok(End::Done) => {
@@ -1869,13 +1955,16 @@ fn needs_mouse(core: &Core, app: &App) -> bool {
 }
 
 /// If the chats of an app can be read now without the user noticing, also while they work.
-fn may_stay_behind(core: &Core, app: &App) -> bool {
+fn may_stay_behind(core: &Core, app: &App, is_asked: bool) -> bool {
     system::READS_COVERED
         && app.way == Way::Opens
         && !app.is_mail
         && !needs_mouse(core, app)
-        && !system::is_locked()
-        && RealDesk::default().window(app).is_some_and(|w| !w.is_minimized && !system::is_seen(&w))
+        && RealDesk::default().window(app).filter(works_now).is_some_and(|w| {
+            // Whoever asked for it may see it happen, but not while they use the app themselves
+            let is_used = system::is_in_front(&w) && system::idle() < SHORT_BREAK;
+            if is_asked { !is_used } else { system::is_locked() || !w.is_minimized && !system::is_seen(&w) }
+        })
 }
 
 struct Counting<'a>(Following<'a>);
@@ -1955,8 +2044,13 @@ fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
     }
     look_into_files(core, &choices, changed);
     let desk = RealDesk::default();
+    let has_mail = crate::connect::has_mail(&core.db);
     for window in system::windows() {
         let Some(app) = app_of(&window.program, &window.title) else { continue };
+        // These mails come from the account itself
+        if has_mail && app.name == "Gmail" {
+            continue;
+        }
         let Some(choice) = choices.get(app.name).filter(|c| c.on && files_of(app).is_none()) else { continue };
         let Ok(Glance { new, behind, later }) = glance(&desk, &core.db, app, &window, &choice.later) else { continue };
         if !later.is_empty() {
@@ -1977,7 +2071,7 @@ fn look_around(core: &Core, changed: &(dyn Fn() + Send + Sync)) {
         .iter()
         .find(|(app, chats)| {
             let is_mail = by_name(app).is_some_and(|a| a.is_mail);
-            let may = is_away && (may_click || is_mail) || by_name(app).is_some_and(|a| may_stay_behind(core, a));
+            let may = is_away && (may_click || is_mail) || by_name(app).is_some_and(|a| may_stay_behind(core, a, false));
             may && !chats.is_empty() && caught_up.get(*app).is_none_or(|at| at.elapsed() > CATCH_UP_EVERY)
         });
     if let Some(app) = next.map(|(app, _)| *app)
@@ -2054,6 +2148,10 @@ mod tests {
         works_behind: bool,
         behind: Cell<bool>,
         program: &'static str,
+        /// The user works in another app, so nothing may come to the front
+        is_busy: bool,
+        /// Shows the name of a new chat over the messages of this one, until it is in front
+        frozen: Option<usize>,
         /// Presses until chats don't open behind other windows any more
         presses: Cell<i32>,
         /// What the last look showed
@@ -2087,6 +2185,8 @@ mod tests {
                 reach: Cell::new(i32::MAX),
                 works_behind: false,
                 program: "WhatsApp.Root.exe",
+                is_busy: false,
+                frozen: None,
                 behind: Cell::new(false),
                 presses: Cell::new(i32::MAX),
                 shown: RefCell::default(),
@@ -2147,6 +2247,7 @@ mod tests {
                     "  group 444,35 836x637\n    banner 444,35 836x65\n      text 515,47 121x20 \"{}\"\n    group 444,-985 826x2593\n      text 830,-999 54x15 \"Yesterday\"\n",
                     chat.head.as_ref().unwrap_or(&chat.name)
                 );
+                let chat = self.frozen.filter(|_| self.behind.get()).map_or(chat, |i| &self.chats[i]);
                 let shown = if chat.is_empty { 0 } else { chat.loaded.get().min(chat.messages) };
                 for i in chat.messages - shown..chat.messages {
                     let top = 560 - (chat.messages - i) as i32 * 45;
@@ -2202,6 +2303,10 @@ mod tests {
 
         fn is_behind(&self) -> bool {
             self.behind.get()
+        }
+
+        fn may_raise(&self) -> bool {
+            !self.is_busy
         }
 
         fn click(&self, (x, y): (i32, i32)) -> bool {
@@ -2298,6 +2403,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn messages_are_never_saved_under_the_name_of_another_chat() {
+        let mut desk = MadeUp::new(3, 60);
+        (desk.works_behind, desk.program, desk.frozen) = (true, "slack.exe", Some(0));
+        desk.open.set(Some(0));
+        let wanted: Vec<String> = desk.chats.iter().skip(1).map(|c| c.name.clone()).collect();
+        let (db, mut count) = (db(), Count::default());
+        desk.is_busy = true;
+        assert_eq!(read_chats(&desk, &db, whatsapp(), wanted.clone(), &mut count).unwrap(), End::Stuck(wanted.clone()));
+        assert!(db.known_chats().unwrap().is_empty());
+        // In front they are really there
+        desk.is_busy = false;
+        assert_eq!(read_chats(&desk, &db, whatsapp(), wanted, &mut count).unwrap(), End::Done);
+        let mut read: Vec<_> = db.known_chats().unwrap().iter().map(|k| (k.title.clone(), k.messages)).collect();
+        read.sort();
+        assert_eq!(read, [("Friend 01".into(), 61), ("Friend 02".into(), 62)]);
+    }
+
+    #[test]
+    fn nothing_comes_to_the_front_while_the_user_works() {
+        let mut desk = MadeUp::new(3, 60);
+        (desk.works_behind, desk.program, desk.is_busy) = (true, "chrome.exe", true);
+        let wanted: Vec<String> = desk.chats.iter().map(|c| c.name.clone()).collect();
+        let (db, mut count) = (db(), Count::default());
+        // The newest messages are saved, and the chats stay lined up for the older ones
+        assert_eq!(read_chats(&desk, &db, whatsapp(), wanted.clone(), &mut count).unwrap(), End::Deep(wanted));
+        assert_eq!((desk.raised.get(), count.0, db.known_chats().unwrap().len()), (0, 0, 3));
+    }
+
+    #[test]
+    #[ignore = "opens the app READ_APP if it is closed"]
+    fn a_closed_app_opens_behind_the_others() {
+        let app = by_name(&std::env::var("READ_APP").unwrap()).unwrap();
+        let find = || RealDesk::default().window(app);
+        let front = || system::windows().into_iter().find(system::is_in_front).map(|w| w.id);
+        println!("OPEN {} INSTALLED {}", find().is_some(), installed().contains(app.name));
+        let (before, start) = (front(), Instant::now());
+        open_app(app);
+        let window = find().expect("it is open now");
+        println!("TOOK {:.1?} SAME FRONT {} SEEN {}", start.elapsed(), front() == before, system::is_seen(&window));
+    }
+
     /// The real app of the user where it is, into a database that is thrown away.
     struct Covered(RealDesk);
 
@@ -2336,18 +2483,20 @@ mod tests {
         fn raise(&self, _: &Window) -> bool {
             false
         }
-        fn stay_behind(&self, _: &Window) -> bool {
-            true
+        fn stay_behind(&self, window: &Window) -> bool {
+            self.0.stay_behind(window)
         }
         fn is_behind(&self) -> bool {
-            true
+            self.0.is_behind()
         }
         fn may_raise(&self) -> bool {
             false
         }
-        fn put_back(&self, _: &Window) {}
+        fn put_back(&self, window: &Window) {
+            self.0.put_back(window);
+        }
         fn user_is_back(&self) -> bool {
-            false
+            self.0.user_is_back()
         }
         fn wait(&self, time: Duration) {
             self.0.wait(time);
@@ -2378,19 +2527,19 @@ mod tests {
                 println!("GONE");
             }
             fn is_stopped(&self) -> bool {
-                self.0.elapsed() > Duration::from_secs(80)
+                self.0.elapsed() > Duration::from_secs(90)
             }
         }
         let app = by_name(&std::env::var("READ_APP").unwrap()).unwrap();
         let most = std::env::var("READ_MOST").ok().and_then(|m| m.parse().ok()).unwrap_or(4);
-        let (desk, start) = (Covered(RealDesk::default()), Instant::now());
+        let (desk, start) = (Covered(RealDesk { is_wanted: true, ..Default::default() }), Instant::now());
         let window = desk.window(app).unwrap();
         println!("SEEN {}", system::is_seen(&window));
         let title = || open_chat(app, &desk.look(&window).unwrap(), &desk.title(&window)).map(|o| o.talk.title);
         let before = title();
         let all = all_chats(&desk, app, 150).unwrap();
         println!("LIST {} in {:.1?}", all.len(), start.elapsed());
-        let wanted = all.iter().filter(|e| !e.unread).step_by(3).take(most).map(key).collect();
+        let wanted = all.iter().filter(|e| !e.unread).take(most).map(key).collect();
         let (start, db) = (Instant::now(), db());
         let end = read_chats(&desk, &db, app, wanted, &mut Tell(start));
         println!("END {} in {:.1?}, back {}", matches!(end, Ok(End::Done)), start.elapsed(), title() == before);

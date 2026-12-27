@@ -33,7 +33,7 @@ function known(status: Status) {
   const missing = unread(status)
   if (missing) return missing
   const read = [counts.files && some(counts.files, "file"), people && some(people, "chat")].filter(Boolean)
-  return read.length ? `It has read ${read.join(" and ")}. All of it stays on this computer.` : "There was nothing to read in your folders yet."
+  return read.length ? `It has read ${read.join(" and ")}. All of it is stored on this computer.` : "There was nothing to read in your folders yet."
 }
 
 export default function App() {
@@ -48,7 +48,6 @@ export default function App() {
   const [text, setText] = useState("")
   const [open, setOpen] = useState<Hit | null>(null)
   const [view, setView] = useState<View>("chat")
-  const [skipped, setSkipped] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -177,26 +176,19 @@ export default function App() {
   }, [chat, turns.length])
 
   const needsSetup =
-    status !== null &&
-    (!status.modelsReady || (status.folders.length === 0 && !status.people && !skipped))
+    status !== null && (!status.modelsReady || !status.isSetUp)
   const hasMagic = status?.magic === true
   useEffect(() => {
     if (needsSetup) setUp.current = true
     else if (setUp.current) {
       // Right after the setup is the best moment to try it once
       setUp.current = false
-      if (hasMagic && !skipped) setView("magic")
+      if (hasMagic) setView("magic")
     }
-  }, [needsSetup, hasMagic, skipped])
+  }, [needsSetup, hasMagic])
 
   if (!status) return <main className="setup">{failure && <p className="error">{failure}</p>}</main>
-  if (needsSetup) {
-    const skip = () => {
-      setSkipped(true)
-      setView("apps")
-    }
-    return <Setup status={status} onChange={refresh} onSkip={skip} />
-  }
+  if (needsSetup) return <Setup status={status} onChange={refresh} />
 
   const onKey = (event: React.KeyboardEvent) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return

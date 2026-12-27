@@ -71,6 +71,34 @@ export type Waiting = {
 export type Meeting = { start: number; end: number; all_day: boolean; title: string; place: string }
 export type Calendar = { name: string; place: string; error: string }
 
+/** What to read from Google. */
+export type Wanted = { mail: boolean; calendar: boolean; files: boolean }
+export type PlanId = "claude" | "chatgpt"
+export type Doing = {
+  state: "" | "signing-in" | "reading"
+  what: "" | keyof Wanted
+  done: number
+  /** Zero if it is not known */
+  total: number
+  error: string
+}
+type Source = { has: Wanted; isRead: boolean; doing: Doing; mails: number; files: number }
+/** The accounts that mails, meetings and documents come from. */
+export type Connections = {
+  /** `isReady` if this version can ask Google at all */
+  google: Source & { isReady: boolean; isConnected: boolean; email: string }
+  plan: (Source & { id: PlanId }) | null
+}
+export type FoundPlan = {
+  id: PlanId
+  isInstalled: boolean
+  isSignedIn: boolean
+  isPaid: boolean
+  /** What is connected there, or null if that can't be told */
+  has: Wanted | null
+  isTested: boolean
+}
+
 export type Reading = {
   app: string
   /** Empty if nothing goes on */
@@ -100,6 +128,8 @@ export type AppState = {
   fromFiles: boolean
   /** Read behind other windows, while the user goes on working */
   staysBehind: boolean
+  /** Opened by itself when the user wants it read */
+  isInstalled: boolean
   on: boolean
   read: number
   chats: number
@@ -125,6 +155,8 @@ export type Status = {
   engineFailed: boolean
   /** What the user wants to be called, or empty */
   name: string
+  /** Went through the setup */
+  isSetUp: boolean
   /** If Magic Reply is on */
   magic: boolean
   /** If it may use the mouse */
@@ -193,6 +225,8 @@ export const forgetEverything = () => invoke<void>("forget_everything")
 
 /** Chats are not files, so there is nothing to open. */
 export const isChat = (path: string) => path.startsWith("chat:")
+/** A document from Google Drive opens in the browser. */
+export const isOnline = (path: string) => path.startsWith("drive:")
 
 export function ask(chat: number | null, message: string, onAnswer: (answer: Answer) => void) {
   const channel = new Channel<Answer>()
@@ -211,6 +245,21 @@ export const today = () => invoke<Meeting[]>("today")
 export const calendars = () => invoke<Calendar[]>("calendars")
 export const addCalendar = (place: string) => invoke<void>("add_calendar", { place })
 export const forgetCalendar = (place: string) => invoke<void>("forget_calendar", { place })
+
+export const connections = () => invoke<Connections>("connections")
+export const addGoogleFile = () => invoke<boolean>("add_google_file")
+/** Comes back when the user is done on Google's page. */
+export const connectGoogle = (wanted: Wanted) => invoke<void>("connect_google", { wanted })
+export const stopConnecting = () => invoke<void>("stop_connecting")
+/** Google, or else the plan. What came from it is forgotten. */
+export const disconnect = (google: boolean) => invoke<void>("disconnect", { google })
+export const lookForPlan = (id: PlanId) => invoke<FoundPlan>("look_for_plan", { id })
+export const signInPlan = (id: PlanId) => invoke<void>("sign_in_plan", { id })
+export const connectPlan = (id: PlanId, wanted: Wanted) => invoke<void>("connect_plan", { id, wanted })
+export const readAccounts = () => invoke<void>("read_accounts")
+export const finishSetup = () => invoke<void>("finish_setup")
+export type Page = "google-cloud" | "claude-code" | "codex" | "claude-connectors" | "chatgpt-connectors"
+export const openPage = (page: Page) => invoke<void>("open_page", { page })
 
 export const isMetered = () => invoke<boolean>("is_metered")
 export const pauseDownload = () => invoke<void>("pause_download")

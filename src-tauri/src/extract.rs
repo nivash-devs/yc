@@ -1575,7 +1575,7 @@ fn rtf(bytes: &[u8]) -> String {
 }
 
 /// The readable text of a web page. Also takes the tables that banks and billing programs save as .xls.
-fn html(source: &str) -> String {
+pub(crate) fn html(source: &str) -> String {
     let mut flow = Flow::new();
     let mut rest = source;
     let mut exact = false;
@@ -2332,7 +2332,7 @@ fn lines_of(text: &[char]) -> Vec<Line> {
 }
 
 /// Cuts a text into passages. Each one repeats the heading and the column names it would otherwise lose.
-fn split(section: Section) -> Vec<Section> {
+pub(crate) fn split(section: Section) -> Vec<Section> {
     let text: Vec<char> = clean(&section.text).chars().collect();
     if !text.iter().any(|c| c.is_alphanumeric()) {
         return Vec::new();

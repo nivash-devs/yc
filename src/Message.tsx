@@ -80,7 +80,7 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
               key={sources[i].chunkId}
               className={open === sources[i] ? "source open" : "source"}
               onClick={() => onOpen(sources[i])}
-              title={api.isChat(sources[i].path) ? sources[i].name : sources[i].path}
+              title={api.isChat(sources[i].path) || api.isOnline(sources[i].path) ? sources[i].name : sources[i].path}
             >
               {named.length > 0 && <span className="number">{used.indexOf(i) + 1}</span>}
               <span className="ellipsis">{sources[i].name}</span>

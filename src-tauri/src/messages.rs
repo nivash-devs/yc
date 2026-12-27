@@ -627,6 +627,46 @@ impl Db {
         Ok(Kept { new, without_photo, chat: id })
     }
 
+    /// Version 0.3.2 could save the messages of one Slack chat under the names of others too. Nobody can tell from here
+    /// where they belong, so all copies go, and these chats are read again from the start.
+    pub fn drop_strays(&self) -> Result<usize> {
+        const DONE: &str = "no strays";
+        if !self.setting(DONE)?.is_empty() {
+            return Ok(0);
+        }
+        let gone: Vec<(String, String)> = {
+            let mut db = self.lock();
+            let change = db.transaction()?;
+            let gone = {
+                // Slack tells the time to the millisecond, so the same words at the same time are the same message
+                let mut query = change.prepare(
+                    "WITH slack AS MATERIALIZED (
+                         SELECT m.chat_id, m.id, m.time, m.text FROM messages m JOIN talks c ON c.id = m.chat_id
+                         WHERE c.app = 'Slack' AND m.time % 1000 <> 0),
+                     strays AS MATERIALIZED (
+                         SELECT time, text FROM slack GROUP BY time, text HAVING count(DISTINCT chat_id) > 1)
+                     SELECT s.chat_id, s.id FROM strays x JOIN slack s ON s.time = x.time AND s.text = x.text
+                     ORDER BY s.chat_id",
+                )?;
+                let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<(String, String)>>>()?
+            };
+            for (chat, id) in &gone {
+                change.execute("DELETE FROM messages WHERE chat_id = ?1 AND id = ?2", [chat, id])?;
+                change.execute("UPDATE talks SET seen = 0 WHERE id = ?1", [chat])?;
+            }
+            change.commit()?;
+            gone
+        };
+        let mut chats: Vec<&String> = gone.iter().map(|(chat, _)| chat).collect();
+        chats.dedup();
+        for chat in chats {
+            self.index_chat(chat)?;
+        }
+        self.save_setting(DONE, "yes")?;
+        Ok(gone.len())
+    }
+
     /// Older versions kept a message with a link twice, with and without its preview. The one with a name of its own
     /// stays, or else the longer one.
     pub fn drop_doubles(&self) -> Result<usize> {
@@ -812,6 +852,13 @@ impl Db {
             params![id, talk.title, talk.app, talk.direct, talk.quiet, talk.face],
         )?;
         Ok(Some(id))
+    }
+
+    /// Where a chat with this name of its own is stored, and if it must never be read.
+    pub fn stored_as(&self, talk: &Talk) -> Result<Option<(String, bool)>> {
+        let db = self.lock();
+        let mut query = db.prepare_cached("SELECT id, never FROM talks WHERE id = ?1")?;
+        Ok(query.query_row([key_of(talk)], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
 
     /// Up to when the chat was read without a gap. Zero if it never was.
@@ -1338,6 +1385,40 @@ mod tests {
         assert_eq!(texts(&db).len(), 6);
         assert_eq!((db.drop_doubles().unwrap(), texts(&db).len()), (2, 4));
         assert_eq!(db.drop_doubles().unwrap(), 0);
+    }
+
+    #[test]
+    fn slack_messages_in_several_chats_are_dropped_from_all() {
+        let db = Db::open(Path::new(":memory:"), &Key::for_tests()).unwrap();
+        let slack = |title: &str| Talk { app: "Slack".into(), ..talk(title) };
+        let at = 1_790_000_000_123;
+        let stray = said(at, "Tara", "the walrus is late");
+        for title in ["Tara", "Kiran", "design"] {
+            let own = said(at + 5_000, title, &format!("only in {title}"));
+            db.keep(&slack(title), &[stray.clone(), own]).unwrap();
+            db.set_seen(&slack(title), at + 5_000).unwrap();
+        }
+        // The same words in two chats of WhatsApp were really sent twice, and one Slack chat is fine
+        db.keep(&talk("Dev"), &[stray.clone()]).unwrap();
+        db.keep(&talk("Sana"), &[stray]).unwrap();
+        db.keep(&slack("Meera"), &[said(at, "Meera", "all good")]).unwrap();
+        db.set_seen(&slack("Meera"), at).unwrap();
+        assert_eq!((db.drop_strays().unwrap(), db.drop_strays().unwrap()), (3, 0));
+        let count = |app: &str| -> usize {
+            db.known_chats().unwrap().iter().filter(|k| k.app == app).map(|k| k.messages as usize).sum()
+        };
+        assert_eq!((count("Slack"), count("WhatsApp")), (4, 2));
+        assert_eq!((db.seen(&slack("Kiran")).unwrap(), db.seen(&slack("Meera")).unwrap()), (0, at));
+        // The window only opens after this, so it has to be quick with thousands of messages too
+        db.save_setting("no strays", "").unwrap();
+        for chat in 0..40 {
+            let many: Vec<Message> =
+                (0..500).map(|i| said(at + chat * 7_000_000 + i * 1_001, "Dev", &format!("number {i}"))).collect();
+            db.keep(&slack(&format!("team {chat}")), &many).unwrap();
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(db.drop_strays().unwrap(), 0);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]

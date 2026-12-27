@@ -1,3 +1,4 @@
+use crate::connect::is_on_disk;
 use crate::extract::{Kind, Section, kind_of};
 use crate::lock::Key;
 use crate::messages;
@@ -51,7 +52,7 @@ pub struct Hit {
     pub used: bool,
 }
 
-/// A picture file, with its first passage if there is text in it.
+/// A file, mostly a picture, with its first passage if there is text in it.
 pub struct Picture {
     pub file_id: i64,
     pub name: String,
@@ -288,7 +289,7 @@ impl Db {
         self.lock().execute("DELETE FROM folders WHERE path = ?1", [path])?;
         let folders = self.folders()?;
         let covered = |file: &str| folders.iter().any(|folder| Path::new(file).starts_with(folder));
-        self.forget(|path| path.starts_with(messages::PREFIX) || covered(path))?;
+        self.forget(|path| !is_on_disk(path) || covered(path))?;
         for (file, stamp) in self.stamps()? {
             if !covered(&file) {
                 self.remove_file(stamp.id)?;
@@ -317,7 +318,8 @@ impl Db {
              DELETE FROM learned;
              DELETE FROM events;
              DELETE FROM replies;
-             DELETE FROM settings WHERE name IN ('name', 'reads', 'calendars', 'inbox', 'greeted', 'accounts');
+             DELETE FROM settings WHERE name IN ('name', 'reads', 'calendars', 'inbox', 'greeted', 'accounts',
+                 'google', 'plan');
              COMMIT;
              VACUUM;
              PRAGMA wal_checkpoint(TRUNCATE);
@@ -347,14 +349,14 @@ impl Db {
         Ok(())
     }
 
-    /// Real files only. Chats are not on the disk, so they would look deleted.
+    /// Real files only. Chats and documents from an account are not on the disk, so they would look deleted.
     pub fn stamps(&self) -> Result<HashMap<String, Stamp>> {
         let db = self.lock();
         let mut query = db.prepare(
             "SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1
-             FROM files WHERE path NOT LIKE ?2 || '%'",
+             FROM files WHERE path NOT LIKE ?2 || '%' AND path NOT LIKE ?3 || '%'",
         )?;
-        let rows = query.query_map([CRASHED, messages::PREFIX], |r| {
+        let rows = query.query_map([CRASHED, messages::PREFIX, crate::connect::FILE], |r| {
             Ok((r.get(0)?, Stamp { id: r.get(1)?, modified: r.get(2)?, size: r.get(3)?, failed: r.get(4)? }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -475,12 +477,19 @@ impl Db {
 
     /// Every picture that can be shown.
     pub fn pictures(&self) -> Result<Vec<Picture>> {
+        let mut all = self.files(false)?;
+        all.retain(|p| kind_of(Path::new(&p.path)) == Some(Kind::Image));
+        Ok(all)
+    }
+
+    /// Every file, also those that could not be read if they are wanted.
+    pub fn files(&self, with_unread: bool) -> Result<Vec<Picture>> {
         let db = self.lock();
         let mut query = db.prepare_cached(
             "SELECT id, name, path, modified, (SELECT min(id) FROM chunks WHERE file_id = files.id)
-             FROM files WHERE error IS NULL",
+             FROM files WHERE error IS NULL OR ?1",
         )?;
-        let rows = query.query_map([], |r| {
+        let rows = query.query_map([with_unread], |r| {
             Ok(Picture {
                 file_id: r.get(0)?,
                 name: r.get(1)?,
@@ -489,9 +498,7 @@ impl Db {
                 chunk_id: r.get(4)?,
             })
         })?;
-        let mut all = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        all.retain(|p| kind_of(Path::new(&p.path)) == Some(Kind::Image));
-        Ok(all)
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The files that have a word in their name or text.

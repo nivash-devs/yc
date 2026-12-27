@@ -314,7 +314,13 @@ pub fn order(said: &str) -> Order {
     let is_here = has(&["that", "here", "screen", "page"])
         || words.iter().enumerate().any(|(i, w)| *w == "this" && !words.get(i + 1).is_some_and(|w| is_time(w)));
 
-    if is_short && !has(&["to"]) && starts(&["reply", "answer this", "answer that", "write a reply", "respond"])
+    // "Reply yes" and "reply that I'm in" already say what to write
+    let is_bare = words.iter().all(|w| {
+        ["reply", "respond", "answer", "write", "a", "an", "this", "that", "it", "here", "now", "back", "please", "for", "me", "the",
+            "message", "mail", "email", "one", "him", "her", "them", "something"]
+        .contains(w)
+    });
+    if is_short && is_bare && starts(&["reply", "answer this", "answer that", "write a reply", "respond"])
         || ["reply to this", "reply to that", "reply to it"].contains(&bare)
     {
         return Order::Reply;
@@ -674,6 +680,8 @@ mod tests {
             ("Reply.", Order::Reply),
             ("Reply to this", Order::Reply),
             ("Please reply.", Order::Reply),
+            ("reply yes", Order::Write),
+            ("reply that I'm in", Order::Write),
             ("fix my text", Order::Correct),
             ("Fix the grammar.", Order::Correct),
             ("Rephrase the email and make it a bit more formal.", Order::Write),

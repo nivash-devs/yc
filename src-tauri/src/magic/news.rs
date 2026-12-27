@@ -263,6 +263,39 @@ pub fn with_fitting_gaps(reply: &str, asked: &str) -> String {
     }
 }
 
+/// Without what the small model puts around a gap that nobody could know. "[yes or no], I'm on" already says yes.
+pub fn without_guesses(reply: &str) -> String {
+    let mut text = reply.trim().to_string();
+    // A second sentence that is only a gap adds nothing
+    if let Some(at) = text.rfind(['.', '!', '?']).filter(|at| at + 1 < text.len()).or_else(|| {
+        let end = text.trim_end_matches(['.', '!', '?']).len();
+        text[..end].rfind(['.', '!', '?'])
+    }) {
+        let (first, rest) = text.split_at(at + 1);
+        if is_only_gaps(rest) && !is_only_gaps(first) {
+            text = first.trim().to_string();
+        }
+    }
+    // Whoever says that they don't know leaves nothing to fill in
+    if text.to_lowercase().replace('\u{2019}', "'").starts_with("i don't know")
+        && let (Some(from), Some(to)) = (text.find('['), text.rfind(']'))
+        && from < to
+        && !text[to + 1..].contains(char::is_alphabetic)
+    {
+        return format!("{}.", text[..from].trim_end_matches([' ', ',']));
+    }
+    let Some((gap, rest)) = text.strip_prefix('[').and_then(|t| t.split_once(']')) else { return text };
+    // "[yes or no], I [finished it or not]" asks for the same twice
+    let asks_more = rest.split('[').skip(1).any(|g| !g.split(']').next().is_some_and(|g| g.ends_with("or not")));
+    let is_guess = rest.starts_with([',', '.', ' ']) && !asks_more && !rest.contains('?') && rest.chars().any(char::is_alphabetic);
+    let is_open = crate::ready::is_yes(&gap.to_lowercase());
+    match gap {
+        "reason" if is_guess => "Because [reason].".into(),
+        _ if is_guess && is_open => format!("[{gap}]"),
+        _ => text,
+    }
+}
+
 /// "[what you're doing]" alone is nothing to send.
 pub fn is_only_gaps(reply: &str) -> bool {
     let mut depth = 0;
@@ -404,6 +437,27 @@ mod tests {
         assert_eq!(with_fitting_gaps("[what you're doing], okay.", "Do we meet today\ni can come at 11"), "[yes or no], okay.");
         assert_eq!(with_fitting_gaps("[what you're doing], you?", "wyd"), "[what you're doing], you?");
         assert_eq!(with_fitting_gaps("At [time].", "when"), "At [time].");
+    }
+
+    #[test]
+    fn nothing_is_guessed_around_a_gap() {
+        for (reply, kept) in [
+            ("[yes or no], I'm on.", "[yes or no]"),
+            ("[reason], I don't feel like it.", "Because [reason]."),
+            ("Because [reason], sorry. Another day?", "Because [reason], sorry. Another day?"),
+            ("Maybe something she'd really like? [what you're thinking].", "Maybe something she'd really like?"),
+            ("[yes or no], what time are you thinking?", "[yes or no], what time are you thinking?"),
+            ("[yes or no], you can get the charger [when].", "[yes or no], you can get the charger [when]."),
+            ("[what you're doing], you?", "[what you're doing], you?"),
+            ("At [time], and [yes or no] for the snacks.", "At [time], and [yes or no] for the snacks."),
+            ("Good night, thanks to you too!", "Good night, thanks to you too!"),
+            ("[yes or no].", "[yes or no]."),
+            ("[yes or no], I [finished it or not].", "[yes or no]"),
+            ("I don't know the exact amount [yes or no].", "I don't know the exact amount."),
+            ("", ""),
+        ] {
+            assert_eq!(without_guesses(reply), kept, "{reply}");
+        }
     }
 
     #[test]

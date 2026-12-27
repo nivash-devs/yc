@@ -678,6 +678,10 @@ li:focus-within > .remove {
   min-width: 152px;
 }
 
+.apps li > button.quiet {
+  min-width: 0;
+}
+
 .reading {
   padding: 14px 18px;
   border-radius: 14px;
@@ -1708,6 +1712,80 @@ button.chat-picture.whole,
 
 .setup .primary {
   padding: 10px 18px;
+}
+
+.setup[data-step]:not([data-step="hello"]) .setup-steps {
+  max-width: 560px;
+}
+
+.setup {
+  overflow-y: auto;
+}
+
+.setup-go {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.setup-load {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+
+.in-setup {
+  width: 100%;
+}
+
+.in-setup .apps {
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+/* Accounts */
+
+.accounts {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  max-width: 720px;
+  margin-top: 24px;
+}
+
+.accounts > * {
+  margin: 0;
+}
+
+.accounts .row,
+.setup-steps > .row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+.account > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.ticks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
 }
 
 .download {

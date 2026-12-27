@@ -77,7 +77,7 @@ fn is_from_a_person(chat: &Chat) -> bool {
         "one-time", "verification code", "do not reply", "automated message", "manage your preferences",
     ];
     let Some(last) = chat.messages.last() else { return false };
-    let text = format!("{}\n{}", last.sender, last.text).to_lowercase();
+    let text = format!("{}\n{}\n{}", last.sender, last.person, last.text).to_lowercase();
     !MACHINES.iter().any(|m| text.contains(m))
 }
 
@@ -196,8 +196,14 @@ async fn write(core: &Arc<Core>, chat: &Chat, notes: &str) -> Result<(String, Ve
     }
 }
 
+/// If a gap is about yes or no.
+pub fn is_yes(gap: &str) -> bool {
+    ["yes", "haan", "ha ", "am /", "can /", "will /", "am or", "can or"].iter().any(|w| gap.starts_with(w))
+        || gap.contains(" not") && gap.contains('/')
+}
+
 /// What the user has to say first, if the reply is not worth much without it.
-fn asks(reply: &str) -> Option<&'static str> {
+pub fn asks(reply: &str) -> Option<&'static str> {
     let (mut rest, mut gaps) = (String::new(), Vec::new());
     let mut left = reply;
     while let Some((before, after)) = left.split_once('[') {
@@ -207,10 +213,7 @@ fn asks(reply: &str) -> Option<&'static str> {
         left = after;
     }
     rest.push_str(left);
-    let is_yes = |gap: &String| {
-        ["yes", "haan", "ha ", "am /", "can /", "will /", "am or", "can or"].iter().any(|w| gap.starts_with(w))
-            || gap.contains(" not") && gap.contains('/')
-    };
+    let is_yes = |gap: &String| is_yes(gap);
     let words = rest.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
     match gaps.as_slice() {
         [] => None,
@@ -312,11 +315,12 @@ impl Db {
             .optional()?
             .context("That chat is gone")?;
         let mut query = db.prepare_cached(
-            "SELECT id, time, sender, text FROM (SELECT id, time, sender, text FROM messages WHERE chat_id = ?1
+            "SELECT id, time, sender, text, person FROM (SELECT id, time, sender, text, person FROM messages WHERE chat_id = ?1
              ORDER BY time DESC, id DESC LIMIT 24) ORDER BY time, id",
         )?;
         let rows = query.query_map([id], |r| {
-            Ok(Message { id: r.get(0)?, time: r.get(1)?, sender: r.get(2)?, text: r.get(3)?, ..Default::default() })
+            let (id, time, sender) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            Ok(Message { id, time, sender, text: r.get(3)?, person: r.get(4)?, ..Default::default() })
         })?;
         let messages: Vec<Message> = rows.collect::<rusqlite::Result<_>>()?;
         if messages.is_empty() {

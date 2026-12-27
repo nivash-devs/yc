@@ -316,6 +316,29 @@ pub const READS_COVERED: bool = false;
 
 pub fn open_behind(_: &Window) {}
 
+/// Windows only, see `READS_COVERED`.
+pub struct Veil;
+
+impl Veil {
+    pub fn over(_: &Window) -> Option<Self> {
+        None
+    }
+}
+
+pub fn make_solid(_: &Window) {}
+
+/// It comes to the front on a Mac, because reading needs it there anyway.
+pub fn start_behind(start: impl FnOnce() -> bool, is_it: impl Fn(&Window) -> bool) -> Option<Window> {
+    const TURNS: usize = 80;
+    if !start() {
+        return None;
+    }
+    (0..TURNS).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        windows().into_iter().find(&is_it)
+    })
+}
+
 pub fn minimize(_: &Window) {}
 
 pub fn is_seen(_: &Window) -> bool {

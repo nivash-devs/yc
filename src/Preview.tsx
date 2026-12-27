@@ -8,7 +8,8 @@ type Props = { hit: Hit; onClose: () => void; onError: (error: unknown) => void 
 
 export default function Preview({ hit, onClose, onError }: Props) {
   const file = !api.isChat(hit.path)
-  const visual = file && HAS_PICTURE.test(hit.name)
+  const isOnline = api.isOnline(hit.path)
+  const visual = file && !isOnline && HAS_PICTURE.test(hit.name)
   const [picture, setPicture] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
 
@@ -36,7 +37,7 @@ export default function Preview({ hit, onClose, onError }: Props) {
     <section className="preview" aria-label="Preview">
       <header>
         <div>
-          <p className="preview-name" title={file ? hit.path : undefined}>
+          <p className="preview-name" title={file && !isOnline ? hit.path : undefined}>
             {hit.name}
           </p>
           <p className="small">
@@ -45,8 +46,8 @@ export default function Preview({ hit, onClose, onError }: Props) {
               .join(", ")}
           </p>
         </div>
-        {file && <button onClick={() => api.showInFolder(hit.path).catch(onError)}>Show in folder</button>}
-        {file && <button onClick={() => api.openFile(hit.path).catch(onError)}>Open</button>}
+        {file && !isOnline && <button onClick={() => api.showInFolder(hit.path).catch(onError)}>Show in folder</button>}
+        {file && <button onClick={() => api.openFile(hit.path).catch(onError)}>{isOnline ? "Open in Drive" : "Open"}</button>}
         <button onClick={onClose}>Close</button>
       </header>
       <div className="page" key={hit.chunkId}>

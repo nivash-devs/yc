@@ -41,6 +41,9 @@ jobs:
       # The tool for disk images on a Mac is busy at times
       - run: npm run tauri build || (sleep 20 && npm run tauri build)
         shell: bash
+        env:
+          ARDENT_GOOGLE_ID: ${{ secrets.ARDENT_GOOGLE_ID }}
+          ARDENT_GOOGLE_SECRET: ${{ secrets.ARDENT_GOOGLE_SECRET }}
       - run: mkdir out && cp ${{ matrix.made }} "out/${{ matrix.file }}"
       - run: bash scripts/try-installed.sh "out/${{ matrix.file }}"
       - uses: actions/upload-artifact@v4

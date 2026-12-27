@@ -71,7 +71,7 @@ const OTHERWISE: &[&str] = &[
     "remember",
 ];
 const SENTENCE: &[&str] = &["is", "are", "was", "were", "i", "can", "could", "should", "did", "does", "has", "looks"];
-const NEWEST: &[&str] = &["latest", "newest", "last", "recent"];
+pub const NEWEST: &[&str] = &["latest", "newest", "last", "recent"];
 const POINTERS: &[&str] = &["it", "that", "this", "them", "these", "those", "one"];
 const FILLER: &[&str] = &[
     "a", "about", "all", "an", "and", "any", "are", "at", "bro", "by", "can", "could", "da", "do", "every", "file",
@@ -409,14 +409,14 @@ fn is_screenshot(path: &str) -> bool {
 }
 
 /// The words of a file's name and of the folders it is in, from the added folder down.
-fn place_words(path: &str, folders: &[PathBuf]) -> Vec<String> {
+pub fn place_words(path: &str, folders: &[PathBuf]) -> Vec<String> {
     let path = Path::new(path);
     let root = folders.iter().find(|f| path.starts_with(f)).and_then(|f| f.parent());
     let below = root.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
     words(&below.with_extension("").to_string_lossy())
 }
 
-fn same(word: &str, term: &str) -> bool {
+pub fn same(word: &str, term: &str) -> bool {
     let bare = |w: &str| w.strip_suffix('s').unwrap_or(w).to_string();
     let (word, term) = (letters(word), letters(term));
     bare(&word) == bare(&term) || (term.chars().count() >= 5 && word.starts_with(&term))
@@ -503,7 +503,7 @@ fn wanted(message: &str, today: NaiveDate) -> Option<Wanted> {
 }
 
 /// The time a message names, and the words that do not belong to it.
-fn period(said: &[String], today: NaiveDate) -> (Option<Period>, Vec<String>) {
+pub fn period(said: &[String], today: NaiveDate) -> (Option<Period>, Vec<String>) {
     let without = |from: usize, to: usize| [&said[..from], &said[to..]].concat();
     let word = |i: usize| said.get(i).map(String::as_str).unwrap_or("");
     let year = |i: usize| word(i).parse::<i32>().ok().filter(|y| (1990..=today.year() + 1).contains(y));
