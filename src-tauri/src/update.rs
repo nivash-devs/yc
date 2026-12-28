@@ -141,12 +141,12 @@ fn start(installer: &Path) -> Result<()> {
 fn start(disk: &Path) -> Result<()> {
     let program = std::env::current_exe()?;
     let app = program.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
-    let app = app.context("Move Ardent to your Applications folder first")?;
+    let app = app.context("Move Entopia to your Applications folder first")?;
     // macOS runs an app that was never moved from a hidden copy
     if app.components().any(|c| c.as_os_str() == "AppTranslocation" || c.as_os_str() == "Volumes") {
-        bail!("Move Ardent to your Applications folder first");
+        bail!("Move Entopia to your Applications folder first");
     }
-    replace(disk, app)?;
+    let app = replace(disk, app)?;
     let wait = "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; open \"$1\"";
     std::process::Command::new("/bin/sh")
         .args(["-c", wait, &std::process::id().to_string()])
@@ -155,9 +155,10 @@ fn start(disk: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Takes the app out of the disk image and puts it where the old one is. If that fails, the old one stays.
+/// Takes the app out of the disk image and puts it where the old one is. If that fails, the old one stays. Says where
+/// the new one is, because an app from before it was called Entopia gets the new name.
 #[cfg(target_os = "macos")]
-fn replace(disk: &Path, app: &Path) -> Result<()> {
+fn replace(disk: &Path, app: &Path) -> Result<PathBuf> {
     let run = |program: &str, args: &[&std::ffi::OsStr]| -> Result<()> {
         let output = std::process::Command::new(program).args(args).output()?;
         if !output.status.success() {
@@ -170,23 +171,29 @@ fn replace(disk: &Path, app: &Path) -> Result<()> {
     std::fs::create_dir_all(&mounted)?;
     // Next to the old one, because a move only works on the same drive
     let place = app.parent().context("The app has no folder")?;
-    let (fresh, old) = (place.join(".Ardent-new.app"), place.join(".Ardent-old.app"));
+    let (fresh, old) = (place.join(".Entopia-new.app"), place.join(".Entopia-old.app"));
     let _ = (std::fs::remove_dir_all(&fresh), std::fs::remove_dir_all(&old));
     let flags = ["attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint"].map(std::ffi::OsStr::new);
     run("/usr/bin/hdiutil", &[&flags[..], &[mounted.as_os_str(), disk.as_os_str()]].concat())?;
-    let copied = run("/usr/bin/ditto", &[mounted.join("Ardent.app").as_os_str(), fresh.as_os_str()]);
+    let is_app = |path: &PathBuf| path.extension().is_some_and(|e| e == "app");
+    let inside = std::fs::read_dir(&mounted)?.flatten().map(|entry| entry.path()).find(is_app);
+    let copied = inside
+        .context("There is no app in the download")
+        .and_then(|inside| run("/usr/bin/ditto", &[inside.as_os_str(), fresh.as_os_str()]));
     let _ = run("/usr/bin/hdiutil", &["detach".as_ref(), "-force".as_ref(), mounted.as_os_str()]);
     let checked = copied.and_then(|_| {
         let flags = ["--verify", "--deep", "--strict"].map(std::ffi::OsStr::new);
         run("/usr/bin/codesign", &[&flags[..], &[fresh.as_os_str()]].concat())
     });
+    let named = place.join("Entopia.app");
+    let goal = if app.ends_with("Ardent.app") && !named.exists() { named } else { app.to_path_buf() };
     let moved = checked.and_then(|_| {
-        std::fs::rename(app, &old).context("Ardent may not change its own folder. Download the new version by hand")?;
-        if let Err(error) = std::fs::rename(&fresh, app) {
+        std::fs::rename(app, &old).context("Entopia may not change its own folder. Download the new version by hand")?;
+        if let Err(error) = std::fs::rename(&fresh, &goal) {
             std::fs::rename(&old, app)?;
             return Err(error.into());
         }
-        Ok(())
+        Ok(goal)
     });
     let _ = (std::fs::remove_dir_all(&fresh), std::fs::remove_dir_all(&old), std::fs::remove_dir_all(folder));
     moved
@@ -233,9 +240,9 @@ mod tests {
         let one = |file: &str, sum: &str| format!(r#"{{"file":"{file}","size":15,"sha256":"{sum}"}}"#);
         let list = format!(
             r#"{{"version":"9.0.0","windows":{0},"mac":{0}}}"#,
-            one("Ardent.bin", &sum)
+            one("Entopia.bin", &sum)
         );
-        let releases = server(vec![("update.json", list.into_bytes()), ("Ardent.bin", made.clone())]).await;
+        let releases = server(vec![("update.json", list.into_bytes()), ("Entopia.bin", made.clone())]).await;
         let http = client().unwrap();
         let release = newest(&http, &releases).await.unwrap();
         assert_eq!(release.version, "9.0.0");
@@ -247,16 +254,16 @@ mod tests {
         let wrong = [
             Installer { sha256: "00".repeat(32), ..release.installer().clone() },
             Installer { size: 14, ..release.installer().clone() },
-            Installer { file: "../Ardent.bin".into(), ..release.installer().clone() },
+            Installer { file: "../Entopia.bin".into(), ..release.installer().clone() },
             Installer { file: "gone.bin".into(), ..release.installer().clone() },
         ];
         for installer in wrong {
             assert!(download(&http, &releases, &installer, &folder, |_, _| {}).await.is_err());
-            assert!(!folder.join("Ardent.bin").exists());
+            assert!(!folder.join("Entopia.bin").exists());
         }
     }
 
-    /// ARDENT_DISK is a disk image that holds the app.
+    /// ENTOPIA_DISK is a disk image that holds the app.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "needs a finished disk image"]
@@ -267,14 +274,15 @@ mod tests {
         std::fs::write(app.join("Contents/old"), "old").unwrap();
         let folder = place.path().join("update");
         std::fs::create_dir_all(&folder).unwrap();
-        let disk = folder.join("Ardent-Mac.dmg");
+        let disk = folder.join("Entopia-Mac.dmg");
         std::fs::write(&disk, "broken").unwrap();
         assert!(replace(&disk, &app).is_err());
         assert!(app.join("Contents/old").exists());
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::copy(std::env::var("ARDENT_DISK").unwrap(), &disk).unwrap();
-        replace(&disk, &app).unwrap();
-        assert!(app.join("Contents/MacOS/ardent").exists());
+        std::fs::copy(std::env::var("ENTOPIA_DISK").unwrap(), &disk).unwrap();
+        let app = replace(&disk, &app).unwrap();
+        assert!(app.ends_with("Entopia.app"));
+        assert!(app.join("Contents/MacOS/entopia").exists());
         assert!(!app.join("Contents/old").exists());
         assert_eq!(std::fs::read_dir(place.path()).unwrap().count(), 1);
     }

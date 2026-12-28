@@ -2,6 +2,7 @@ import { useState } from "react"
 import * as api from "./api"
 import type { Hit, Turn } from "./api"
 import Cards, { asText } from "./Cards"
+import Logo from "./Logo"
 import Pictures from "./Pictures"
 import { citedSources, withCitations, withoutCitations, withoutMadeUp } from "./text"
 
@@ -63,7 +64,12 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
         <p className="answer">{withCitations(answer, sources.length, (i) => onOpen(sources[i]))}</p>
       )}
       {hasChats && <Cards {...chats} />}
-      {!answer && !hasChats && WAITING[phase] && <p className="waiting">{WAITING[phase]}</p>}
+      {!answer && !hasChats && WAITING[phase] && (
+        <p className="waiting">
+          <Logo size={22} motion="think" />
+          {WAITING[phase]}
+        </p>
+      )}
       {!answer && !hasChats && phase === "done" && <p className="small">Stopped before an answer</p>}
       {phase === "error" && (
         <p className="error" role="alert">

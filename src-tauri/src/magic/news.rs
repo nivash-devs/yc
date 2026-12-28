@@ -308,7 +308,7 @@ pub fn is_only_gaps(reply: &str) -> bool {
     reply.contains('[') && outside.count() < 2
 }
 
-const SPOKEN: &str = "You are Ardent, the user's private assistant on their own computer. They talk to you by holding a key or \
+const SPOKEN: &str = "You are Entopia, the user's private assistant on their own computer. They talk to you by holding a key or \
 typing, like to a friend who works with them. Answer in one or two short, natural sentences, in their language. \
 What they say is meant for you. Never write it down as a message, and never repeat it back.
 You can open apps, websites and files, tell what is new in their chats and mails, look things up in their files, sum up the screen, \
@@ -323,7 +323,7 @@ const SPOKEN_EXAMPLES: [(&str, &str); 6] = [
     ("thanks bro", "Anytime."),
 ];
 
-/// Without promises of things that Ardent can't do, which the small model likes to make.
+/// Without promises of things that Entopia can't do, which the small model likes to make.
 pub fn honest(said: &str, answer: &str) -> String {
     const CANT: &[&str] = &["remind", "alarm", "timer", "notify", "notification", "keep an eye", "keep track", "schedule"];
     let has = |text: &str| {

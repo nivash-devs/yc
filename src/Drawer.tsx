@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
 import Cards, { asText, forgetPictures } from "./Cards"
 import { KEY } from "./keys"
+import Logo from "./Logo"
 
 type Note = {
   state:
@@ -52,6 +53,7 @@ const EMPTY: Note = {
   steps: [],
   parts: [],
 }
+const BUSY: Note["state"][] = ["reading", "waking", "writing"]
 const WIDTH = 368
 const WIDE = 480
 
@@ -126,7 +128,7 @@ export default function Drawer() {
         <Listening />
       ) : (
         <div className={`drawer-note ${note.state}`} role="status">
-          <span className="drawer-mark" />
+          <Logo size={22} motion={BUSY.includes(note.state) ? "think" : "still"} />
           <div>
             <Heard text={note.heard} />
             <p>{note.text}</p>
@@ -195,10 +197,10 @@ function Menu() {
   )
 }
 
-/** The line follows the voice, so it is clear that the microphone works. */
+/** The stones follow the voice, so it is clear that the microphone works. */
 function Listening() {
   const [on, setOn] = useState(false)
-  const line = useRef<HTMLSpanElement>(null)
+  const stones = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let shown = 0
@@ -206,7 +208,7 @@ function Listening() {
       setOn(true)
       // Falls slower than it rises, like a voice sounds
       shown = Math.max(payload, shown * 0.82)
-      if (line.current) line.current.style.transform = `scaleX(${0.04 + shown * 0.96})`
+      stones.current?.style.setProperty("--level", shown.toFixed(3))
     })
     return () => {
       heard.then((off) => off())
@@ -214,12 +216,12 @@ function Listening() {
   }, [])
 
   return (
-    <div className="drawer-listening" role="status">
-      <p>{on ? "Listening" : "One moment"}</p>
-      <span className="drawer-line">
-        <span ref={line} />
-      </span>
-      <p className="drawer-hint">Let go when you're done</p>
+    <div className="drawer-listening" role="status" ref={stones}>
+      <Logo size={52} motion={on ? "listen" : "think"} />
+      <div>
+        <p>{on ? "Listening" : "One moment"}</p>
+        <p className="drawer-hint">Let go when you're done</p>
+      </div>
     </div>
   )
 }
@@ -244,7 +246,7 @@ function Morning({ text }: { text: string }) {
 function Offer() {
   return (
     <div className="drawer-result">
-      <h1>Talk to Ardent</h1>
+      <h1>Talk to Entopia</h1>
       <p>It needs a voice model for that, 416 MB, once. What you say never leaves this computer.</p>
       <div className="drawer-buttons">
         <button className="main" onClick={() => invoke("magic_do", { task: "voice", text: "" })}>

@@ -1,5 +1,6 @@
 import { useState } from "react"
 import * as api from "./api"
+import Logo from "./Logo"
 import { Bar } from "./Sidebar"
 
 /** Only there if a newer version is out. */
@@ -18,12 +19,15 @@ export default function Update({ version, onError }: { version: string; onError:
     <section className="update">
       {done === null ? (
         <>
-          <p>Ardent {version} is out</p>
+          <p>Entopia {version} is out</p>
           <button onClick={install}>Update</button>
         </>
       ) : (
         <>
-          <p>{done < 1 ? "Getting it" : "Opening again in a moment"}</p>
+          <p className="with-logo">
+            <Logo size={18} motion="think" />
+            {done < 1 ? "Getting it" : "Opening again in a moment"}
+          </p>
           <Bar value={done} />
         </>
       )}

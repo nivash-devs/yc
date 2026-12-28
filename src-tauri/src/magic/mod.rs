@@ -226,7 +226,7 @@ pub fn listen(app: &AppHandle) -> Result<()> {
         .visible(false)
         .build()?;
     let pointer = WebviewWindowBuilder::new(app, POINTER, WebviewUrl::default())
-        .title("Ardent pointer")
+        .title("Entopia pointer")
         .inner_size(POINTER_SIZE, POINTER_SIZE)
         .decorations(false)
         .transparent(true)
@@ -655,7 +655,7 @@ async fn unseen<T: Send + 'static>(app: &AppHandle, look: impl FnOnce() -> Resul
 
 async fn wake_up(app: &AppHandle, core: &Core, then: &str) -> Result<()> {
     if !core.mind().is_present(&core.paths) {
-        bail!("Open Ardent once to download the AI");
+        bail!("Open Entopia once to download the AI");
     }
     if core.engine.chat_state() != State::Ready {
         say(app, "waking", "Waking up the AI");
@@ -872,7 +872,7 @@ async fn use_cursor(app: &AppHandle, core: &Arc<Core>, act: cursor::Act) -> Resu
     use crate::apps::system;
     use cursor::Act;
     if !may_click(core) {
-        bail!("I can click for you if you turn that on. It's under Magic Reply in Ardent, and still an experiment");
+        bail!("I can click for you if you turn that on. It's under Magic Reply in Entopia, and still an experiment");
     }
     go_back(app).await;
     // The last step may have opened something new
@@ -1101,7 +1101,7 @@ async fn newest_chats(core: &Core, network: Option<&str>, most: usize) -> Result
     let known = core.db.networks()?;
     if known.is_empty() || network.is_some_and(|n| !known.iter().any(|k| k == n)) {
         let which = network.unwrap_or("your chats");
-        bail!("I don't know {which} yet. Open Ardent and press Read my {}", network.unwrap_or("WhatsApp"));
+        bail!("I don't know {which} yet. Open Entopia and press Read my {}", network.unwrap_or("WhatsApp"));
     }
     core.db.recent_chats(network, most)
 }
@@ -1515,7 +1515,7 @@ async fn answer(app: &AppHandle, core: &Core, question: &str) -> Result<Note> {
     } else if asked_for.is_empty() && !prepared.is_ready() {
         asked_for = pictures::told(core, question, &note.text)?;
     } else if asked_for.len() > MOST_PAGES {
-        note.text = format!("Here are the newest {MOST_PAGES} pictures. Ask in Ardent to see all of them.");
+        note.text = format!("Here are the newest {MOST_PAGES} pictures. Ask in Entopia to see all of them.");
     }
     for hit in asked_for.iter().chain(chat::named_sources(&whole, &prepared.sources)) {
         let page = Shown { name: hit.name.clone(), path: hit.path.clone(), page: hit.page };

@@ -4,6 +4,7 @@ import type { AppState, Known, Pick, Reading } from "./api"
 import Accounts, { useConnections } from "./Accounts"
 import Calendars from "./Calendars"
 import Permissions from "./Permissions"
+import Logo from "./Logo"
 import { Bar } from "./Sidebar"
 
 type Props = { inSetup?: boolean; reading: Reading; onChange: () => void; onError: (error: unknown) => void }
@@ -163,6 +164,7 @@ function Now({ reading, staysBehind, onStop }: { reading: Reading; staysBehind: 
   }
   return (
     <section className="reading" role="status">
+      <Logo size={30} motion={state === "paused" ? "still" : "think"} />
       <div>
         <p>
           {state === "looking" && `Looking through your chats in ${app}`}

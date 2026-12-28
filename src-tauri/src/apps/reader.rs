@@ -3092,7 +3092,7 @@ mod tests {
 
     #[test]
     fn files_are_read_once_and_then_only_what_is_new() {
-        let home = std::env::temp_dir().join(format!("ardent-files-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("entopia-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let now = chrono::Utc::now().timestamp() - 978_307_200;
         let (source, write) = files::made_up(&home);

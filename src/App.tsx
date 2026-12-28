@@ -4,6 +4,7 @@ import * as api from "./api"
 import type { Chat, Hit, Status, Turn } from "./api"
 import Apps from "./Apps"
 import { KEY, OPEN_KEY, REPLY_KEY } from "./keys"
+import { Opening } from "./Logo"
 import Magic from "./Magic"
 import Memory from "./Memory"
 import Message, { type Phase } from "./Message"
@@ -36,7 +37,19 @@ function known(status: Status) {
   return read.length ? `It has read ${read.join(" and ")}. All of it is stored on this computer.` : "There was nothing to read in your folders yet."
 }
 
+/** The start of the app lies over everything else. */
 export default function App() {
+  const [isReady, setIsReady] = useState(false)
+  const ready = useCallback(() => setIsReady(true), [])
+  return (
+    <>
+      <Everything onReady={ready} />
+      <Opening isReady={isReady} />
+    </>
+  )
+}
+
+function Everything({ onReady }: { onReady: () => void }) {
   const [status, setStatus] = useState<Status | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [chats, setChats] = useState<Chat[]>([])
@@ -58,6 +71,11 @@ export default function App() {
   const report = useCallback((problem: unknown) => setFailure(String(problem)), [])
   const refresh = useCallback(() => api.status().then(setStatus, report), [report])
   const refreshChats = useCallback(() => api.chats().then(setChats, report), [report])
+
+  const isLoaded = status !== null || failure !== null
+  useEffect(() => {
+    if (isLoaded) onReady()
+  }, [isLoaded, onReady])
 
   // Indexing reports often, so refresh at most twice a second
   useEffect(() => {

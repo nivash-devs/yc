@@ -103,7 +103,7 @@ thread_local! {
 pub fn watch_keys(on_key: impl FnMut(Key) + 'static) {
     WATCH.with(|w| *w.borrow_mut() = Some((Taps::default(), Box::new(on_key))));
     unsafe {
-        let class = w!("ArdentKeys");
+        let class = w!("EntopiaKeys");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: class, ..Default::default() });
         let (none, style) = (WINDOW_EX_STYLE::default(), WINDOW_STYLE::default());
         let Ok(window) = CreateWindowExW(none, class, class, style, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)

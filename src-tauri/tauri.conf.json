@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Ardent",
-  "version": "0.3.4",
+  "productName": "Entopia",
+  "version": "0.4.0",
   "identifier": "com.localsearch.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Ardent",
+        "title": "Entopia",
         "width": 1240,
         "height": 800,
         "minWidth": 720,

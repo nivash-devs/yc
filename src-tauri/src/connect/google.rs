@@ -114,7 +114,7 @@ impl Account {
 }
 
 pub const GONE: &str = "Google was disconnected";
-pub const SIGNED_OUT: &str = "Google signed Ardent out, connect it again";
+pub const SIGNED_OUT: &str = "Google signed Entopia out, connect it again";
 
 /// Google said no.
 #[derive(Debug)]
@@ -130,7 +130,7 @@ impl std::fmt::Display for Refused {
                 write!(f, "This service is still switched off in the Google Cloud project")
             }
             "insufficientPermissions" | "ACCESS_TOKEN_SCOPE_INSUFFICIENT" => {
-                write!(f, "Google says Ardent may not read this, connect it again and leave the tick there")
+                write!(f, "Google says Entopia may not read this, connect it again and leave the tick there")
             }
             _ => write!(f, "Google said no ({})", self.status),
         }
@@ -211,7 +211,7 @@ impl Google {
         let text = |name: &str| answer[name].as_str().unwrap_or_default().to_string();
         let refresh = text("refresh_token");
         if refresh.is_empty() {
-            bail!("Google didn't let Ardent stay signed in, try once more");
+            bail!("Google didn't let Entopia stay signed in, try once more");
         }
         // The user can take away single ticks on Google's page
         let given = text("scope");
@@ -365,10 +365,10 @@ async fn came_back(listener: TcpListener, state: &str) -> Result<String> {
                 continue;
             }
             if let Some(code) = value("code") {
-                say(&mut stream, "200 OK", "Google is connected", "Close this tab and go back to Ardent.").await;
+                say(&mut stream, "200 OK", "Google is connected", "Close this tab and go back to Entopia.").await;
                 return Ok(code);
             }
-            say(&mut stream, "200 OK", "Google is not connected", "Go back to Ardent to try again.").await;
+            say(&mut stream, "200 OK", "Google is not connected", "Go back to Entopia to try again.").await;
             bail!("You said no on Google's page");
         }
         bail!("The sign-in was lost")

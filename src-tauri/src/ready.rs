@@ -1,5 +1,5 @@
 //! Replies that are written before the user asks for them, so in the morning they only have to be read and sent. They
-//! wait here and never leave the computer. Ardent puts one into its box, but the user presses send.
+//! wait here and never leave the computer. Entopia puts one into its box, but the user presses send.
 use crate::apps::by_name;
 use crate::calendar;
 use crate::core::Core;

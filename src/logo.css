@@ -1,0 +1,99 @@
+.logo {
+  flex: none;
+  overflow: visible;
+}
+
+.logo-stone {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-linejoin: round;
+}
+
+.logo-middle {
+  fill: var(--accent);
+  transform-origin: 256px 256px;
+}
+
+.arrive .logo-stone {
+  animation: stone-arrives 620ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--i) * 65ms) backwards;
+}
+
+.arrive .logo-middle {
+  animation: middle-arrives 480ms cubic-bezier(0.34, 1.35, 0.64, 1) 520ms backwards;
+}
+
+@keyframes stone-arrives {
+  from {
+    opacity: 0;
+    transform: translate(calc(var(--x) * 130px), calc(var(--y) * 130px));
+  }
+}
+
+@keyframes middle-arrives {
+  from {
+    transform: scale(0);
+  }
+}
+
+/* The light goes around once in the time of all six */
+.think .logo-stone {
+  animation: stone-thinks 1500ms ease-in-out calc(var(--i) * 250ms - 1500ms) infinite;
+}
+
+.think .logo-middle {
+  animation: middle-thinks 1500ms ease-in-out infinite;
+}
+
+@keyframes stone-thinks {
+  0%,
+  55%,
+  100% {
+    opacity: 0.28;
+  }
+  22% {
+    opacity: 1;
+  }
+}
+
+@keyframes middle-thinks {
+  50% {
+    transform: scale(0.86);
+  }
+}
+
+.listen .logo-stone {
+  transform: translate(calc(var(--x) * var(--level, 0) * 58px), calc(var(--y) * var(--level, 0) * 58px));
+  transition: transform 70ms linear;
+}
+
+.listen .logo-middle {
+  transform: scale(calc(1 + var(--level, 0) * 0.55));
+  transition: transform 70ms linear;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.brand-name {
+  height: 23px;
+  margin-top: 3px;
+  fill: currentColor;
+}
+
+.opening {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: var(--paper);
+  pointer-events: none;
+}
+
+.opening.leaving {
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+}

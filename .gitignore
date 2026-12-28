@@ -28,3 +28,6 @@ engine/
 engine-download/
 testdata/.index/
 tries/
+
+# Not allowed in a public repository, scripts/fonts.mjs gets it
+bespoke-serif.woff2

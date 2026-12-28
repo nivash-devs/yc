@@ -20,23 +20,23 @@ done
 
 # Where something crashed, if it did
 sleep 8
-for report in ~/Library/Logs/DiagnosticReports/ardent*.ips; do
+for report in ~/Library/Logs/DiagnosticReports/entopia*.ips; do
   [[ -e "$report" ]] && cp "$report" "$out/"
 done
 
 disk="$(ls "$PWD"/src-tauri/target/debug/bundle/dmg/*.dmg 2>/dev/null | head -1)"
-ARDENT_DISK="$disk" tests on_a_mac_the_app_is_replaced > "$out/update.txt" 2>&1
+ENTOPIA_DISK="$disk" tests on_a_mac_the_app_is_replaced > "$out/update.txt" 2>&1
 echo "update: $(grep 'test result' "$out/update.txt")" | tee -a "$out/summary.txt"
 
 # The made-up files, and the models if there is time for them
-export ARDENT_DATA="$PWD/testdata/.index"
+export ENTOPIA_DATA="$PWD/testdata/.index"
 clips="$(mktemp -d)"
 say -o "$clips/one.wav" --data-format=LEI16@16000 "Open Safari and tell me what is new on WhatsApp"
 say -o "$clips/two.wav" --data-format=LEI16@16000 "Tell her yes, but only after eight"
-MAGIC_CLIPS="$clips" MAGIC_DATA="$ARDENT_DATA" tests recordings_are_written_down > "$out/voice.txt" 2>&1
+MAGIC_CLIPS="$clips" MAGIC_DATA="$ENTOPIA_DATA" tests recordings_are_written_down > "$out/voice.txt" 2>&1
 echo "voice: $(grep 'test result' "$out/voice.txt")" | tee -a "$out/summary.txt"
 
-app=src-tauri/target/debug/ardent
+app=src-tauri/target/debug/entopia
 if [[ -x "$app" ]]; then
   "$app" > "$out/app.txt" 2>&1 &
   running=$!

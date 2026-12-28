@@ -118,7 +118,7 @@ unsafe extern "C" fn on_sound(
 pub fn record(listening: &AtomicBool, mut level: impl FnMut(f32)) -> Result<Vec<i16>> {
     let allowed = permission();
     if ![NOT_ASKED, YES].contains(&allowed) {
-        bail!("Allow Ardent to use the microphone in your Mac's settings, then try again");
+        bail!("Allow Entopia to use the microphone in your Mac's settings, then try again");
     }
     let format = Format {
         rate: RATE as f64,
@@ -153,7 +153,7 @@ pub fn record(listening: &AtomicBool, mut level: impl FnMut(f32)) -> Result<Vec<
         // The first time the system asks the user here
         if AudioQueueStart(queue, null()) != 0 {
             AudioQueueDispose(queue, 1);
-            bail!("I can't use the microphone. Check that one is connected and that your Mac lets Ardent use it");
+            bail!("I can't use the microphone. Check that one is connected and that your Mac lets Entopia use it");
         }
     }
     let start = Instant::now();

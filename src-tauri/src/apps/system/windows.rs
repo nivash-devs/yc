@@ -545,7 +545,7 @@ impl Drop for Veil {
     }
 }
 
-/// If a window is see-through, also from before Ardent was started again.
+/// If a window is see-through, also from before Entopia was started again.
 pub fn is_see_through(window: &Window) -> bool {
     let handle = HWND(window.id as _);
     let mut alpha = 255;

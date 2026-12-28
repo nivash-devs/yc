@@ -1,6 +1,6 @@
 [package]
-name = "ardent"
-version = "0.3.4"
+name = "entopia"
+version = "0.4.0"
 description = "Offline search over your own files"
 authors = ["nivash-devs"]
 edition = "2024"
@@ -11,7 +11,7 @@ edition = "2024"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "ardent_lib"
+name = "entopia_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

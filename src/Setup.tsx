@@ -4,6 +4,7 @@ import type { PlanId, Status } from "./api"
 import { Google, Plan, PLANS, UsedPlan, useConnections } from "./Accounts"
 import Apps from "./Apps"
 import { fileName } from "./text"
+import Logo from "./Logo"
 import Name from "./Name"
 import { DownloadBar, gigabytes, useDownload } from "./Speed"
 
@@ -52,6 +53,7 @@ export default function Setup({ status, onChange }: Props) {
   return (
     <main className="setup" data-step={step}>
       <div className="setup-steps" key={step}>
+        <Logo size={step === "wait" ? 72 : 48} motion={step === "wait" ? "think" : "still"} />
         {step === "hello" && (
           <>
             <h1>It reads your files, then writes your replies</h1>
@@ -62,7 +64,7 @@ export default function Setup({ status, onChange }: Props) {
         {step === "plan" && (
           <>
             <h1>Do you pay for Claude or ChatGPT?</h1>
-            <p className="soft">Then yours can read your Gmail, Google Calendar and Drive for Ardent.</p>
+            <p className="soft">Then yours can read your Gmail, Google Calendar and Drive for Entopia.</p>
             <div className="choices">
               {(Object.keys(PLANS) as PlanId[]).map((id) => (
                 <button key={id} onClick={() => choose(id)}>
@@ -72,7 +74,7 @@ export default function Setup({ status, onChange }: Props) {
               ))}
               <button onClick={() => choose(null)}>
                 <strong>No, neither</strong>
-                <span className="soft">Ardent asks Google itself, which is free and has no one in between</span>
+                <span className="soft">Entopia asks Google itself, which is free and has no one in between</span>
               </button>
             </div>
           </>
@@ -88,7 +90,7 @@ export default function Setup({ status, onChange }: Props) {
         {step === "wait" && (
           <>
             <h1>The AI is still on its way</h1>
-            <p className="soft">Ardent opens by itself when it is here. What you connected is being read meanwhile.</p>
+            <p className="soft">Entopia opens by itself when it is here. What you connected is being read meanwhile.</p>
           </>
         )}
 

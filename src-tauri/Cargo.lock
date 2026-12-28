@@ -81,49 +81,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ardent"
-version = "0.3.4"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "calamine",
- "cfb 0.17.0",
- "chrono",
- "chrono-tz",
- "csv",
- "encoding_rs",
- "futures-util",
- "getrandom 0.4.4",
- "image",
- "keyring",
- "mailparse",
- "objc2",
- "objc2-foundation",
- "objc2-vision",
- "pdfium-render",
- "quick-xml 0.43.0",
- "reqwest",
- "rrule",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-opener",
- "tauri-plugin-single-instance",
- "tempfile",
- "tokio",
- "walkdir 3.1.1",
- "windows 0.101.0",
- "zip",
-]
-
-[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1214,6 +1171,49 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
+
+[[package]]
+name = "entopia"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "calamine",
+ "cfb 0.17.0",
+ "chrono",
+ "chrono-tz",
+ "csv",
+ "encoding_rs",
+ "futures-util",
+ "getrandom 0.4.4",
+ "image",
+ "keyring",
+ "mailparse",
+ "objc2",
+ "objc2-foundation",
+ "objc2-vision",
+ "pdfium-render",
+ "quick-xml 0.43.0",
+ "reqwest",
+ "rrule",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "tokio",
+ "walkdir 3.1.1",
+ "windows 0.101.0",
+ "zip",
+]
 
 [[package]]
 name = "enumflags2"

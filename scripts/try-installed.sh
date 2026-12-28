@@ -2,23 +2,23 @@
 # Installs the finished app like a user would, starts it and removes it again. Args: the installer
 set -euo pipefail
 installer="$1"
-export ARDENT_DATA="$(mktemp -d)"
+export ENTOPIA_DATA="$(mktemp -d)"
 
 if [[ "$(uname)" == Darwin ]]; then
   disk="$(mktemp -d)"
   hdiutil attach "$installer" -nobrowse -mountpoint "$disk"
-  rm -rf "/Applications/Ardent.app"
-  cp -R "$disk/Ardent.app" /Applications/
+  rm -rf "/Applications/Entopia.app"
+  cp -R "$disk/Entopia.app" /Applications/
   hdiutil detach "$disk"
-  codesign --verify --deep --strict --verbose=2 "/Applications/Ardent.app"
-  engine="/Applications/Ardent.app/Contents/Resources/engine/llama/llama-server"
-  app="/Applications/Ardent.app/Contents/MacOS/ardent"
+  codesign --verify --deep --strict --verbose=2 "/Applications/Entopia.app"
+  engine="/Applications/Entopia.app/Contents/Resources/engine/llama/llama-server"
+  app="/Applications/Entopia.app/Contents/MacOS/entopia"
 else
-  ARDENT_DATA="$(cygpath -w "$ARDENT_DATA")"
+  ENTOPIA_DATA="$(cygpath -w "$ENTOPIA_DATA")"
   MSYS_NO_PATHCONV=1 "$installer" /S
-  place="$(cygpath "$LOCALAPPDATA")/Ardent"
+  place="$(cygpath "$LOCALAPPDATA")/Entopia"
   engine="$place/engine/llama/llama-server.exe"
-  app="$place/ardent.exe"
+  app="$place/entopia.exe"
 fi
 
 "$engine" --version
@@ -26,13 +26,13 @@ fi
 running=$!
 sleep 20
 kill -0 "$running" || { echo "The app closed by itself"; exit 1; }
-ls "$ARDENT_DATA"
-test -f "$ARDENT_DATA/index.db"
+ls "$ENTOPIA_DATA"
+test -f "$ENTOPIA_DATA/index.db"
 kill "$running"
 wait "$running" || true
 
 if [[ "$(uname)" == Darwin ]]; then
-  rm -rf "/Applications/Ardent.app"
+  rm -rf "/Applications/Entopia.app"
 else
   sleep 2
   MSYS_NO_PATHCONV=1 "$place/uninstall.exe" /S

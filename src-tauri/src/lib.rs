@@ -903,6 +903,17 @@ const SET_UP: &str = "set up";
 /// Passed when the computer starts the app and not the user.
 const QUIETLY: &str = "--quietly";
 
+/// A Mac starts the app from the place it was in when the user switched that on, and an update can give it a new name.
+#[cfg(target_os = "macos")]
+fn keep_autostart(app: &tauri::AppHandle) {
+    let Ok(home) = app.path().home_dir() else { return };
+    let old = home.join("Library/LaunchAgents/Ardent.plist");
+    let auto = app.autolaunch();
+    if (old.exists() || auto.is_enabled().unwrap_or(false)) && auto.enable().is_ok() {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
 /// The icon near the clock, or at the top on a Mac. Magic Reply works while the window is closed, so this is the way
 /// out.
 fn add_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -911,7 +922,7 @@ fn add_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::new()
-        .tooltip("Ardent")
+        .tooltip("Entopia")
         .menu(&Menu::with_items(app, &[&open, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| if event.id() == "quit" { app.exit(0) } else { show_window(app) })
@@ -950,7 +961,7 @@ pub fn run() {
             opening: tokio::sync::Semaphore::new(2),
         })
         .setup(|app| {
-            let data = match std::env::var_os("ARDENT_DATA") {
+            let data = match std::env::var_os("ENTOPIA_DATA").or_else(|| std::env::var_os("ARDENT_DATA")) {
                 Some(path) => path.into(),
                 None => app.path().app_local_data_dir()?,
             };
@@ -978,6 +989,8 @@ pub fn run() {
                     window.show()?;
                 }
             }
+            #[cfg(target_os = "macos")]
+            keep_autostart(app.handle());
             app.manage(magic::Magic::default());
             add_tray(app)?;
             // Everything else works without it

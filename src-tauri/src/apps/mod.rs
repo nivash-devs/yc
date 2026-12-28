@@ -250,7 +250,7 @@ pub fn chat_in(window: isize) -> Option<(bool, Vec<Message>)> {
 /// The same from the app's own database, which knows exactly who wrote what.
 fn from_files(app: &App, view: &View) -> Option<(bool, Vec<Message>)> {
     let source = files::Source::of(app.name).filter(|s| s.may_read())?;
-    let scratch = std::env::temp_dir().join(format!("ardent-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("entopia-{}", std::process::id()));
     let reading = source.open(&scratch).ok()?;
     let texts: Vec<&str> = view.0.iter().map(|n| n.name.as_str()).filter(|n| !n.trim().is_empty()).collect();
     let shown = reading.shown(&texts);

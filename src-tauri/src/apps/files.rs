@@ -503,7 +503,7 @@ mod tests {
     use super::*;
 
     fn home(name: &str) -> PathBuf {
-        let home = std::env::temp_dir().join(format!("ardent-home-{name}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("entopia-home-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         home
     }

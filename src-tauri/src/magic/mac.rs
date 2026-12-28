@@ -17,7 +17,7 @@ pub const KEY: &str = "right Option";
 pub const PASTE: &str = "Cmd V";
 pub const TRAY: &str = "the icon at the top of the screen";
 
-const NOT_ALLOWED: &str = "Your Mac doesn't let me read windows yet. Open Ardent and allow it there";
+const NOT_ALLOWED: &str = "Your Mac doesn't let me read windows yet. Open Entopia and allow it there";
 
 /// The box the user is typing in.
 pub struct Place {
@@ -285,7 +285,7 @@ fn selection_in(window: isize) -> Option<String> {
 fn text_on_screen(window: isize, place: Option<Rect>) -> Result<String> {
     if !mac::may_see_screen() {
         mac::ask_to_see_screen();
-        bail!("Allow Ardent to see the screen in your Mac's settings, then try again");
+        bail!("Allow Entopia to see the screen in your Mac's settings, then try again");
     }
     let picture = picture(window)?;
     let mut pieces = crate::ocr::read(&picture)?;
@@ -305,7 +305,7 @@ fn text_on_screen(window: isize, place: Option<Rect>) -> Result<String> {
 
 /// Only this window, so nothing else on the screen is ever seen.
 fn picture(window: isize) -> Result<image::DynamicImage> {
-    let file = std::env::temp_dir().join(format!("ardent-{}-{window}.png", std::process::id()));
+    let file = std::env::temp_dir().join(format!("entopia-{}-{window}.png", std::process::id()));
     let taken = take_picture(window, &file);
     let picture = std::fs::read(&file);
     let _ = std::fs::remove_file(&file);

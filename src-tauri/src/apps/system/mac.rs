@@ -115,7 +115,7 @@ pub fn snapshot_whole(window: isize) -> Result<Snapshot> {
 fn look(window: isize, only_page: bool) -> Result<Snapshot> {
     const FEW: usize = 12;
     if !mac::may_read_windows() {
-        bail!("Your Mac doesn't let me read windows yet. Open Ardent and allow it there");
+        bail!("Your Mac doesn't let me read windows yet. Open Entopia and allow it there");
     }
     let start = Instant::now();
     let listed = mac::listed_window(window as u32).context("That window is gone")?;

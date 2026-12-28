@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react"
 import * as api from "./api"
 import type { Chat, Problem, Status } from "./api"
+import Logo, { Brand } from "./Logo"
 import { fileName } from "./text"
 import Update from "./Update"
 
@@ -26,6 +27,7 @@ export default function Sidebar(props: Props) {
 
   return (
     <aside className="sidebar">
+      <Brand />
       <button className="primary" onClick={() => onChat(null)}>
         New chat
       </button>
@@ -150,7 +152,8 @@ function Progress({ status }: { status: Status }) {
   if (progress.reading) {
     return (
       <div className="progress">
-        <p>
+        <p className="with-logo">
+          <Logo size={18} motion="think" />
           Read {progress.done} of {progress.total}
         </p>
         <Bar value={progress.done / progress.total} />
@@ -161,7 +164,10 @@ function Progress({ status }: { status: Status }) {
   if (waiting > 0) {
     return (
       <div className="progress">
-        <p>Learning what they mean</p>
+        <p className="with-logo">
+          <Logo size={18} motion="think" />
+          Learning what they mean
+        </p>
         <Bar value={counts.embedded / counts.chunks} />
         <p className="small">You can already search</p>
       </div>

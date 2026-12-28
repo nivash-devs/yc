@@ -53,7 +53,7 @@ fn show_page(browser: &str, name: &str, title: &str) -> isize {
 #[test]
 #[ignore = "needs a Mac with a screen"]
 fn on_a_mac_a_note_is_read_and_written() {
-    let folder = std::env::temp_dir().join("ardent-try");
+    let folder = std::env::temp_dir().join("entopia-try");
     std::fs::create_dir_all(&folder).unwrap();
     let note = folder.join("Note for Riya.txt");
     std::fs::write(&note, "Hi, can you bring the blue folder on Friday?\n\n").unwrap();

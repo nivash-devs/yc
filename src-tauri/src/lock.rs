@@ -47,13 +47,17 @@ impl Key {
     }
 }
 
+/// Where the keys are kept. It still has the old name of the app, because the keys of everyone are under it.
+const SHELF: &str = "Ardent";
+
 #[cfg(windows)]
 mod store {
+    use super::SHELF;
     use anyhow::Result;
     use keyring::{Entry, Error};
 
     pub fn read(place: &str) -> Result<Option<String>> {
-        match Entry::new("Ardent", place)?.get_password() {
+        match Entry::new(SHELF, place)?.get_password() {
             Ok(key) => Ok(Some(key)),
             Err(Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
@@ -61,7 +65,7 @@ mod store {
     }
 
     pub fn write(place: &str, key: &str) -> Result<()> {
-        Ok(Entry::new("Ardent", place)?.set_password(key)?)
+        Ok(Entry::new(SHELF, place)?.set_password(key)?)
     }
 }
 
@@ -69,6 +73,7 @@ mod store {
 /// without a certificate from Apple every update is a new one, so the user would have to type their password each time.
 #[cfg(target_os = "macos")]
 mod store {
+    use super::SHELF;
     use anyhow::{Result, bail};
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -77,7 +82,7 @@ mod store {
 
     pub fn read(place: &str) -> Result<Option<String>> {
         const NOT_THERE: i32 = 44;
-        let said = Command::new(TOOL).args(["find-generic-password", "-s", "Ardent", "-a", &name(place), "-w"]).output()?;
+        let said = Command::new(TOOL).args(["find-generic-password", "-s", SHELF, "-a", &name(place), "-w"]).output()?;
         match said.status.code() {
             Some(0) => Ok(Some(String::from_utf8(said.stdout)?.trim().to_string())),
             Some(NOT_THERE) => Ok(None),
@@ -88,7 +93,7 @@ mod store {
     pub fn write(place: &str, key: &str) -> Result<()> {
         // Everyone can see what a program was started with, so the key goes in another way
         let mut tool = Command::new(TOOL).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
-        let order = format!("add-generic-password -U -s Ardent -a \"{}\" -w {key}\n", name(place));
+        let order = format!("add-generic-password -U -s {SHELF} -a \"{}\" -w {key}\n", name(place));
         tool.stdin.take().expect("it was asked for").write_all(order.as_bytes())?;
         if !tool.wait()?.success() {
             bail!("The keychain said no");
@@ -280,7 +285,7 @@ fn done(worked: bool) -> c_int {
 /// # Safety
 /// `provider` has to point to a provider that can be written to.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ardent_crypto(provider: *mut Provider) -> c_int {
+pub unsafe extern "C" fn entopia_crypto(provider: *mut Provider) -> c_int {
     // `next` belongs to SQLCipher
     unsafe {
         (*provider).init = None;
@@ -511,7 +516,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("ardent-lock-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("entopia-lock-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         folder

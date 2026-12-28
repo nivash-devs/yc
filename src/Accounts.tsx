@@ -81,7 +81,7 @@ export function Google({ all, act, onError }: Part & { onError: OnError }) {
       <div className="account">
         <div>
           <p>Say yes in your browser</p>
-          <p className="soft">Pick your account on Google's page and tick every box there. They start off, and without them Ardent can't read anything.</p>
+          <p className="soft">Pick your account on Google's page and tick every box there. They start off, and without them Entopia can't read anything.</p>
         </div>
         <button onClick={() => act(api.stopConnecting())}>Stop</button>
       </div>
@@ -91,7 +91,7 @@ export function Google({ all, act, onError }: Part & { onError: OnError }) {
     return (
       <>
         <p className="soft">
-          Google hasn't approved Ardent yet. Until then it works with a free key of your own. Make a project in Google
+          Google hasn't approved Entopia yet. Until then it works with a free key of your own. Make a project in Google
           Cloud, switch on the Gmail, Calendar and Drive APIs, add a client of the type Desktop app and download its file.
         </p>
         <div className="row">
@@ -106,7 +106,7 @@ export function Google({ all, act, onError }: Part & { onError: OnError }) {
   return (
     <>
       <p className="soft">
-        Ardent asks Google directly, with no one in between. It can only read, and what it reads is stored locked on this
+        Entopia asks Google directly, with no one in between. It can only read, and what it reads is stored locked on this
         computer.
       </p>
       <Ticks wanted={wanted} onChange={setWanted} />
@@ -177,7 +177,7 @@ export function Plan({ id, act, onOther, onError }: PlanProps) {
   if (!found.isSignedIn) {
     return (
       <>
-        <p className="soft">{program} is there. Sign in on {maker}'s page, Ardent never sees your password.</p>
+        <p className="soft">{program} is there. Sign in on {maker}'s page, Entopia never sees your password.</p>
         <div className="row">
           <button className="primary" onClick={signIn}>
             Sign in to {name}
@@ -194,7 +194,7 @@ export function Plan({ id, act, onOther, onError }: PlanProps) {
         <p className="soft">
           {found.isPaid
             ? `Google isn't connected in your ${name} yet. Open its settings, go to Connectors and connect Gmail, Calendar and Drive.`
-            : `You are signed in to ${name} without a paid plan, so it can't read for Ardent.`}
+            : `You are signed in to ${name} without a paid plan, so it can't read for Entopia.`}
         </p>
         <div className="row">
           {found.isPaid && (
@@ -211,7 +211,7 @@ export function Plan({ id, act, onOther, onError }: PlanProps) {
   return (
     <>
       <p className="soft">
-        {name} reads these with your own sign-in. So what it reads goes through {maker} and uses some of your plan. Ardent
+        {name} reads these with your own sign-in. So what it reads goes through {maker} and uses some of your plan. Entopia
         lets it read only, and stores the result locked on this computer.
       </p>
       <Ticks wanted={wanted} off={missing.map((kind) => kind.id)} onChange={setWanted} />
@@ -241,7 +241,7 @@ export function UsedPlan({ all, act }: Part) {
   return (
     <div className="account">
       <div>
-        <p>{PLANS[plan.id].name} reads for Ardent</p>
+        <p>{PLANS[plan.id].name} reads for Entopia</p>
         <p className="soft">{progress(plan.doing) || held(plan.has, plan.mails, plan.files, plan.isRead)}</p>
         {plan.doing.error && <p className="error small">{plan.doing.error}</p>}
       </div>

@@ -12,6 +12,7 @@ const about = (file) => {
   const bytes = readFileSync(join(folder, file))
   return { file, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }
 }
-const list = { version, windows: about("Ardent-Windows.exe"), mac: about("Ardent-Mac.dmg") }
+// Versions before 0.4.0 look for an Ardent.app in the disk image, so updates on a Mac come from one that has it
+const list = { version, windows: about("Entopia-Windows.exe"), mac: about("Ardent-Mac.dmg") }
 writeFileSync(join(folder, "update.json"), JSON.stringify(list, null, 2))
 console.log(list)

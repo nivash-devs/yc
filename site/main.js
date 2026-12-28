@@ -1,10 +1,6 @@
-// The only place with the name. ?name=Anything shows the page with another one
-const NAME = new URLSearchParams(location.search).get("name") || "Ardent"
-document.title = NAME
 const isMac = navigator.userAgent.includes("Mac")
 const KEY = isMac ? "Option" : "Ctrl"
 for (const place of document.querySelectorAll("[data-key]")) place.textContent = KEY
-for (const place of document.querySelectorAll("[data-name]")) place.textContent = NAME
 
 // The made-up inbox. Every mail has its answer
 const MAILS = [
@@ -41,7 +37,7 @@ function openMail(next) {
   }))
 }
 const pressed = (is) => {
-  find("down").hidden = !is
+  find("stage").classList.toggle("pressed", is)
 }
 
 const card = (c, at) => `<div class="card" style="--at: ${at}"><div><b>${c.who}</b><span class="dim">${c.when}</span><p>${c.text}</p>${c.waits ? '<span class="wait">Waiting for your answer</span>' : ""}</div>${c.photo ? `<img src="media/${c.photo}.svg" alt="${c.alt}">` : ""}</div>`
@@ -51,8 +47,9 @@ const STEPS = [["Open Spotify", "Opened Spotify"], ["Any meetings on WhatsApp to
 const todo = (at) => STEPS.map(([asked, done], i) => `<li class="${i < at ? "done" : i === at ? "now" : ""}"><i></i>${i < at && done ? done : asked}</li>`).join("")
 const doing = (at) => `<div class="pad"><p class="dim">${SAID}</p><ul class="todo">${todo(at)}</ul></div>`
 const answers = `<div class="pad"><p class="dim">${SAID}</p><ul class="todo"><li class="done"><i></i>Opened Spotify and Downloads</li></ul><section><h4>Messages</h4><p>Yes, one. Raghunath wants to move the visit to 5 pm.</p>${card(CARDS[0])}</section><section><h4>Answer</h4><p>The lease ends on 28 February 2027.</p><p class="dim">From Rent_Agreement_Indiranagar.pdf, page 3</p></section></div>`
-const note = (text, busy) => `<div class="note ${busy ? "busy" : ""}"><i></i><p>${text}</p></div>`
-const listening = '<div class="pad"><h4>Listening</h4><div class="line"><span></span></div><p class="dim">Let go when you&rsquo;re done</p></div>'
+const logo = (motion = "") => `<svg class="logo ${motion}" viewBox="34 34 444 444" aria-hidden="true">${document.querySelector(".logo").innerHTML}</svg>`
+const note = (text, busy) => `<div class="note">${logo(busy ? "think" : "")}<p>${text}</p></div>`
+const listening = `<div class="hears">${logo("listen")}<div><h4>Listening</h4><p class="dim">Let go when you&rsquo;re done</p></div></div>`
 const menu = `<div class="menu"><h4>Tell me everything you want done</h4><ul><li><span>Reply</span><span class="dim">Reads the message and writes back</span></li><li><span>Sum up</span><span class="dim">What this page says and wants from you</span></li><li><span>Fix my text</span><span class="dim">Spelling and grammar, same words</span></li></ul><p class="dim">Or hold right ${KEY} and talk</p></div>`
 find("still").innerHTML = messages
 
@@ -349,13 +346,40 @@ const enter = (place) => place.classList.add("in")
 
 // Headlines come up word by word
 if (moves) {
-  for (const title of document.querySelectorAll("h1, main > section > .wrap > h2, .head h2, .words h2, .questions h2")) {
+  for (const title of document.querySelectorAll("h1, main > section > .wrap > h2, .head h2, .words h2, .download h2, .questions h2")) {
     if (title.classList.contains("whole")) continue
     title.innerHTML = title.innerHTML.trim().split(/ +/).map((word, at) => `<span class="word" style="--at: ${at}"><span>${word}</span></span>`).join(" ")
     whenSeen(title, enter, 0.2)
   }
   for (const place of document.querySelectorAll("[data-rise]")) whenSeen(place, enter, 0.12)
 }
+
+// The stones make a little room for the mouse
+const stage = find("stage")
+const stones = [...stage.querySelectorAll("use")].slice(0, 6)
+const REACH = 210
+if (moves && matchMedia("(hover: hover)").matches) {
+  const middles = stones.map((stone) => {
+    const { x, y, width, height } = stone.getBBox()
+    return [x + width / 2, y + height / 2]
+  })
+  const push = (stone, x, y) => {
+    stone.style.setProperty("--mx", x.toFixed(1))
+    stone.style.setProperty("--my", y.toFixed(1))
+  }
+  stage.addEventListener("pointermove", (event) => {
+    const box = stage.getBoundingClientRect()
+    const [x, y] = [34 + ((event.clientX - box.left) / box.width) * 444, 34 + ((event.clientY - box.top) / box.height) * 444]
+    stones.forEach((stone, i) => {
+      const [dx, dy] = [middles[i][0] - x, middles[i][1] - y]
+      const far = Math.hypot(dx, dy) || 1
+      const by = (Math.max(0, 1 - far / REACH) * 34) / far
+      push(stone, dx * by, dy * by)
+    })
+  })
+  stage.addEventListener("pointerleave", () => stones.forEach((stone) => push(stone, 0, 0)))
+}
+whenSeen(document.querySelector(".big"), (big) => big.classList.add("arrive"), 0.3)
 
 // A question comes in, the key goes down, the answer is there
 const CHATS = [
@@ -371,7 +395,7 @@ async function chat() {
     reply.classList.add("in")
     return
   }
-  await wait(1100)
+  await wait(1900)
   for (let at = 0; at < CHATS.length * 3; at++) {
     await untilSeen(find("chat"))
     const [question, answer] = CHATS[at % CHATS.length]

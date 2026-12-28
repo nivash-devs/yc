@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Ardent listens while you hold right Option and writes down what you say. The sound never leaves your Mac.</string>
+  <string>Entopia listens while you hold right Option and writes down what you say. The sound never leaves your Mac.</string>
 </dict>
 </plist>

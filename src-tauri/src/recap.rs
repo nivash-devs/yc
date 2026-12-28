@@ -453,7 +453,7 @@ fn listed(names: &[String]) -> String {
 fn not_read_yet(app: Option<&str>) -> Answer {
     let name = app.unwrap_or("WhatsApp");
     let which = app.unwrap_or("your chats");
-    let text = format!("I don't know {which} yet. Open Ardent, go to Your chats and mail and press Read my {name}.");
+    let text = format!("I don't know {which} yet. Open Entopia, go to Your chats and mail and press Read my {name}.");
     Answer { text, shown: Shown::default(), recent: Vec::new() }
 }
 

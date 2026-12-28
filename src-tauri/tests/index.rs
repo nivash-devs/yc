@@ -1,7 +1,7 @@
 //! Follows files through being added, changed and removed. Needs no AI models.
-use ardent_lib::db::Db;
-use ardent_lib::extract::Section;
-use ardent_lib::lock::Key;
+use entopia_lib::db::Db;
+use entopia_lib::extract::Section;
+use entopia_lib::lock::Key;
 
 fn section(text: &str) -> Section {
     Section { page: Some(1), label: "Page 1".into(), text: text.into() }
@@ -9,7 +9,7 @@ fn section(text: &str) -> Section {
 
 #[test]
 fn files_can_be_added_changed_and_removed() {
-    let folder = std::env::temp_dir().join(format!("ardent-index-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("entopia-index-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let path = folder.join("index.db");
     let db = Db::open(&path, &Key::for_tests()).unwrap();

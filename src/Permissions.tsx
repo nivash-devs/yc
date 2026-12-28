@@ -34,7 +34,7 @@ export default function Permissions({ only, onError }: Props) {
           </li>
         ))}
       </ul>
-      <p className="small">Switch Ardent on in the page that opens. If your Mac asks to reopen Ardent, say yes.</p>
+      <p className="small">Switch Entopia on in the page that opens. If your Mac asks to reopen Entopia, say yes.</p>
     </section>
   )
 }

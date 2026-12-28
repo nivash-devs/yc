@@ -1,7 +1,7 @@
 //! Asking for files by their kind and age, over a real folder and without the AI models.
-use ardent_lib::chat::{self, Turn};
-use ardent_lib::core::Core;
-use ardent_lib::paths::Paths;
+use entopia_lib::chat::{self, Turn};
+use entopia_lib::core::Core;
+use entopia_lib::paths::Paths;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -9,7 +9,7 @@ const TODAY: &str = "Friday, 25 December 2026";
 
 #[tokio::test]
 async fn the_newest_file_is_found() {
-    let base = std::env::temp_dir().join(format!("ardent-found-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("entopia-found-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let files = base.join("files");
     std::fs::create_dir_all(files.join("Kaveri")).unwrap();

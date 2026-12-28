@@ -1,4 +1,9 @@
-# Ardent
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/entopia-on-dark.svg">
+    <img src="brand/entopia-on-light.svg" alt="Entopia" height="72">
+  </picture>
+</h1>
 
 [Download for Windows or Mac](https://nivash-devs.github.io/yc/)
 
@@ -23,8 +28,8 @@ A private assistant that has read your files. Ask it anything about them, or let
 - Knows what is in your folders, videos and other files it cannot read included
 - Writes the replies before you ask. In the morning it says who is waiting, with the answer ready to check. One button puts it into the chat, and you press send. If only you know the answer, it asks you first
 - Reads Gmail, Google Calendar and Google Drive in one of two ways
-  - Straight from Google. Ardent asks Google itself, may only read, and no one stands in between
-  - Through the Claude or ChatGPT you pay for. Ardent starts their own program with your own sign-in and allows only tools that read. What is read goes through Anthropic or OpenAI. ChatGPT is not tested yet
+  - Straight from Google. Entopia asks Google itself, may only read, and no one stands in between
+  - Through the Claude or ChatGPT you pay for. Entopia starts their own program with your own sign-in and allows only tools that read. What is read goes through Anthropic or OpenAI. ChatGPT is not tested yet
 - Knows your calendar from Google, Outlook, iCloud or the Mac, so it can tell you if you are free
 - Locks everything it saved with a key that only your user account on this computer has. You can forget one chat, one app or everything
 - Tells you when a new version is out and installs it with one click

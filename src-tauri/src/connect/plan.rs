@@ -1,5 +1,5 @@
 //! Reads mail, calendar and documents through the Claude or ChatGPT the user already pays for. It starts the program
-//! those companies make for it, with the user's own sign-in. Ardent never sees that sign-in, and only lets the program
+//! those companies make for it, with the user's own sign-in. Entopia never sees that sign-in, and only lets the program
 //! use tools that read. What is read goes through their servers, and the setup says so.
 use super::google::Account;
 use super::{Doing, FILE, PLAN, Wanted, keep_mail, mail_talk, set};
