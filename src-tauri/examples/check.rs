@@ -34,7 +34,7 @@ async fn main() -> anyhow::Result<()> {
         core.use_mind(mind).await?;
     }
     println!("Model {}", core.mind().id);
-    models::download_missing(&reqwest::Client::new(), &core.paths, core.mind(), |_, _| {}).await?;
+    models::download_missing(&reqwest::Client::new(), &core.paths, Some(core.mind()), |_, _| {}).await?;
 
     let start = Instant::now();
     core.index_once(&|| {}).await?;

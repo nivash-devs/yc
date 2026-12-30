@@ -43,6 +43,10 @@ async fn it_reads_everything_without_being_told() {
     core.db.add_folder(&home.join("Documents").join("Private")).unwrap();
     everywhere::turn_on(&core.db).unwrap();
     assert!(!core.db.folders().unwrap().contains(&home.join("Documents").join("Private")));
+    // Another drive of the computer that runs this has nothing to do with Tara
+    for folder in core.db.folders().unwrap().into_iter().filter(|f| !f.starts_with(&home)) {
+        everywhere::leave_out(&core.db, folder).unwrap();
+    }
     core.index_once(&|| {}).await.unwrap();
     let found = ["apple", "secret", "banana", "cherry", "poison"].map(count);
     assert_eq!(found, [1, 1, 1, 1, 0]);
