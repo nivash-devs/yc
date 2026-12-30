@@ -1,6 +1,6 @@
 //! What the assistant knows about the user. It reads each file once while the computer rests, writes down what it
 //! is, and folds the useful parts into one page of notes. All of it stays in the local database.
-use crate::chat::{self, cut};
+use crate::chat::cut;
 use crate::core::Core;
 use crate::db::Db;
 use crate::engine::State;
@@ -125,13 +125,13 @@ pub async fn learn_forever(core: &Arc<Core>, changed: impl Fn()) {
             learner.stopped.store(false, Ordering::SeqCst);
         }
         // People come before files
-        if rest::is_resting(REST_WRITING) && core.mind().is_present(&core.paths) {
+        if rest::is_resting(REST_WRITING) && core.can_write() {
             if let Err(error) = crate::ready::prepare(core, &changed).await {
                 eprintln!("No replies: {error:#}");
             }
         }
         let nothing = core.db.learning_counts().is_ok_and(|(_, left)| left == 0) && core.db.unnoted().is_ok_and(|n| n.is_empty());
-        if nothing || !core.mind().is_present(&core.paths) {
+        if nothing || !core.can_write() || !may_read_more(core).unwrap_or(false) {
             learner.wanted.store(false, Ordering::SeqCst);
             continue;
         }
@@ -147,9 +147,7 @@ pub async fn learn_forever(core: &Arc<Core>, changed: impl Fn()) {
         learner.running.store(false, Ordering::SeqCst);
         changed();
         // The model forgot the start of the chat while it was reading files
-        if let Ok(system) = chat::system(core) {
-            let _ = unless_interrupted(core, core.engine.warm_chat(&system)).await;
-        }
+        let _ = unless_interrupted(core, core.wake()).await;
     }
 }
 
@@ -177,18 +175,44 @@ pub async fn learn(core: &Core, changed: &impl Fn()) -> Result<()> {
             }
             continue;
         }
-        let Some(file) = unread else { return Ok(()) };
+        let Some(file) = unread.filter(|_| may_read_more(core).unwrap_or(false)) else { return Ok(()) };
         *core.learner.current.lock().unwrap() = Some(file.name.clone());
         changed();
-        let note = if file.text.chars().filter(|c| c.is_alphanumeric()).count() < TOO_LITTLE {
+        let asks = file.text.chars().filter(|c| c.is_alphanumeric()).count() >= TOO_LITTLE;
+        let note = if !asks {
             Some(Ok(Note { summary: String::new(), title: String::new(), useful: false }))
         } else {
             unless_interrupted(core, read_file(core, &file)).await
         };
         if let Some(note) = note {
             core.db.save_learned(&file, &note?)?;
+            if asks {
+                count_read(core)?;
+            }
         }
     }
+}
+
+const READ_TODAY: &str = "read elsewhere";
+
+fn read_today(core: &Core) -> Result<(String, usize)> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let count = core.db.setting(READ_TODAY)?.strip_prefix(&today).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    Ok((today, count))
+}
+
+/// The AI on this computer may read all day long. A bigger one costs money or uses up a plan, so it gets the newest few.
+fn may_read_more(core: &Core) -> Result<bool> {
+    const MOST: usize = 60;
+    Ok(core.brain().is_none() || read_today(core)?.1 < MOST)
+}
+
+fn count_read(core: &Core) -> Result<()> {
+    if core.brain().is_none() {
+        return Ok(());
+    }
+    let (today, count) = read_today(core)?;
+    core.db.save_setting(READ_TODAY, &format!("{today} {}", count + 1))
 }
 
 /// Drops the work as soon as the user asks something or presses stop. It is done again later.
@@ -238,7 +262,7 @@ async fn generate(
 ) -> Result<String> {
     let messages = json!([{ "role": "system", "content": rules }, { "role": "user", "content": content }]);
     let mut answer = String::new();
-    core.engine.generate(&messages, most, schema.as_ref(), |text| answer.push_str(text)).await?;
+    core.generate(&messages, most, schema.as_ref(), |text| answer.push_str(text)).await?;
     Ok(answer.trim().replace("**", ""))
 }
 

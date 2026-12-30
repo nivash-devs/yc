@@ -8,9 +8,13 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 const START_TIMEOUT: Duration = Duration::from_secs(240);
+/// How long waking up takes until this computer has shown how long it needs
+const FIRST_GUESS: Duration = Duration::from_secs(45);
+/// How long the last times took, for each model
+const WAKE_TIMES: &str = "wake-times.json";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
@@ -96,12 +100,39 @@ impl Drop for ResetIfDropped<'_> {
     }
 }
 
+/// The AI is loading and reading its rules. Until it is through, every question waits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Waking {
+    since: Instant,
+    usual: Duration,
+}
+
+impl Waking {
+    /// For the bars in the app and beside a page, in milliseconds.
+    pub fn told(&self) -> Value {
+        json!({ "passed": self.since.elapsed().as_millis() as u64, "usual": self.usual.as_millis() as u64 })
+    }
+}
+
+/// A question that is stopped halfway must not leave the bar behind.
+struct EndsWaking<'a>(&'a Engine);
+
+impl Drop for EndsWaking<'_> {
+    fn drop(&mut self) {
+        // While it starts, whoever started it says when it is over
+        if self.0.chat.state() != State::Starting {
+            self.0.end_waking();
+        }
+    }
+}
+
 pub struct Engine {
     paths: Paths,
     http: reqwest::Client,
     embed: Server,
     chat: Server,
     closing: AtomicBool,
+    waking: watch::Sender<Option<Waking>>,
     #[cfg(windows)]
     job: job::Job,
 }
@@ -127,10 +158,12 @@ impl Engine {
                 "chat",
                 &mind.model,
                 Some(&mind.helper),
-                &["-c", "12288", "-np", "1", "--cache-ram", "0"],
+                // The rules for the chat, for websites and for pages all stay read, going back and forth takes no time then
+                &["-c", "12288", "-np", "1", "--cache-ram", "512"],
                 &["-ub", "128"],
             ),
             closing: AtomicBool::new(false),
+            waking: watch::Sender::new(None),
             #[cfg(windows)]
             job: job::Job::new()?,
         })
@@ -156,6 +189,48 @@ impl Engine {
         self.chat.state()
     }
 
+    /// Tells whenever the big model starts waking up and when it can answer.
+    pub fn waking(&self) -> watch::Receiver<Option<Waking>> {
+        self.waking.subscribe()
+    }
+
+    fn begin_waking(&self) {
+        let usual = usual(&self.wake_times(), self.chat_file());
+        self.waking.send_if_modified(|now| {
+            // A second try belongs to the same wait
+            let is_new = now.is_none();
+            now.get_or_insert(Waking { since: Instant::now(), usual });
+            is_new
+        });
+    }
+
+    fn end_waking(&self) -> Option<Waking> {
+        let mut was = None;
+        self.waking.send_if_modified(|now| {
+            was = now.take();
+            was.is_some()
+        });
+        was
+    }
+
+    /// Its first words are there. The next time the bar knows how long that takes on this computer.
+    fn is_awake(&self) {
+        let Some(waking) = self.end_waking() else { return };
+        let mut times = self.wake_times();
+        remember(&mut times, self.chat_file(), waking.since.elapsed());
+        // Only the guess gets worse without it
+        let _ = std::fs::write(self.paths.data.join(WAKE_TIMES), times.to_string());
+    }
+
+    fn chat_file(&self) -> &'static str {
+        self.chat.model.lock().unwrap().file
+    }
+
+    fn wake_times(&self) -> Value {
+        let text = std::fs::read_to_string(self.paths.data.join(WAKE_TIMES)).unwrap_or_default();
+        serde_json::from_str(&text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
+    }
+
     pub async fn warm_embed(&self) -> Result<()> {
         self.ensure(&self.embed).await.map(|_| ())
     }
@@ -170,6 +245,7 @@ impl Engine {
 
     /// Reads the start of a conversation again after something else was asked in between.
     pub async fn read_ahead(&self, system: &str) -> Result<()> {
+        let _ends = EndsWaking(self);
         self.ensure(&self.chat).await?;
         let hello = json!([{ "role": "system", "content": system }, { "role": "user", "content": "Hello" }]);
         self.generate(&hello, 1, None, |_| {}).await
@@ -185,6 +261,9 @@ impl Engine {
             *slot = None;
         }
         server.state.store(State::Starting as u8, Ordering::Relaxed);
+        if std::ptr::eq(server, &self.chat) {
+            self.begin_waking();
+        }
         let _reset = ResetIfDropped(&server.state);
         let failures = server.failures.load(Ordering::Relaxed);
         let mut started = self.start(server, failures).await;
@@ -377,6 +456,7 @@ impl Engine {
         schema: Option<&Value>,
         mut on_text: impl FnMut(&str),
     ) -> Result<()> {
+        let _ends = EndsWaking(self);
         loop {
             let address = self.ensure(&self.chat).await?;
             let mut wrote = false;
@@ -411,9 +491,14 @@ impl Engine {
             "temperature": 0,
             "max_tokens": max_tokens,
             "stream": true,
-            "chat_template_kwargs": { "enable_thinking": false }
+            "chat_template_kwargs": { "enable_thinking": false },
+            // With a schema it thinks all the same, unseen, until there is no room left for the answer
+            "thinking_budget_tokens": 0
         });
-        if let Some(schema) = schema {
+        // Text is a grammar, for answers that are too short for JSON
+        if let Some(grammar) = schema.and_then(Value::as_str) {
+            body["grammar"] = grammar.into();
+        } else if let Some(schema) = schema {
             body["response_format"] = json!({ "type": "json_schema", "json_schema": { "schema": schema } });
         }
         let response = self
@@ -439,6 +524,7 @@ impl Engine {
                 let line = String::from_utf8_lossy(&line);
                 let Some(data) = line.trim().strip_prefix("data:") else { continue };
                 if data.trim() == "[DONE]" {
+                    self.is_awake();
                     self.chat.touch();
                     return Ok(());
                 }
@@ -450,6 +536,7 @@ impl Engine {
                     bail!("The AI could not answer. {message}");
                 }
                 if let Some(text) = event["choices"][0]["delta"]["content"].as_str() {
+                    self.is_awake();
                     on_text(text);
                 }
             }
@@ -510,6 +597,18 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
+/// The slowest of the last few times. A bar that is early is nicer than one that is late.
+fn usual(times: &Value, file: &str) -> Duration {
+    let slowest = times[file].as_array().into_iter().flatten().filter_map(Value::as_u64).max();
+    slowest.map_or(FIRST_GUESS, |ms| Duration::from_millis(ms).clamp(Duration::from_secs(3), START_TIMEOUT))
+}
+
+fn remember(times: &mut Value, file: &str, took: Duration) {
+    let mut last: Vec<u64> = times[file].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+    last.push(took.as_millis() as u64);
+    times[file] = json!(last[last.len().saturating_sub(3)..]);
+}
+
 fn normalize(mut vector: Vec<f32>) -> Vec<f32> {
     let length = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
     if length > 0.0 {
@@ -567,5 +666,48 @@ mod job {
             unsafe { AssignProcessToJobObject(self.0, HANDLE(process as _))? };
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learns_how_long_waking_up_takes() {
+        let mut times = json!({});
+        assert_eq!(usual(&times, "big"), FIRST_GUESS);
+        for seconds in [60, 20, 31, 24] {
+            remember(&mut times, "big", Duration::from_secs(seconds));
+        }
+        // The slow first time is forgotten after three more
+        assert_eq!(usual(&times, "big"), Duration::from_secs(31));
+        assert_eq!(usual(&times, "small"), FIRST_GUESS);
+        remember(&mut times, "small", Duration::from_millis(400));
+        assert_eq!(usual(&times, "small"), Duration::from_secs(3));
+        // A broken file only costs the guess
+        assert_eq!(usual(&json!({ "big": "soon" }), "big"), FIRST_GUESS);
+    }
+
+    #[tokio::test]
+    async fn the_bar_never_stays_behind() {
+        let folder = std::env::temp_dir().join(format!("entopia-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let engine = Engine::new(Paths::without_models(folder.clone()), &models::FAST).unwrap();
+        let waking = engine.waking();
+        // No model there, so the start fails
+        assert!(engine.warm_chat("Rules").await.is_err());
+        assert_eq!(*waking.borrow(), None);
+        engine.begin_waking();
+        let since = waking.borrow().unwrap().since;
+        engine.begin_waking();
+        assert_eq!(waking.borrow().unwrap().since, since);
+        engine.is_awake();
+        assert_eq!(*waking.borrow(), None);
+        assert!(folder.join(WAKE_TIMES).exists());
+        engine.begin_waking();
+        drop(EndsWaking(&engine));
+        assert_eq!(*waking.borrow(), None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

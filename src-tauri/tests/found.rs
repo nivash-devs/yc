@@ -52,7 +52,7 @@ async fn the_newest_file_is_found() {
     // A text has no picture of its page, so it gets a button
     let (answer, found) = ask("show me my newest file").await;
     assert_eq!((answer.as_str(), found), ("Your newest file is todo.txt, from today [1]", vec![("todo.txt".to_string(), false)]));
-    assert_eq!(ask("find my latest spreadsheet").await, ("There is no spreadsheet in the folders you added.".to_string(), vec![]));
+    assert_eq!(ask("find my latest spreadsheet").await, ("There is no spreadsheet in your files.".to_string(), vec![]));
     // A name that no file has goes to the search
     assert!(!chat::prepare(&core, &[], "find the zebra pdf", TODAY).await.unwrap().is_ready());
     let _ = std::fs::remove_dir_all(&base);

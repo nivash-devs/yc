@@ -1,6 +1,5 @@
 //! What the user wants when they say or type something. The usual ways to ask are known here, so nothing has to be
 //! thought about before the work starts.
-use super::cursor::Act;
 use crate::replies::is_question;
 
 #[derive(Debug, PartialEq)]
@@ -240,7 +239,7 @@ const EVERYBODY: &[&str] = &[
     "with", "by", "here", "catch", "bring", "speed", "at", "world", "life",
 ];
 /// Said out of politeness or habit
-const POLITE: &[&str] = &[
+const POLITE: &[&str] = &["now", "then", 
     "hey",
     "hi",
     "yo",
@@ -251,6 +250,11 @@ const POLITE: &[&str] = &[
     "so",
     "um",
     "uh",
+    "idk",
+    "i dont know",
+    "i don't know",
+    "like",
+    "maybe",
     "please",
     "just",
     "can you",
@@ -267,15 +271,28 @@ const POLITE: &[&str] = &[
     "now",
 ];
 
-/// What the mouse should do. What to type keeps the capitals of the user.
-pub fn to_act(said: &str) -> Option<Act> {
-    let kept = said.trim();
-    let lower = kept.to_lowercase().replace('’', "'");
-    let act = super::cursor::act(without_politeness(&lower))?;
-    let Act::Type { text, into } = act else { return Some(act) };
-    let at = lower.find(&text).filter(|_| lower.len() == kept.len());
-    let text = at.and_then(|at| kept.get(at..at + text.len())).map_or(text, String::from);
-    Some(Act::Type { text, into })
+/// "Click the second tab" and "scroll down", for the page in front.
+pub fn to_press(said: &str) -> bool {
+    let lower = said.to_lowercase().replace('’', "'");
+    let bare = without_politeness(lower.trim());
+    if starts_with(bare, "scroll") {
+        return true;
+    }
+    let verbs = ["click on", "click", "press on", "press", "tap on", "tap"];
+    let Some(verb) = verbs.iter().find(|v| starts_with(bare, v)) else { return false };
+    // "Press ahead with the plan" is no button
+    let next = bare[verb.len()..].split_whitespace().next().unwrap_or("");
+    !["", "ahead", "for", "release", "me", "conference"].contains(&next)
+}
+
+/// Opening something needs nothing but the usual way.
+pub fn is_only_open(said: &str) -> bool {
+    to_open(said).is_some_and(|(what, is_sure)| is_sure && super::open::site(&what).is_none())
+}
+
+pub fn is_chat(name: &str) -> bool {
+    let name = name.to_lowercase();
+    CHATS.contains(&name.as_str()) || is_app(&name)
 }
 
 /// What to open, and if that is surely what the user wants. "Start the mail with hello" is not about opening.
@@ -536,7 +553,7 @@ pub fn kind(said: &str) -> Option<Kind> {
     let starts = |list: &[&str]| list.iter().any(|s| starts_with(bare, s));
     if starts(&["open", "launch", "start", "go to", "take me to", "bring up", "pull up", "play", "google"]) {
         Some(Kind::Open)
-    } else if super::cursor::act(bare).is_some() {
+    } else if to_press(bare) {
         Some(Kind::Act)
     } else if starts(LOOK_UP) || starts(&["summarize", "summarise", "sum up", "sum it up", "recap", "read", "show"]) {
         Some(Kind::Look)
@@ -562,7 +579,8 @@ pub fn to_search(said: &str) -> Option<(String, String)> {
     if let Some(what) = after("google") {
         return Some((what, "google".into()));
     }
-    let what = ["search for", "search up", "search", "look up", "find", "play"].iter().find_map(|v| after(v))?;
+    let verbs = ["search for", "search up", "search", "look up", "look for", "find me", "find", "get me", "show me", "play"];
+    let what = verbs.iter().find_map(|v| after(v))?;
     if let Some((site, what)) = what.split_once(" for ")
         && site.split_whitespace().count() <= 2
     {
@@ -576,7 +594,7 @@ pub fn starts_with(text: &str, start: &str) -> bool {
     text.strip_prefix(start).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '\''))
 }
 
-fn without_politeness(mut text: &str) -> &str {
+pub fn without_politeness(mut text: &str) -> &str {
     while let Some(start) = POLITE.iter().find(|p| starts_with(text, p)) {
         text = text[start.len()..].trim_start_matches(|c: char| !c.is_alphanumeric());
     }
@@ -646,10 +664,13 @@ mod tests {
     }
 
     #[test]
-    fn typing_keeps_the_capitals() {
-        let wanted = Act::Type { text: "Hi Tara".into(), into: None };
-        assert_eq!(to_act("Please type Hi Tara"), Some(wanted));
-        assert_eq!(to_act("tell Tara to click the link"), None);
+    fn a_button_is_no_figure_of_speech() {
+        for said in ["click on settings", "Please scroll down", "press the blue button"] {
+            assert!(to_press(said), "{said}");
+        }
+        for said in ["tell Tara to click the link", "press ahead with the plan", "click"] {
+            assert!(!to_press(said), "{said}");
+        }
         assert_eq!(kind("click on settings"), Some(Kind::Act));
     }
 

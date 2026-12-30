@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import * as api from "./api"
-import type { Connections, Doing, FoundPlan, PlanId, Wanted } from "./api"
+import type { Connections, Doing, FoundPlan, MindId, PlanId, Wanted } from "./api"
+import { nameOf } from "./Outside"
 
 const ALL: Wanted = { mail: true, calendar: true, files: true }
 const KINDS: { id: keyof Wanted; name: string }[] = [
@@ -29,8 +30,10 @@ export function useConnections(onError: OnError) {
   return { all, load }
 }
 
+type Props = { all: Connections; brain: MindId | null; load: () => void; onError: OnError }
+
 /** Both ways, for the page with the apps. */
-export default function Accounts({ all, load, onError }: { all: Connections; load: () => void; onError: OnError }) {
+export default function Accounts({ all, brain, load, onError }: Props) {
   const [plan, setPlan] = useState<PlanId | null>(null)
   const act = (work: Promise<unknown>) => work.then(load, onError)
   return (
@@ -39,7 +42,14 @@ export default function Accounts({ all, load, onError }: { all: Connections; loa
       {all.plan ? <UsedPlan all={all} act={act} /> : !all.google.isConnected && plan && (
         <Plan id={plan} act={act} onOther={() => setPlan(null)} onError={onError} />
       )}
-      {(!all.plan || all.google.isConnected) && !plan && <Google all={all} act={act} onError={onError} />}
+      {(!all.plan || all.google.isConnected) && !plan && (brain ? (
+        <p className="soft">
+          Google doesn't let apps pass your mails on to {nameOf(brain)}. To connect Google here, switch to Entopia's own AI
+          first.
+        </p>
+      ) : (
+        <Google all={all} act={act} onError={onError} />
+      ))}
       {!all.plan && !plan && !all.google.isConnected && (
         <p className="small row">
           You pay for Claude or ChatGPT?

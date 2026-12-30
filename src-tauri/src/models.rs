@@ -81,10 +81,15 @@ impl Mind {
         [&FAST, &SMART].into_iter().find(|m| m.id == id)
     }
 
-    /// The one the user picked. Someone who only has the big one from before keeps it.
+    /// The one the user picked, or the one that is there already. A new user gets the better one.
     pub fn chosen(setting: &str, paths: &Paths) -> &'static Mind {
-        let only_smart = SMART.model.path(paths).is_some() && FAST.model.path(paths).is_none();
-        Self::by_id(setting).unwrap_or(if only_smart { &SMART } else { &FAST })
+        let there = [&SMART, &FAST].into_iter().find(|m| m.model.path(paths).is_some());
+        Self::by_id(setting).or(there).unwrap_or_else(|| Self::for_memory(crate::memory_size::total()))
+    }
+
+    /// The better one needs about 6 GB for itself, which would bring a small computer to a halt.
+    fn for_memory(total: Option<u64>) -> &'static Mind {
+        if total.is_some_and(|bytes| bytes < 12_000_000_000) { &FAST } else { &SMART }
     }
 
     /// Whether it can work. The helper is not needed for that.
@@ -92,26 +97,35 @@ impl Mind {
         EMBED.path(paths).is_some() && self.model.path(paths).is_some()
     }
 
-    fn missing(&self, paths: &Paths) -> Vec<&Model> {
+    fn missing(&'static self, paths: &Paths) -> Vec<&'static Model> {
         [&EMBED, &self.model, &self.helper].into_iter().filter(|m| m.path(paths).is_none()).collect()
     }
 
-    pub fn left_to_download(&self, paths: &Paths) -> u64 {
-        let dir = paths.models_download_dir();
-        // What is there already, if it was paused
-        let there = |m: &Model| std::fs::metadata(part_of(m, &dir)).map_or(0, |f| f.len());
-        self.missing(paths).iter().map(|m| m.size.saturating_sub(there(m))).sum()
+}
+
+/// What has to be here. If a bigger AI writes, that is only the search.
+fn missing(paths: &Paths, mind: Option<&'static Mind>) -> Vec<&'static Model> {
+    match mind {
+        Some(mind) => mind.missing(paths),
+        None => [&EMBED].into_iter().filter(|m| m.path(paths).is_none()).collect(),
     }
+}
+
+pub fn left_to_download(paths: &Paths, mind: Option<&'static Mind>) -> u64 {
+    let dir = paths.models_download_dir();
+    // What is there already, if it was paused
+    let there = |m: &Model| std::fs::metadata(part_of(m, &dir)).map_or(0, |f| f.len());
+    missing(paths, mind).iter().map(|m| m.size.saturating_sub(there(m))).sum()
 }
 
 /// Downloads whatever is missing. `progress` gets (bytes done, bytes total).
 pub async fn download_missing(
     http: &reqwest::Client,
     paths: &Paths,
-    mind: &Mind,
+    mind: Option<&'static Mind>,
     progress: impl Fn(u64, u64),
 ) -> Result<()> {
-    download_all(http, paths, mind.missing(paths), progress).await
+    download_all(http, paths, missing(paths, mind), progress).await
 }
 
 pub async fn download_voice(http: &reqwest::Client, paths: &Paths, progress: impl Fn(u64, u64)) -> Result<()> {
@@ -215,4 +229,25 @@ async fn download(http: &reqwest::Client, model: &Model, dir: &Path, progress: i
     }
     tokio::fs::rename(&part, dir.join(model.file)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_user_gets_the_better_one() {
+        let data = tempfile::tempdir().unwrap();
+        let paths = Paths::without_models(data.path().into());
+        assert_eq!(Mind::for_memory(Some(16_900_000_000)).id, "smart");
+        assert_eq!(Mind::for_memory(None).id, "smart");
+        assert_eq!(Mind::for_memory(Some(8_500_000_000)).id, "fast");
+        assert_eq!(Mind::chosen("fast", &paths).id, "fast");
+        // Whoever has the fast one from before does not download 5 GB again
+        std::fs::create_dir_all(paths.models_download_dir()).unwrap();
+        let file = std::fs::File::create(paths.models_download_dir().join(FAST.model.file)).unwrap();
+        file.set_len(FAST.model.size).unwrap();
+        assert_eq!(Mind::chosen("", &paths).id, "fast");
+        assert_eq!(Mind::chosen("smart", &paths).id, "smart");
+    }
 }

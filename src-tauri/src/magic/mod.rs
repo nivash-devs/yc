@@ -1,29 +1,31 @@
-//! Magic Reply. One tap on the right Ctrl key, or right Option on a Mac, and a drawer comes in from the left, two taps
-//! and a reply appears in the box the user is typing in. Only the window in front is read, only when asked, and nothing is ever sent or kept.
+//! The shortcuts. One tap on the left Alt key, or left Option on a Mac, and a reply appears in the box the user is
+//! typing in. The right one opens a drawer from the left, or listens while it is held. Only the window in front is read,
+//! only when asked, and nothing is ever sent or kept.
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(target_os = "macos", path = "mac.rs")]
 mod desktop;
 mod monitors;
 mod cards;
-mod cursor;
 pub mod news;
 pub mod open;
 pub mod orders;
 mod page;
-mod plan;
+pub mod plan;
 mod screen;
 mod talk;
 mod taps;
 mod voice;
 
+use crate::browser::Tab;
+use crate::errand;
 use crate::chat;
 use crate::core::Core;
-use crate::engine::State;
 use crate::messages;
 use crate::pictures;
 use crate::recap::{self, Card, Shown as Chats};
 use crate::models::{self, VOICE};
 use crate::search::{harmless, words};
+use crate::usage::{self, Used};
 use anyhow::{Context, Result, bail};
 use futures_util::FutureExt;
 use orders::Order;
@@ -36,7 +38,6 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use talk::Said;
-use taps::Tap;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
@@ -48,11 +49,6 @@ pub use voice::{ask_to_listen, may_listen};
 
 const PANEL: &str = "panel";
 const PANEL_WIDTH: f64 = 368.0;
-/// The ring around the mouse while it goes somewhere by itself
-const POINTER: &str = "pointer";
-const POINTER_SIZE: f64 = 84.0;
-/// Until then it could still become two taps
-const SECOND_TAP: Duration = Duration::from_millis(420);
 /// How long the drawer takes to slide out
 const SLIDE: Duration = Duration::from_millis(220);
 
@@ -129,6 +125,8 @@ pub struct Magic {
     heard: Mutex<String>,
     /// Everything the user asked for in one go, and what came out so far
     steps: Mutex<(Vec<Step>, Vec<Note>)>,
+    /// The tab the steps before this one worked in
+    tab: Mutex<Option<Tab>>,
     /// The last things the user said and what came of them, so "nah, shorter" means something
     past: Mutex<VecDeque<Past>>,
 }
@@ -213,7 +211,7 @@ pub fn is_on(core: &Core) -> bool {
 pub fn listen(app: &AppHandle) -> Result<()> {
     // The drawer has to be there at once when it is needed
     let panel = WebviewWindowBuilder::new(app, PANEL, WebviewUrl::default())
-        .title("Magic Reply")
+        .title("Entopia")
         .inner_size(PANEL_WIDTH, 240.0)
         .decorations(false)
         .transparent(true)
@@ -225,20 +223,6 @@ pub fn listen(app: &AppHandle) -> Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
-    let pointer = WebviewWindowBuilder::new(app, POINTER, WebviewUrl::default())
-        .title("Entopia pointer")
-        .inner_size(POINTER_SIZE, POINTER_SIZE)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focusable(false)
-        .focused(false)
-        .visible(false)
-        .build()?;
-    let _ = pointer.set_ignore_cursor_events(true);
     let handle = app.clone();
     panel.on_window_event(move |event| {
         if let tauri::WindowEvent::Focused(false) = event {
@@ -251,17 +235,15 @@ pub fn listen(app: &AppHandle) -> Result<()> {
     std::thread::spawn(move || {
         desktop::watch_keys(move |key| match key {
             // Whoever stands in front of a locked computer gets nothing out of it
-            desktop::Key::Down | desktop::Key::Tapped(_) | desktop::Key::Held if crate::apps::system::is_locked() => {
+            desktop::Key::Down | desktop::Key::Tapped | desktop::Key::Held if crate::apps::system::is_locked() => {
                 forget_sound(&app);
             }
             desktop::Key::Down => listen_in(&app),
-            desktop::Key::Tapped(tap) => {
+            desktop::Key::Tapped => {
                 forget_sound(&app);
-                match tap {
-                    Tap::Once => tapped(&app),
-                    Tap::Twice => start(&app, Task::Reply),
-                }
+                tapped(&app);
             }
+            desktop::Key::Answer => reply_key(&app),
             desktop::Key::Held => held(&app),
             desktop::Key::Up => stop_listening(&app),
             desktop::Key::Other => {
@@ -303,23 +285,32 @@ fn tapped(app: &AppHandle) {
         return close(app);
     }
     magic.target.store(desktop::front(), Ordering::SeqCst);
-    let typed = magic.typed.load(Ordering::Relaxed);
     move_panel(app);
     show(app, Note { state: "menu", ..Default::default() });
-    if core.engine.chat_state() == State::Off {
+    if core.is_asleep() {
         crate::warm_up(core);
     }
-    // The box keeps the cursor until it is clear that no second tap comes
-    let shown = magic.shown.load(Ordering::SeqCst);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(SECOND_TAP).await;
-        let magic = app.state::<Magic>();
-        if magic.shown.load(Ordering::SeqCst) != shown {
-            return;
-        }
-        if magic.typed.load(Ordering::Relaxed) == typed { take_focus(&app) } else { close(&app) }
-    });
+    take_focus(app);
+}
+
+/// Its own key, which writes the answer right into the box the cursor is in.
+fn reply_key(app: &AppHandle) {
+    let magic = app.state::<Magic>();
+    let core = app.state::<Arc<Core>>().inner().clone();
+    if !is_on(&core) || crate::apps::system::is_locked() || magic.running.load(Ordering::SeqCst) {
+        return;
+    }
+    // Before the AI is here, the setup lets the user practise with this key
+    if !core.is_ready()
+        && app.get_webview_window("main").is_some_and(|main| main.is_focused().unwrap_or(false))
+    {
+        return;
+    }
+    if !is_panel_in_front(app) {
+        magic.target.store(desktop::front(), Ordering::SeqCst);
+        move_panel(app);
+    }
+    start(app, Task::Reply);
 }
 
 /// The key went down. Nobody knows yet if it is a tap, but what is said from now on is not lost.
@@ -505,6 +496,7 @@ fn start(app: &AppHandle, task: Task) {
         let magic = app.state::<Magic>();
         magic.heard.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *magic.steps.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+        *magic.tab.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let said = match &task {
             Task::Say(said) => said.clone(),
             Task::Reply => "Reply to this".into(),
@@ -528,6 +520,7 @@ fn start(app: &AppHandle, task: Task) {
                 }
             }
             Some(Err(error)) => {
+                usage::count(&core.db, Used::Failed);
                 show(&app, Note { state: "problem", text: error.to_string(), ..Default::default() });
                 hide_later(&app, Duration::from_secs(5));
             }
@@ -535,10 +528,9 @@ fn start(app: &AppHandle, task: Task) {
         }
         magic.running.store(false, Ordering::SeqCst);
         // It ran on instructions of its own, so the usual ones are read again before the next question
-        if core.engine.chat_state() == State::Ready
-            && let Ok(system) = chat::system(&core)
+        if core.is_awake()
         {
-            let _ = core.engine.read_ahead(&system).await;
+            let _ = core.read_ahead().await;
         }
     });
 }
@@ -565,7 +557,7 @@ fn past(app: &AppHandle) -> Vec<Past> {
     past.iter().filter(|p| p.at.elapsed() < FRESH).cloned().collect()
 }
 
-/// The window closes but Magic Reply keeps working. The first time the user is told so.
+/// The window closes but the shortcuts keep working. The first time the user is told so.
 pub fn stay(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -575,7 +567,7 @@ pub fn stay(app: &AppHandle) {
         let _ = core.db.save_setting("told_stay", "yes");
         app.state::<Magic>().target.store(desktop::front(), Ordering::SeqCst);
         move_panel(app);
-        say(app, "done", &format!("Still here for Magic Reply. Quit from {}", desktop::TRAY));
+        say(app, "done", &format!("Still here for your shortcuts. Quit from {}", desktop::TRAY));
         hide_later(app, Duration::from_secs(7));
     }
 }
@@ -654,12 +646,12 @@ async fn unseen<T: Send + 'static>(app: &AppHandle, look: impl FnOnce() -> Resul
 }
 
 async fn wake_up(app: &AppHandle, core: &Core, then: &str) -> Result<()> {
-    if !core.mind().is_present(&core.paths) {
-        bail!("Open Entopia once to download the AI");
+    if !core.can_write() {
+        bail!("Open Entopia once to set up its AI");
     }
-    if core.engine.chat_state() != State::Ready {
+    if !core.is_awake() {
         say(app, "waking", "Waking up the AI");
-        core.engine.warm_chat(&chat::system(core)?).await?;
+        core.wake().await?;
         say(app, "reading", then);
     }
     Ok(())
@@ -668,13 +660,21 @@ async fn wake_up(app: &AppHandle, core: &Core, then: &str) -> Result<()> {
 async fn run(app: &AppHandle, core: &Arc<Core>, task: Task) -> Result<Note> {
     let _busy = core.start_asking();
     match task {
-        Task::Reply => write(app, core).await,
+        Task::Reply => {
+            let note = write(app, core).await?;
+            usage::count(&core.db, Used::Reply);
+            Ok(note)
+        }
         Task::Summary => sum_up(app, core).await,
         Task::Correct => change(app, core, None, None).await,
-        Task::Say(said) => obey(app, core, &said).await,
+        Task::Say(said) => {
+            usage::count(&core.db, Used::Drawer);
+            obey(app, core, &said).await
+        }
         Task::GetVoice => get_voice(app, core).await,
         Task::Listen(ear) => {
             let said = hear(app, core, ear).await?;
+            usage::count(&core.db, Used::Voice);
             *app.state::<Magic>().heard.lock().unwrap_or_else(|e| e.into_inner()) = said.clone();
             obey(app, core, &said).await
         }
@@ -688,12 +688,12 @@ async fn obey(app: &AppHandle, core: &Arc<Core>, said: &str) -> Result<Note> {
     }
     let steps = match plan::plan(said) {
         plan::Plan::Steps(steps) => steps,
-        plan::Plan::Unclear if !core.mind().is_present(&core.paths) => vec![said.to_string()],
+        plan::Plan::Unclear if !core.can_write() => vec![said.to_string()],
         plan::Plan::Unclear => {
             say(app, "reading", "Working out what to do");
             wake_up(app, core, "Working out what to do").await?;
             let mut written = String::new();
-            core.engine.generate(&plan::ask(said), 900, Some(&plan::shape()), |text| written.push_str(text)).await?;
+            core.generate(&plan::ask(said), 900, Some(&plan::shape()), |text| written.push_str(text)).await?;
             plan::read(&written, said)
         }
     };
@@ -796,14 +796,22 @@ async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Res
     if let Some(wish @ (recap::Wish::Who(..) | recap::Wish::Chat(..) | recap::Wish::About(..) | recap::Wish::Photos(..) | recap::Wish::Waiting(..) | recap::Wish::Mails(..))) = wish {
         return chats(app, core, wish).await;
     }
-    if let Some(act) = orders::to_act(said) {
-        return use_cursor(app, core, act).await;
+    // Websites are used behind everything else, if the extension is there
+    let tab = *app.state::<Magic>().tab.lock().unwrap_or_else(|e| e.into_inner());
+    let is_press = orders::to_press(said);
+    if core.browser.ready(None).is_some() && (tab.is_some() || is_press || errand::is_errand(said)) && !orders::is_only_open(said) {
+        return browse(app, core, said, tab, is_press).await;
     }
-    if let Some((what, site)) = orders::to_search(said)
+    if is_press {
+        bail!(crate::browser::NOT_CONNECTED);
+    }
+    // Without it the page only gets opened
+    let (bare, browser) = errand::without_browser(said);
+    if let Some((what, site)) = orders::to_search(&bare)
         && let Some(found) = open::search(&what, &site)
     {
         let name = found.name.clone();
-        tokio::task::spawn_blocking(move || open::open(&[found], None)).await??;
+        open_in(browser, found).await?;
         return Ok(Note { state: "done", text: format!("Opened {name}"), ..Default::default() });
     }
     if let Some((what, is_sure)) = orders::to_open(said)
@@ -811,7 +819,8 @@ async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Res
     {
         return Ok(note);
     }
-    match orders::order(said) {
+    let order = orders::order(said);
+    match order {
         Order::Reply => write(app, core).await,
         Order::Summary => sum_up(app, core).await,
         Order::Correct => change(app, core, None, None).await,
@@ -820,6 +829,7 @@ async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Res
         Order::Who(network, just) => chats(app, core, recap::Wish::Who(network, just)).await,
         Order::AskMails => ask_mails(app, core, said).await,
         Order::AskChats(network) => ask_chats(app, core, network, said).await,
+        Order::Question if crate::web::way(core, &[], said).await == crate::web::Way::Web => from_web(app, core, said).await,
         Order::Question => answer(app, core, said).await,
         Order::Talk => talk_back(app, core, said, known).await,
         Order::Write if known.is_empty() => change(app, core, Some(said), None).await,
@@ -830,139 +840,54 @@ async fn step(app: &AppHandle, core: &Arc<Core>, said: &str, known: &str) -> Res
     }
 }
 
-/// The clicking is an experiment, so it is off until the user turns it on.
-pub fn may_click(core: &Core) -> bool {
-    core.db.setting("cursor").is_ok_and(|s| s == "on")
-}
-
-/// Puts the ring around a place on the screen. `state` is how it looks, go, press, stay or gone.
-fn ring(app: &AppHandle, at: Option<(i32, i32)>, state: Option<&str>) {
-    let Some(pointer) = app.get_webview_window(POINTER) else { return };
-    if let Some((x, y)) = at {
-        #[cfg(windows)]
-        {
-            let half = (POINTER_SIZE * pointer.scale_factor().unwrap_or(1.0) / 2.0) as i32;
-            let _ = pointer.set_position(tauri::PhysicalPosition::new(x - half, y - half));
+/// Does something on a website, in a tab of its own or the one in front if the user talks about that.
+async fn browse(app: &AppHandle, core: &Arc<Core>, said: &str, tab: Option<Tab>, is_press: bool) -> Result<Note> {
+    let mut tab = tab;
+    if tab.is_none() && is_press {
+        let link = core.browser.ready(None).context(crate::browser::NOT_CONNECTED)?;
+        tab = crate::browser::active(core, link).await?;
+        if tab.is_none() {
+            bail!("I can only press things on websites. Open one in your browser first");
         }
-        #[cfg(not(windows))]
-        let _ = pointer.set_position(tauri::LogicalPosition::new(
-            x as f64 - POINTER_SIZE / 2.0,
-            y as f64 - POINTER_SIZE / 2.0,
-        ));
     }
-    match state {
-        Some("gone") => {
-            let _ = app.emit_to(POINTER, "point", "gone");
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(260)).await;
-                let _ = app.get_webview_window(POINTER).map(|p| p.hide());
-            });
-        }
-        Some(state) => {
-            desktop::show(&pointer);
-            let _ = app.emit_to(POINTER, "point", state);
-        }
-        None => {}
-    }
-}
-
-/// Points, clicks, scrolls and types in the window the user is in, like they would do it.
-async fn use_cursor(app: &AppHandle, core: &Arc<Core>, act: cursor::Act) -> Result<Note> {
-    use crate::apps::system;
-    use cursor::Act;
-    if !may_click(core) {
-        bail!("I can click for you if you turn that on. It's under Magic Reply in Entopia, and still an experiment");
-    }
-    go_back(app).await;
-    // The last step may have opened something new
-    if !is_panel_in_front(app) && desktop::front() != 0 {
-        app.state::<Magic>().target.store(desktop::front(), Ordering::SeqCst);
-    }
-    let window = app.state::<Magic>().target.load(Ordering::SeqCst);
-    let done = |text: String| Ok(Note { state: "done", text, ..Default::default() });
-    let (what, clicks) = match act {
-        Act::Scroll(much) => {
-            say(app, "reading", "Scrolling");
-            let middle = system::area(window).middle();
-            tokio::task::spawn_blocking(move || {
-                for _ in 0..much.unsigned_abs() * 4 {
-                    system::scroll(middle, -much.signum());
-                    std::thread::sleep(Duration::from_millis(28));
-                }
-            })
-            .await?;
-            return done(format!("Scrolled {}", if much > 0 { "down" } else { "up" }));
-        }
-        Act::Type { text, into } => {
-            if let Some(into) = into {
-                go_and_click(app, core, window, &into, 1).await?;
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            say(app, "writing", "Typing");
-            let before = typed(app);
-            let Some(place) = unseen(app, desktop::look).await? else {
-                bail!("Click into the box where it should go, then try again");
-            };
-            paste(app, place, text, false, before, Vec::new()).await?;
-            return done("Typed it. Pressing Enter is up to you".into());
-        }
-        Act::Point(what) => (what, 0),
-        Act::Click { what, twice } => (what, if twice { 2 } else { 1 }),
-    };
-    if ["enter", "return", "enter key", "send"].contains(&what.as_str()) && clicks > 0 {
-        bail!("I never press that one, because it can send things. It's yours");
-    }
-    done(go_and_click(app, core, window, &what, clicks).await?)
-}
-
-/// Takes the mouse to something and clicks it. What sends or pays is only pointed at.
-async fn go_and_click(app: &AppHandle, core: &Core, window: isize, what: &str, clicks: usize) -> Result<String> {
-    use crate::apps::system;
-    say(app, "reading", &format!("Looking for {what}"));
-    let asked = what.to_string();
-    let found = tokio::task::spawn_blocking(move || cursor::find(window, &asked, Duration::from_millis(2500))).await??;
-    let spot = match found {
-        cursor::Found::Here(spot) => Some(spot),
-        cursor::Found::Unsure(list) if list.is_empty() || !core.mind().is_present(&core.paths) => None,
-        cursor::Found::Unsure(list) => {
-            wake_up(app, core, &format!("Looking for {what}")).await?;
-            let mut written = String::new();
-            core.engine.generate(&list.ask(what), 20, Some(&cursor::List::shape()), |t| written.push_str(t)).await?;
-            list.chosen(&written)
-        }
-    };
-    let Some(spot) = spot else { bail!("I couldn't find \"{what}\" there") };
-    let clicks = if spot.is_theirs { 0 } else { clicks };
-    // It could be under the drawer
-    if let Some(panel) = panel(app) {
-        let _ = panel.set_ignore_cursor_events(true);
+    say(app, "reading", "Looking at the page");
+    if !core.is_awake() {
+        // It is often not needed at all, so nobody waits for it here
+        let core = core.clone();
+        tauri::async_runtime::spawn(async move { errand::read_ahead(&core).await });
     }
     let handle = app.clone();
-    let at = spot.at;
-    let way = tokio::task::spawn_blocking(move || -> Result<()> {
-        ring(&handle, Some(system::cursor()), Some("go"));
-        cursor::glide(at, |at| ring(&handle, Some(at), None))?;
-        std::thread::sleep(Duration::from_millis(120));
-        for i in 0..clicks {
-            if i == 0 {
-                ring(&handle, Some(at), Some("press"));
-            }
-            system::click(at);
-            std::thread::sleep(Duration::from_millis(90));
-        }
-        ring(&handle, Some(at), (clicks == 0).then_some("stay"));
-        std::thread::sleep(Duration::from_millis(if clicks == 0 { 1800 } else { 420 }));
-        Ok(())
+    let came = errand::run(core, said, tab, &move |doing: &str| say(&handle, "reading", doing)).await?;
+    *app.state::<Magic>().tab.lock().unwrap_or_else(|e| e.into_inner()) = came.tab;
+    let text = chat::without_citations(&came.text);
+    let is_short = text.ends_with(" is open.");
+    let state = if is_short { "done" } else { "result" };
+    let title = if is_short || came.is_theirs { "" } else { "Found" };
+    Ok(Note { state, title, text, ..Default::default() })
+}
+
+/// An answer from the web, for a question that is about nothing of the user's.
+async fn from_web(app: &AppHandle, core: &Core, said: &str) -> Result<Note> {
+    usage::count(&core.db, Used::Web);
+    say(app, "reading", "Searching the web");
+    let found = crate::browser::look_up(core, &chat::to_look_up(&[], said)).await?;
+    let sources = found.iter().map(|h| h.label.clone()).collect();
+    let today = chrono::Local::now().format("%A, %-d %B %Y").to_string();
+    let prepared = chat::prepare_from(core, &[], said, &today, found)?;
+    wake_up(app, core, "Reading").await?;
+    let mut text = String::new();
+    chat::reply_from_pages(core, &prepared, |more| text.push_str(more)).await?;
+    Ok(Note { state: "result", title: "From the web", text: chat::without_citations(&text), sources, ..Default::default() })
+}
+
+/// Opens a website, in the browser that was named or the usual one.
+async fn open_in(browser: Option<&'static str>, site: open::Thing) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let named = browser.and_then(|name| open::installed(name, &open::programs()));
+        let things: Vec<open::Thing> = named.into_iter().chain([site]).collect();
+        open::open(&things, None).map(|_| ())
     })
-    .await?;
-    ring(app, None, Some("gone"));
-    way?;
-    Ok(match clicks {
-        0 if spot.is_theirs => format!("There it is. I don't press \"{}\", that one is yours", spot.name),
-        0 => format!("There it is, {}", spot.name),
-        _ => format!("Clicked {}", spot.name),
-    })
+    .await?
 }
 
 /// The user just says something, so it gets an answer like from a person. Nothing is written down for them.
@@ -978,7 +903,7 @@ async fn talk_back(app: &AppHandle, core: &Core, said: &str, known: &str) -> Res
         before.push(("What did you find?".into(), known.trim().into()));
     }
     let mut answer = String::new();
-    core.engine.generate(&news::spoken(&before, said), 140, None, |text| answer.push_str(text)).await?;
+    core.generate(&news::spoken(&before, said), 140, None, |text| answer.push_str(text)).await?;
     Ok(Note { state: "result", text: news::honest(said, &answer), ..Default::default() })
 }
 
@@ -1010,6 +935,19 @@ async fn open_it(app: &AppHandle, core: &Core, said: &str, is_sure: bool) -> Res
             return Ok(None);
         }
         jobs.push((found, which));
+    }
+    // The next step goes on in there, so it opens where that needs no mouse
+    let has_steps = !app.state::<Magic>().steps.lock().unwrap_or_else(|e| e.into_inner()).0.is_empty();
+    if has_steps
+        && let [(found, None)] = jobs.as_slice()
+        && let [open::Thing { place: open::Place::Site(url), .. }] = found.as_slice()
+        && let Some(link) = core.browser.ready(None)
+    {
+        let tab = crate::browser::open(core, link, url).await?.at;
+        crate::browser::to_front(core, tab).await?;
+        *app.state::<Magic>().tab.lock().unwrap_or_else(|e| e.into_inner()) = Some(tab);
+        let text = format!("Opened {}", open::short_name(&found[0]));
+        return Ok(Some(Note { state: "done", text, ..Default::default() }));
     }
     let mut texts = Vec::new();
     for (found, which) in jobs {
@@ -1067,7 +1005,7 @@ async fn to_open(app: &AppHandle, core: &Core, what: &str, is_sure: bool) -> Res
 async fn hear(app: &AppHandle, core: &Core, ear: Ear) -> Result<String> {
     // The drawer says so once the microphone is really on
     say(app, "listening", "");
-    if core.engine.chat_state() == State::Off {
+    if core.is_asleep() {
         crate::warm_up(app.state::<Arc<Core>>().inner().clone());
     }
     let sound = tokio::task::spawn_blocking(move || ear.0.join());
@@ -1156,7 +1094,7 @@ async fn from_chats(
     mut on_text: impl FnMut(&str),
 ) -> Result<(String, Vec<Card>)> {
     let mut whole = String::new();
-    core.engine
+    core
         .generate(&news::find(&recent, calendar, question), 260, None, |text| {
             whole.push_str(text);
             on_text(&chat::without_citations(chat::before_open_mark(&whole)));
@@ -1185,7 +1123,7 @@ async fn chats(app: &AppHandle, core: &Core, wish: recap::Wish) -> Result<Note> 
     let Chats { view, cards } = found.shown;
     let mut note = Note { state: "result", title, text: found.text, cards, view, ..Default::default() };
     let long: Vec<&messages::Recent> = found.recent.iter().filter(|c| recap::needs_words(c)).take(8).collect();
-    if view != "news" || long.is_empty() || !core.mind().is_present(&core.paths) {
+    if view != "news" || long.is_empty() || !core.can_write() {
         return Ok(note);
     }
     // The cards are there at once, the sentences follow one by one
@@ -1203,9 +1141,9 @@ async fn chats(app: &AppHandle, core: &Core, wish: recap::Wish) -> Result<Note> 
 
 /// One sentence for each chat with a lot in it.
 async fn sentences(core: &Core, long: &[&messages::Recent], mut on_text: impl FnMut(&str, bool)) -> Result<()> {
-    core.engine.warm_chat(&chat::system(core)?).await?;
+    core.wake().await?;
     let mut told = String::new();
-    core.engine
+    core
         .generate(&news::chats(long), 60 * long.len() as u32, None, |text| {
             told.push_str(text);
             if text.contains('\n') {
@@ -1229,7 +1167,7 @@ pub async fn sum_up_one(core: &Core, found: &recap::Answer) -> Result<Option<Str
 /// The same for the main window. Gives the cards again whenever a sentence is ready.
 pub async fn sum_up_chats(core: &Core, found: &recap::Answer, mut on_cards: impl FnMut(&[Card])) -> Result<()> {
     let long: Vec<&messages::Recent> = found.recent.iter().filter(|c| recap::needs_words(c)).take(8).collect();
-    if found.shown.view != "news" || long.is_empty() || !core.mind().is_present(&core.paths) {
+    if found.shown.view != "news" || long.is_empty() || !core.can_write() {
         return Ok(());
     }
     let mut cards = found.shown.cards.clone();
@@ -1276,7 +1214,7 @@ async fn mails(app: &AppHandle, core: &Core) -> Result<Note> {
     let inbox = read_inbox(app, core, 3200).await?;
     wake_up(app, core, "Looking at your inbox").await?;
     let mut note = Note { state: "result", title: "Emails", ..Default::default() };
-    core.engine
+    core
         .generate(&news::mails(&inbox), 320, None, |text| {
             note.text.push_str(text);
             note.cards = cards::of_mails(&note.text);
@@ -1294,7 +1232,7 @@ async fn mails(app: &AppHandle, core: &Core) -> Result<Note> {
 /// Shows an answer while it is being written.
 async fn tell(app: &AppHandle, core: &Core, title: &'static str, asked: &serde_json::Value, most: u32) -> Result<Note> {
     let mut note = Note { state: "result", title, ..Default::default() };
-    core.engine
+    core
         .generate(asked, most, None, |text| {
             note.text.push_str(text);
             grow(app, &note);
@@ -1407,7 +1345,7 @@ async fn rewrite(core: &Core, text: &str, order: &str) -> Result<String> {
     let content = format!("Order: {order}\n\nText:\n{text}");
     messages.push(json!({ "role": "user", "content": harmless(&content) }));
     let mut written = String::new();
-    core.engine.generate(&messages.into(), 900, None, |text| written.push_str(text)).await?;
+    core.generate(&messages.into(), 900, None, |text| written.push_str(text)).await?;
     Ok(written.trim().to_string())
 }
 
@@ -1677,7 +1615,7 @@ async fn next_message(core: &Arc<Core>, said: &[Said], notes: &str) -> Result<(S
         return draft(core, &format!("{notes}\n\nIt answers this message: \"{newest}\"")).await;
     }
     let mut written = String::new();
-    core.engine.generate(&news::chat_reply(said, notes), 200, None, |text| written.push_str(text)).await?;
+    core.generate(&news::chat_reply(said, notes), 200, None, |text| written.push_str(text)).await?;
     let written = written.trim().trim_start_matches("You:").trim();
     let written = match notes.is_empty() {
         true => news::without_guesses(&news::with_fitting_gaps(written, &newest)),
@@ -1821,7 +1759,7 @@ async fn write_out(core: &Core, message: Option<&Message>, notes: &str) -> Resul
     let content = format!("{}Notes: {notes}", message.unwrap_or_default());
     messages.push(json!({ "role": "user", "content": harmless(&content) }));
     let mut written = String::new();
-    core.engine.generate(&messages.into(), 500, None, |text| written.push_str(text)).await?;
+    core.generate(&messages.into(), 500, None, |text| written.push_str(text)).await?;
     Ok(written.trim().to_string())
 }
 
@@ -1866,7 +1804,7 @@ async fn newest_message(core: &Core, around: &str) -> Result<Option<Message>> {
     }
     let screen = Screen::new(around);
     let mut answer = String::new();
-    core.engine.generate(&screen.question(), 60, None, |text| answer.push_str(text)).await?;
+    core.generate(&screen.question(), 60, None, |text| answer.push_str(text)).await?;
     Ok(screen.message(&answer))
 }
 

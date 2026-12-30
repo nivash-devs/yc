@@ -91,7 +91,7 @@ h2 { font-size: clamp(38px, 5vw, 72px) }
 
 /* The product */
 .demo { padding-block: clamp(64px, 8vw, 112px) clamp(72px, 9vw, 128px) }
-.tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line) }
+.tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--line) }
 .tabs button { position: relative; display: grid; align-content: start; gap: 2px; padding: 0 0 20px; border: 0; background: none; text-align: left; color: var(--soft); font-size: 16px }
 .tabs b { font-weight: 500; font-size: clamp(20px, 2.2vw, 28px); letter-spacing: -0.03em; line-height: 1.2; color: #747b83; transition: color 150ms }
 .tabs button:hover b, .tabs [aria-pressed="true"] b { color: var(--ink) }
@@ -120,12 +120,6 @@ h2 { font-size: clamp(38px, 5vw, 72px) }
 .box p::after { content: ""; display: inline-block; width: 1.5px; height: 1.15em; margin-left: 1px; background: var(--accent); vertical-align: -0.2em; animation: blink 1.1s steps(2, jump-none) infinite }
 .send { align-self: flex-end; padding: 7px 17px; border: 0; border-radius: 8px; background: #efeeec; font-size: 14.5px; font-weight: 500 }
 @keyframes blink { to { opacity: 0 } }
-.pointer { position: absolute; left: 0; top: 0; opacity: 0; transform: translate(62%, 520px); transition: transform 900ms cubic-bezier(0.45, 0, 0.15, 1), opacity 250ms ease; pointer-events: none }
-.pointer.on { opacity: 1 }
-.pointer svg { position: relative; display: block; margin: -3px 0 0 -5px; transition: scale 130ms ease-out; transform-origin: 5px 3px }
-.pointer::before { content: ""; position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border: 2px solid var(--deep); border-radius: 50%; opacity: 0; scale: 1.5; transition: opacity 130ms ease-out, scale 260ms cubic-bezier(0.16, 1, 0.3, 1) }
-.pointer.down svg { scale: 0.86 }
-.pointer.down::before { opacity: 1; scale: 1 }
 .tell { position: relative; display: flex; gap: 8px; margin-top: 16px; padding: 8px; border-radius: 14px; background: var(--plate) }
 .tell label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 .tell input { flex: 1; padding: 11px 14px; border: 0; background: none; color: inherit; font: inherit; font-size: 18px }
@@ -253,6 +247,17 @@ footer { border-top: 1px solid var(--line); padding-block: clamp(56px, 7vw, 96px
 footer div.wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px }
 footer nav { display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 15px }
 
+/* Privacy and reports */
+.paper { padding-block: clamp(56px, 7vw, 104px) clamp(72px, 9vw, 128px) }
+.paper > * { max-width: 38em }
+.paper h1 { max-width: 14em; font-size: clamp(40px, 5vw, 72px) }
+.paper h2 { margin-top: 52px; font-size: clamp(24px, 2.2vw, 30px); letter-spacing: -0.02em; line-height: 1.2 }
+.paper p, .paper ul { margin-top: 14px; color: #c3c8ce }
+.paper ul { display: grid; gap: 9px; padding-left: 1.15em; list-style: disc }
+.paper li::marker { color: var(--accent) }
+.paper .lead { margin-top: 26px; font-size: 21px; line-height: 1.5; color: var(--ink) }
+.paper .date { font-size: 15px; color: var(--soft) }
+
 /* After a click on download */
 dialog { width: min(480px, 100vw - 32px); margin: auto; padding: 32px; border: 0; border-radius: 18px; background: var(--plate); color: var(--ink); box-shadow: 0 40px 90px -20px rgb(12 13 14 / 0.5); opacity: 0; translate: 0 14px; transition: opacity 180ms ease-out, translate 260ms cubic-bezier(0.16, 1, 0.3, 1), display 260ms allow-discrete, overlay 260ms allow-discrete }
 dialog[open] { opacity: 1; translate: 0 0 }
@@ -329,7 +334,7 @@ dialog form { display: flex; align-items: center; gap: 22px; margin-top: 26px }
   .top .wrap { grid-template-columns: 1fr auto auto; gap: 10px; height: 58px }
   .top nav:not(#menu) { display: none }
   .menu-button { display: grid }
-  .tabs { grid-template-columns: repeat(4, max-content); gap: 26px; margin-inline: -20px; padding-inline: 20px; overflow-x: auto; scrollbar-width: none }
+  .tabs { grid-template-columns: repeat(3, max-content); gap: 26px; margin-inline: -20px; padding-inline: 20px; overflow-x: auto; scrollbar-width: none }
   .tell { margin-inline: -12px }
   .tell input { font-size: 16px; padding-inline: 10px }
   .ideas { gap: 6px 18px }
@@ -354,6 +359,6 @@ dialog form { display: flex; align-items: center; gap: 22px; margin-top: 26px }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto }
-  .drawer, .private, .switch, .switch i, .still-on, mark, .pointer, dialog { transition: none !important }
+  .drawer, .private, .switch, .switch i, .still-on, mark, dialog { transition: none !important }
   .box p::after, .todo i, .logo use { animation: none !important }
 }

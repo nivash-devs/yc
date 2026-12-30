@@ -58,13 +58,13 @@
     <div class="pitch">
       <h1>One key, and the reply is written.</h1>
       <div>
-        <p>Entopia knows your files and chats. It all stays on your laptop.</p>
+        <p>Entopia knows your files and chats. It can all stay on your laptop.</p>
         <p class="get"><a class="button" data-download href="https://github.com/nivash-devs/yc/releases/latest/download/Entopia-Windows.exe">Download for Windows</a><a class="quiet" data-other href="#mac">Get it for Mac</a></p>
       </div>
     </div>
     <div class="stage" id="stage">
       <svg class="logo arrive" viewBox="34 34 444 444" aria-hidden="true"><use href="#s0"/><use href="#s1"/><use href="#s2"/><use href="#s3"/><use href="#s4"/><use href="#s5"/><use href="#mid"/></svg>
-      <button id="key" type="button" aria-label="Press the key"><span data-key>Ctrl</span></button>
+      <button id="key" type="button" aria-label="Press the key"><span data-key>Alt</span></button>
       <div class="chat" id="chat" aria-hidden="true"><p class="asked"></p><p class="reply"></p></div>
     </div>
     </div>
@@ -72,11 +72,10 @@
 
   <section class="demo" id="demo">
     <div class="wrap">
-      <div class="tabs" role="group" aria-label="Ways to press the key">
-        <button type="button" data-way="twice" aria-pressed="true"><b>Tap twice</b><span>Reply</span></button>
-        <button type="button" data-way="hold" aria-pressed="false"><b>Hold and talk</b><span>Ask or open anything</span></button>
-        <button type="button" data-way="once" aria-pressed="false"><b>Tap once</b><span>Type it instead</span></button>
-        <button type="button" data-way="click" aria-pressed="false"><b>Say click</b><span>An experiment</span></button>
+      <div class="tabs" role="group" aria-label="What the keys do">
+        <button type="button" data-way="reply" aria-pressed="true"><b>Left <span data-key>Alt</span></b><span>Reply</span></button>
+        <button type="button" data-way="hold" aria-pressed="false"><b>Hold right <span data-key>Alt</span></b><span>Ask or open anything</span></button>
+        <button type="button" data-way="menu" aria-pressed="false"><b>Tap right <span data-key>Alt</span></b><span>Type it instead</span></button>
       </div>
       <div class="desktop" data-rise>
         <div class="mail">
@@ -92,14 +91,13 @@
           </div>
         </div>
         <div class="drawer out" id="drawer" aria-live="polite"></div>
-        <div class="pointer" id="pointer" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M5 2.5v17.2l4.6-4.3 2.9 6.4 3-1.3-2.9-6.3h6.3z" fill="#111112" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
       </div>
       <form class="tell" id="tell">
         <label for="told">Tell it something</label>
         <input id="told" autocomplete="off" spellcheck="false" enterkeyhint="go" placeholder="when does the lease end, and open Spotify">
         <button class="button" type="submit">Go</button>
       </form>
-      <div class="try"><span class="ideas"><button type="button">reply to this</button><button type="button">who is waiting for me?</button><button type="button">how much notice do we give?</button><button type="button">click send</button></span><span><span class="keys">Your right <span data-key>Ctrl</span> key works here too.</span> All of it is made up.</span></div>
+      <div class="try"><span class="ideas"><button type="button">reply to this</button><button type="button">who is waiting for me?</button><button type="button">how much notice do we give?</button></span><span><span class="keys">Both <span data-key>Alt</span> keys work here too.</span> All of it is made up.</span></div>
     </div>
   </section>
 
@@ -159,9 +157,9 @@
   <section class="work wrap" id="work">
     <h2>What your IT team will ask.</h2>
     <dl>
-      <div><dt>Where does the AI run?</dt><dd>On each laptop. There is no server.</dd></div>
+      <div><dt>Where does the AI run?</dt><dd>On each laptop, for free. Or you pick ChatGPT, Claude, Gemini, Grok, DeepSeek or Kimi, which then get the parts they need.</dd></div>
       <div><dt>What does it store?</dt><dd>What it read, locked with a key only that user account has.</dd></div>
-      <div><dt>What does it need the internet for?</dt><dd>The AI, once. After that updates, and Google or a calendar if you connect one.</dd></div>
+      <div><dt>What does it need the internet for?</dt><dd>The AI, once. After that updates, anonymous counts you can switch off, and the web, Google, a calendar or a bigger AI if you connect one.</dd></div>
       <div><dt>Do people need an account?</dt><dd>No.</dd></div>
       <div><dt>Can we read the code?</dt><dd><a href="https://github.com/nivash-devs/yc">All of it is on GitHub.</a></dd></div>
     </dl>
@@ -183,8 +181,8 @@
         </div>
         <ol class="steps">
           <li>Open it.</li>
-          <li>It gets its AI by itself, 3.5 GB, once.</li>
-          <li>Pick a folder, or press Read my WhatsApp.</li>
+          <li>It gets its AI by itself, 5.3 GB, once.</li>
+          <li>Press Start. It finds and reads your files by itself.</li>
         </ol>
       </div>
       </div>
@@ -198,6 +196,7 @@
       <details><summary>Will people see that it read their message?</summary><p>No. It leaves unread chats alone unless you tick them.</p></details>
       <details><summary>Can it be wrong?</summary><p>Yes. Check a reply before you send it.</p></details>
       <details><summary>Why does my computer warn me about it?</summary><p>It isn't signed with a paid certificate yet, and new apps like that get a warning. On Windows choose More info, then Run anyway. On a Mac allow it in System Settings under Privacy &amp; Security.</p></details>
+      <details><summary>Can it search the web?</summary><p>Yes, in your own Chrome, Brave or Edge, with Entopia for Chrome. It is new and not in the Chrome Web Store yet, so you add it by hand. The app shows you how. Only your question goes to the search engine.</p></details>
       <details><summary>How fast is it?</summary><p>On a 2021 office laptop without a graphics card, most answers start within a few seconds.</p></details>
       <details><summary>Which languages does it hear?</summary><p>English for now. It reads and writes more than that.</p></details>
     </div>
@@ -218,7 +217,8 @@
     <nav aria-label="Footer">
       <a href="#download">Download</a>
       <a href="https://github.com/nivash-devs/yc">Source code</a>
-      <a href="https://github.com/nivash-devs/yc/issues">Report a problem</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="report.html">Report a problem</a>
     </nav>
   </div>
 </footer>

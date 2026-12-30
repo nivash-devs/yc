@@ -53,7 +53,7 @@ export default function Sidebar(props: Props) {
       <nav>
         {status.magic !== null && (
           <Tab view="magic" current={view} onView={onView}>
-            Magic Reply
+            Shortcuts
           </Tab>
         )}
         <Tab view="memory" current={view} onView={onView}>
@@ -63,29 +63,24 @@ export default function Sidebar(props: Props) {
           {status.people > 0 ? "Chats and calendar" : "Read my chats"}
         </Tab>
         <Tab view="speed" current={view} onView={onView}>
-          Speed
+          AI and settings
         </Tab>
       </nav>
 
-      <h2>Folders</h2>
-      <ul className="folders">
-        {status.folders.map((folder) => (
-          <li key={folder.path} title={folder.path}>
-            <span className="folder-name">{fileName(folder.path)}</span>
-            <span className="folder-count">{folder.missing ? "not found" : folder.files.toLocaleString()}</span>
-            <button
-              className="quiet remove"
-              aria-label={`Stop searching ${fileName(folder.path)}`}
-              title="Stop searching this folder. Your files are not touched"
-              onClick={() => act(api.removeFolder(folder.path))}
-            >
-              Remove
-            </button>
-          </li>
-        ))}
-      </ul>
-      <button onClick={() => act(api.addFolder())}>Add folder</button>
+      <Files status={status} act={act} />
       {status.update && <Update version={status.update} onError={onError} />}
+      {status.usage === "ask" && (
+        <section className="update asks-usage">
+          <p>Can Entopia count how often it is used?</p>
+          <p className="small">Never your name, files, chats or questions.</p>
+          <div className="row">
+            <button onClick={() => act(api.setUsage(true))}>Yes</button>
+            <button className="quiet" onClick={() => act(api.setUsage(false))}>
+              No
+            </button>
+          </div>
+        </section>
+      )}
 
       <Progress status={status} />
       {progress.error && <p className="error small">{progress.error}</p>}
@@ -132,6 +127,61 @@ export default function Sidebar(props: Props) {
         </dialog>
       )}
     </aside>
+  )
+}
+
+/** What it reads. Usually everything, so the folders are only there for those who look for them. */
+function Files({ status, act }: { status: Status; act: (work: Promise<unknown>) => void }) {
+  const { folders, everything, leftOut } = status
+  const list = (
+    <ul className="folders">
+      {folders.map((folder) => (
+        <li key={folder.path} title={folder.path}>
+          <span className="folder-name">{fileName(folder.path)}</span>
+          <span className="folder-count">{folder.missing ? "not found" : folder.files.toLocaleString()}</span>
+          <button
+            className="quiet remove"
+            aria-label={`Stop reading ${fileName(folder.path)}`}
+            title="Stop reading this folder. Your files are not touched"
+            onClick={() => act(api.removeFolder(folder.path))}
+          >
+            {everything ? "Leave out" : "Remove"}
+          </button>
+        </li>
+      ))}
+      {leftOut.map((path) => (
+        <li key={path} title={path} className="left-out">
+          <span className="folder-name">{fileName(path)}</span>
+          <span className="folder-count">left out</span>
+          <button className="quiet remove" aria-label={`Read ${fileName(path)} again`} onClick={() => act(api.takeBack(path))}>
+            Read
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+  if (!everything) {
+    return (
+      <>
+        <h2>Folders</h2>
+        {folders.length > 0 && list}
+        <button onClick={() => act(api.readEverything())}>Read all my files</button>
+      </>
+    )
+  }
+  return (
+    <details className="files">
+      <summary>All your files</summary>
+      {list}
+      <div className="row">
+        <button className="quiet" onClick={() => act(api.leaveOut())}>
+          Leave one out
+        </button>
+        <button className="quiet" onClick={() => act(api.addFolder())}>
+          Add another
+        </button>
+      </div>
+    </details>
   )
 }
 

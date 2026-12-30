@@ -1,7 +1,7 @@
-//! Everything Magic Reply needs from a Mac: the shortcut, the text around the box, and typing into it.
+//! Everything the shortcuts need from a Mac: the shortcut, the text around the box, and typing into it.
 use super::page::{self, Page, main_part, plain};
 use super::talk::{self, Said};
-use super::taps::{Tap, Taps};
+use super::taps::Taps;
 use crate::apps::node::{Area, Kind, View};
 use crate::apps::{self, system};
 use crate::mac::{self, COMMAND, Element, Rect};
@@ -38,7 +38,9 @@ pub struct Place {
 pub enum Key {
     /// Just went down, which can still become a tap
     Down,
-    Tapped(Tap),
+    Tapped,
+    /// The key for an answer was tapped
+    Answer,
     /// Still down, longer than a tap takes
     Held,
     /// Let go, after a tap too
@@ -46,13 +48,13 @@ pub enum Key {
     Other,
 }
 
-/// Runs until the app ends. It asks for this one key many times a second, which costs next to nothing, needs no
+/// Runs until the app ends. It asks for these two keys many times a second, which costs next to nothing, needs no
 /// permission and cannot slow down or change what the user types.
 pub fn watch_keys(mut on_key: impl FnMut(Key) + 'static) {
     mac::stay_quick();
     let (mut taps, start) = (Taps::default(), Instant::now());
     let (mut count, mut is_held) = (mac::count_of_keys(), false);
-    let mut is_pressed = false;
+    let (mut left, mut is_left, mut clicks) = (Taps::default(), false, 0);
     loop {
         // Nobody is there, so it can look less often
         let is_quiet = mac::idle() > 60.0;
@@ -62,29 +64,30 @@ pub fn watch_keys(mut on_key: impl FnMut(Key) + 'static) {
         if now != count {
             count = now;
             taps.other();
+            left.other();
             on_key(Key::Other);
         }
-        let is_down = mac::is_right_option_down();
-        if is_down == taps.is_down() {
+        if mac::is_down(mac::LEFT_OPTION) != is_left {
+            is_left = !is_left;
+            // Option and a click mean something in many apps
+            let clicked = std::mem::replace(&mut clicks, mac::count_of_clicks()) != clicks;
+            if left.key(is_left, at) && !clicked {
+                on_key(Key::Answer);
+            }
+        }
+        let is_down = mac::is_down(mac::RIGHT_OPTION);
+        if is_down == taps.is_pressed() {
             if is_down && !is_held && taps.is_held(at) {
                 is_held = true;
                 on_key(Key::Held);
             }
             continue;
         }
-        // It is still down after another key, and that is no new press
-        if is_down && now != 0 && std::mem::replace(&mut is_held, false) {
-            continue;
+        if taps.key(is_down, at) {
+            on_key(Key::Tapped);
         }
-        if let Some(tap) = taps.key(is_down, at) {
-            on_key(Key::Tapped(tap));
-        }
-        if !is_down {
-            (is_held, is_pressed) = (false, false);
-            on_key(Key::Up);
-        } else if !std::mem::replace(&mut is_pressed, true) {
-            on_key(Key::Down);
-        }
+        is_held = false;
+        on_key(if is_down { Key::Down } else { Key::Up });
     }
 }
 

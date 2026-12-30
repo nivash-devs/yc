@@ -116,8 +116,8 @@ fn on_a_mac_the_key_is_noticed() {
             let _ = send.send(match key {
                 // Comes before every one of the others
                 Key::Down => return,
-                Key::Tapped(Tap::Once) => "one",
-                Key::Tapped(Tap::Twice) => "two",
+                Key::Tapped => "tap",
+                Key::Answer => "answer",
                 Key::Held => "held",
                 Key::Up => "up",
                 Key::Other => "other",
@@ -127,22 +127,19 @@ fn on_a_mac_the_key_is_noticed() {
     let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
     let heard = || receive.try_iter().collect::<Vec<_>>();
     wait(2000);
-    mac::hold_right_option(true);
+    mac::hold(mac::RIGHT_OPTION, true);
     wait(60);
-    mac::hold_right_option(false);
+    mac::hold(mac::RIGHT_OPTION, false);
     wait(900);
-    assert_eq!(heard(), ["one", "up"]);
-    for _ in 0..2 {
-        mac::hold_right_option(true);
-        wait(60);
-        mac::hold_right_option(false);
-        wait(90);
-    }
-    wait(700);
-    assert_eq!(heard(), ["one", "up", "two", "up"]);
-    mac::hold_right_option(true);
+    assert_eq!(heard(), ["tap", "up"]);
+    mac::hold(mac::LEFT_OPTION, true);
+    wait(60);
+    mac::hold(mac::LEFT_OPTION, false);
+    wait(300);
+    assert_eq!(heard(), ["answer"]);
+    mac::hold(mac::RIGHT_OPTION, true);
     wait(900);
-    mac::hold_right_option(false);
+    mac::hold(mac::RIGHT_OPTION, false);
     wait(200);
     assert_eq!(heard(), ["held", "up"]);
 }
@@ -181,16 +178,14 @@ fn on_a_mac_a_picture_of_a_window_is_read() {
     assert!(text.contains("office lease"), "{text}");
 }
 
-/// Presses the key for the app that runs beside this. MAGIC_PRESS is once, twice or hold.
+/// Presses a key for the app that runs beside this. MAGIC_PRESS is tap, answer or hold.
 #[test]
 #[ignore = "needs a Mac with a screen"]
 fn press_the_key() {
     let how = std::env::var("MAGIC_PRESS").unwrap();
-    let long = if how == "hold" { 1500 } else { 60 };
-    for _ in 0..if how == "twice" { 2 } else { 1 } {
-        mac::hold_right_option(true);
-        std::thread::sleep(Duration::from_millis(long));
-        mac::hold_right_option(false);
-        std::thread::sleep(Duration::from_millis(90));
-    }
+    let key = if how == "answer" { mac::LEFT_OPTION } else { mac::RIGHT_OPTION };
+    mac::hold(key, true);
+    std::thread::sleep(Duration::from_millis(if how == "hold" { 1500 } else { 60 }));
+    mac::hold(key, false);
+    std::thread::sleep(Duration::from_millis(90));
 }

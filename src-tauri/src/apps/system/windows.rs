@@ -1,4 +1,4 @@
-use super::Window;
+use super::{SECRET, Window};
 use crate::apps::node::{Area, Kind, Node, View};
 use anyhow::{Result, bail};
 use image::RgbaImage;
@@ -85,6 +85,27 @@ impl Snapshot {
         match row {
             Some(row) => unsafe { row.Select() }.is_ok(),
             None => self.press(at),
+        }
+    }
+
+    /// If something is on or picked, or what is written in a box.
+    pub fn state(&self, at: usize) -> Option<String> {
+        let element = self.elements.get(at)?;
+        let kind = self.view.0.get(at)?.kind;
+        unsafe {
+            if kind == Kind::Box {
+                if element.CurrentIsPassword().is_ok_and(|p| p.as_bool()) {
+                    return Some(SECRET.into());
+                }
+                let value: IUIAutomationValuePattern = element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+                return Some(value.CurrentValue().ok()?.display().to_string()).filter(|v| !v.trim().is_empty());
+            }
+            if let Ok(toggle) = element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                return Some(if toggle.CurrentToggleState().ok()? == ToggleState_On { "on" } else { "off" }.into());
+            }
+            let row: IUIAutomationSelectionItemPattern =
+                element.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?;
+            row.CurrentIsSelected().is_ok_and(|s| s.as_bool()).then(|| "picked".into())
         }
     }
 
@@ -280,7 +301,9 @@ fn kind(control: UIA_CONTROLTYPE_ID, role: &str) -> Kind {
         c if c == UIA_DataGridControlTypeId || c == UIA_TableControlTypeId => Kind::Grid,
         c if c == UIA_DataItemControlTypeId => Kind::Row,
         c if c == UIA_ListItemControlTypeId || c == UIA_TreeItemControlTypeId => Kind::Item,
-        c if c == UIA_ButtonControlTypeId => Kind::Button,
+        c if c == UIA_ButtonControlTypeId || c == UIA_SplitButtonControlTypeId => Kind::Button,
+        c if c == UIA_CheckBoxControlTypeId || c == UIA_RadioButtonControlTypeId => Kind::Choice,
+        c if c == UIA_TabItemControlTypeId || c == UIA_MenuItemControlTypeId => Kind::Choice,
         c if c == UIA_HyperlinkControlTypeId => Kind::Link,
         c if c == UIA_TextControlTypeId => Kind::Text,
         c if c == UIA_ImageControlTypeId => Kind::Picture,

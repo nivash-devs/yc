@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- scripts/store.mjs fills in what is in curly braces -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:win32dependencies="http://schemas.microsoft.com/appx/manifest/externaldependencies"
+  IgnorableNamespaces="uap desktop rescap win32dependencies uap5">
+  <Identity Name="{name}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Entopia</DisplayName>
+    <PublisherDisplayName>{publisherName}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>A private AI assistant that has read your files and chats and writes your replies</Description>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+    <!-- Draws the window. Windows 11 has it, some Windows 10 computers don't -->
+    <win32dependencies:ExternalDependency Name="Microsoft.WebView2" MinVersion="1.1.1.1" Optional="true"
+      Publisher="CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Applications>
+    <Application Id="Entopia" Executable="entopia.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Entopia" Description="A private AI assistant that has read your files and chats and writes your replies"
+        BackgroundColor="#161718" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Off until the user switches it on in the app. The name is also in src/store.rs -->
+        <desktop:Extension Category="windows.startupTask" Executable="entopia.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="EntopiaStart" Enabled="false" DisplayName="Entopia" />
+        </desktop:Extension>
+        <!-- Claude, ChatGPT and the like start it by this name to use the browser -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="entopia.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="entopia.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+    <DeviceCapability Name="microphone" />
+  </Capabilities>
+</Package>

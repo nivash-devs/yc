@@ -332,6 +332,28 @@ li:focus-within > .remove {
   color: var(--soft);
 }
 
+.wake {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-width: 340px;
+  color: var(--soft);
+}
+
+.wake .bar div {
+  transition: width 0.25s linear;
+}
+
+.main > .wake {
+  max-width: none;
+  padding: 0 max(24px, calc(50% - 360px)) 12px;
+}
+
+.start > .wake {
+  max-width: none;
+  margin-top: 10px;
+}
+
 .waiting,
 .with-logo {
   display: flex;
@@ -853,6 +875,85 @@ input:focus {
   border-radius: 10px;
 }
 
+.composer .web {
+  color: var(--soft);
+}
+
+.composer .web[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--tint);
+}
+
+/* Entopia for Chrome */
+
+.browser-asks {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px max(24px, calc(50% - 360px)) 0;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+.browser-asks > div {
+  flex: 1;
+}
+
+.browser-asks h2 {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.browser {
+  max-width: 720px;
+}
+
+.browser h2 {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.browser-steps {
+  display: grid;
+  gap: 8px;
+  padding-left: 20px;
+  list-style: decimal;
+}
+
+.browser .switch {
+  margin: 12px 0 8px;
+}
+
+.assistants {
+  margin-top: 22px;
+}
+
+.assistants h3 {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.assistants ul {
+  margin: 8px 0;
+}
+
+.assistants li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+
+.assistants li strong {
+  display: inline-block;
+  width: 84px;
+  font-weight: 500;
+}
+
 /* Memory */
 
 .panel h1 {
@@ -874,7 +975,7 @@ input:focus {
   margin-top: 22px;
 }
 
-/* Magic Reply */
+/* The shortcuts */
 
 .lesson,
 .example {
@@ -934,12 +1035,31 @@ input:focus {
   margin-top: 26px;
 }
 
-.panel .switch {
+.panel .switch,
+.setup .switch {
   display: flex;
   align-items: center;
   gap: 12px;
   width: fit-content;
   cursor: pointer;
+}
+
+.sidebar .asks-usage {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.sidebar .asks-usage p {
+  position: static;
+  margin: 0;
+}
+
+.updates .small + .switch {
+  margin-top: 8px;
+}
+
+.setup .usage .small {
+  display: block;
 }
 
 .switch input {
@@ -1629,7 +1749,7 @@ button.chat-picture.whole,
 .setup {
   height: 100%;
   display: grid;
-  place-items: center;
+  place-items: safe center center;
   padding: 32px;
 }
 
@@ -1875,42 +1995,211 @@ button.chat-picture.whole,
   }
 }
 
-/* The ring that shows where the mouse goes */
-.pointer {
-  position: fixed;
-  inset: 14px;
-  border: 2.5px solid #55c79c;
-  border-radius: 50%;
-  background: rgb(85 199 156 / 14%);
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 18%);
-  transition:
-    transform 180ms cubic-bezier(0.165, 0.84, 0.44, 1),
-    opacity 180ms linear,
-    background 180ms linear;
+/* What it reads, folded away */
+
+.files summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--soft);
 }
 
-.pointer.gone {
-  opacity: 0;
-  transform: scale(0.7);
+.files[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40%;
+  min-height: 0;
 }
 
-.pointer.press {
-  background: rgb(85 199 156 / 42%);
-  transform: scale(0.62);
+.files .folders {
+  max-height: 180px;
 }
 
-.pointer.stay {
-  animation: here 900ms ease-in-out infinite alternate;
+.left-out .folder-name {
+  color: var(--soft);
 }
 
-@keyframes here {
-  to {
-    transform: scale(1.18);
+/* The wait for the AI */
+
+.setup:has(.stones) {
+  grid-template-columns: minmax(0, 420px) minmax(0, 460px);
+  justify-content: center;
+  gap: 88px;
+  overflow: hidden;
+}
+
+.stones {
+  width: 100%;
+  overflow: visible;
+  touch-action: none;
+  user-select: none;
+}
+
+.stone {
+  stroke-linejoin: round;
+  cursor: grab;
+}
+
+.stone:active {
+  cursor: grabbing;
+}
+
+.stone-full {
+  stop-color: var(--ink);
+}
+
+.stone-empty {
+  stop-color: light-dark(#dfe2e5, #2b2e31);
+}
+
+.stones-middle {
+  cursor: pointer;
+  outline: none;
+  transform-origin: 256px 256px;
+  transition: transform 140ms cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+
+.stones-middle:hover {
+  transform: scale(1.06);
+}
+
+.stones-middle:active {
+  transform: scale(0.92);
+}
+
+.stones-middle path {
+  fill: var(--accent);
+}
+
+.stones-middle:focus-visible path {
+  stroke: var(--ink);
+  stroke-width: 5;
+}
+
+.stones-middle text {
+  fill: var(--paper);
+  font-size: 32px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.practice {
+  display: grid;
+  gap: 14px;
+  width: 100%;
+}
+
+.practice-chat {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  min-height: 172px;
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+.practice-file {
+  justify-self: end;
+  margin-top: 6px;
+}
+
+.practice-key {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .setup:has(.stones) {
+    grid-template-columns: minmax(0, 440px);
+    gap: 28px;
+    align-content: safe center;
+    overflow-y: auto;
+  }
+
+  .stones {
+    width: 260px;
+    order: -1;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pointer.stay {
-    animation: none;
-  }
+/* Bigger AIs, which the user can pick instead */
+
+.outside {
+  max-width: 640px;
+  margin-top: 8px;
+}
+
+.outside .mind {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.outside .mind > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.outside h3 {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.outside form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.outside form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+}
+
+.outside .row {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.outside .current h3 {
+  color: var(--accent);
+}
+
+.leave-google {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--tint);
+}
+
+.setup .outside {
+  width: 100%;
+  margin-top: 0;
+}
+
+.setup[data-step="pick"] .setup-steps {
+  max-width: 640px;
+}
+
+.panel .part {
+  margin-top: 36px;
+  font-size: 17px;
+  color: var(--ink);
+}
+
+.panel .part + .soft {
+  margin-top: 6px;
 }

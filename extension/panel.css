@@ -1,0 +1,551 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #161718);
+  --raised: light-dark(#f3f4f5, #222426);
+  --line: light-dark(#dfe1e4, #313437);
+  --ink: light-dark(#15171a, #eceef0);
+  --soft: light-dark(#5d646c, #9aa1a9);
+  --accent: light-dark(#0b6b4f, #55c79c);
+  --on-accent: light-dark(#ffffff, #10211a);
+  --tint: light-dark(#e6f2ed, #1d3029);
+  --danger: light-dark(#a62b1f, #f08a7d);
+  --out: cubic-bezier(0.165, 0.84, 0.44, 1);
+  font: 14px/1.55 "Segoe UI Variable Text", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.logo {
+  flex: none;
+  overflow: visible;
+}
+
+.stone {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 10;
+}
+
+.middle {
+  fill: var(--accent);
+  stroke: none;
+  transform-origin: 256px 256px;
+}
+
+.logo.big {
+  width: 44px;
+  height: 44px;
+}
+
+/* The light goes around once in the time of all six */
+.think .stone {
+  animation: thinks 1500ms ease-in-out calc(var(--i) * 250ms - 1500ms) infinite;
+}
+
+@keyframes thinks {
+  0%,
+  55%,
+  100% {
+    opacity: 0.25;
+  }
+  22% {
+    opacity: 1;
+  }
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 10px 0 16px;
+}
+
+header .logo {
+  width: 22px;
+  height: 22px;
+}
+
+h1 {
+  flex: 1;
+  line-height: 0;
+}
+
+h1 svg {
+  width: auto;
+  height: 20px;
+  margin-top: 3px;
+  fill: currentColor;
+  stroke: none;
+}
+
+h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+main {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 16px 20px;
+  overflow-wrap: anywhere;
+}
+
+#connect p,
+#sites p {
+  margin: 6px 0 16px;
+  color: var(--soft);
+}
+
+#connect:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+#connect h2,
+#empty h2 {
+  margin-top: 16px;
+}
+
+#code {
+  margin: 4px 0 18px;
+  font: 600 44px/1 "Segoe UI Variable Display", system-ui, sans-serif;
+  letter-spacing: 0.12em;
+}
+
+#sites {
+  margin-bottom: 20px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--raised);
+}
+
+#empty:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100%;
+}
+
+#ideas {
+  margin-top: 10px;
+}
+
+#ideas button {
+  width: 100%;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+  color: var(--soft);
+  background: none;
+}
+
+#ideas button:hover {
+  color: var(--ink);
+}
+
+button {
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 9px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--raised);
+  cursor: pointer;
+}
+
+button.main {
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+button.icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--soft);
+  background: none;
+}
+
+button.icon:hover {
+  color: var(--ink);
+  background: var(--raised);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+#answers > li + li {
+  margin-top: 30px;
+}
+
+#answers h3 {
+  width: fit-content;
+  max-width: 88%;
+  margin: 0 0 14px auto;
+  padding: 8px 13px;
+  border-radius: 16px 16px 4px 16px;
+  font: inherit;
+  background: var(--raised);
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  animation: comes 180ms var(--out);
+}
+
+.steps li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.steps li:last-child .think {
+  color: var(--ink);
+}
+
+@keyframes comes {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+#waking {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+footer > #waking {
+  padding: 0 4px 12px;
+}
+
+.steps + #waking {
+  margin-top: 9px;
+}
+
+.bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.bar div {
+  height: 100%;
+  background: var(--accent);
+  transition: width 250ms linear;
+}
+
+.steps + .answer:not(:empty) {
+  margin-top: 12px;
+}
+
+.answer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 15px;
+}
+
+.answer ul,
+.answer ol {
+  display: grid;
+  gap: 5px;
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.answer ol {
+  list-style: decimal;
+}
+
+.answer li::marker {
+  color: var(--soft);
+}
+
+.cite {
+  display: inline-block;
+  min-width: 16px;
+  margin-left: 3px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  text-decoration: none;
+  vertical-align: 1px;
+  color: var(--accent);
+  background: var(--tint);
+}
+
+a.cite:hover {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.problem {
+  color: var(--danger);
+}
+
+.sources {
+  margin-top: 12px;
+  border-radius: 12px;
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.sources li + li {
+  border-top: 1px solid var(--line);
+}
+
+.sources li > * {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.sources a:hover b {
+  color: var(--accent);
+}
+
+.sources i {
+  width: 10px;
+  font-size: 12px;
+  font-style: normal;
+  color: var(--soft);
+}
+
+.sources span span,
+.sources a span {
+  min-width: 0;
+}
+
+.sources b,
+.sources small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sources b {
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.sources small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--soft);
+}
+
+.ends {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+details {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--soft);
+}
+
+summary {
+  width: fit-content;
+  line-height: 30px;
+  cursor: pointer;
+}
+
+summary:hover {
+  color: var(--ink);
+}
+
+.again {
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
+footer {
+  padding: 0 12px 12px;
+}
+
+form {
+  padding: 10px 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--raised);
+  transition: border-color 140ms;
+}
+
+form:focus-within {
+  border-color: var(--accent);
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  padding: 2px 4px 8px;
+  border: 0;
+  outline: 0;
+  font: inherit;
+  font-size: 15px;
+  color: inherit;
+  background: none;
+  resize: none;
+  field-sizing: content;
+  max-height: 168px;
+}
+
+/* The box around it shows that already */
+textarea:focus-visible {
+  outline: 0;
+}
+
+textarea::placeholder {
+  color: var(--soft);
+}
+
+form > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#here {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 10px 4px 7px;
+  border-radius: 99px;
+  font-size: 12px;
+  color: var(--accent);
+  background: var(--tint);
+}
+
+#here svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+#here span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#here[aria-pressed="false"] {
+  color: var(--soft);
+  background: none;
+  text-decoration: line-through;
+}
+
+#send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 50%;
+}
+
+#said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 1ms !important;
+    transition: none !important;
+  }
+
+  .think .stone {
+    animation: none;
+  }
+}
+
+#shapes {
+  position: absolute;
+  width: 0;
+  height: 0;
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Entopia</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <svg id="shapes" aria-hidden="true">
+      <symbol id="stones" viewBox="34 34 444 444">
+        <path class="stone" style="--i: 0" d="M262 140L249 66L331 60L374 134L326 169L294 157Z" />
+        <path class="stone" style="--i: 1" d="M361 207L407 169L445 212L440 269L368 254L359 232Z" />
+        <path class="stone" style="--i: 2" d="M361 305L433 320L403 403L315 418L303 358L331 331Z" />
+        <path class="stone" style="--i: 3" d="M254 372L268 432L192 441L132 394L189 345L222 356Z" />
+        <path class="stone" style="--i: 4" d="M153 309L95 357L49 292L84 219L145 242L152 274Z" />
+        <path class="stone" style="--i: 5" d="M159 193L97 172L127 103L198 79L212 153L188 175Z" />
+        <path class="middle" d="M331 256C330 262 328 267 326 272C324 277 321 282 318 286C315 290 312 294 309 298C306 302 302 306 298 309C295 313 290 316 286 318C282 321 277 323 272 325C267 326 261 327 256 327C251 327 245 326 240 325C235 324 230 322 226 319C221 317 216 314 212 311C208 308 204 304 200 301C196 297 193 293 189 288C186 284 183 278 181 273C179 268 178 262 177 256C177 250 177 244 179 238C180 233 183 227 186 222C190 218 194 214 199 210C203 207 208 205 213 203C218 201 223 200 228 198C233 197 238 196 242 196C247 195 251 194 256 193C261 192 266 191 271 191C276 191 282 190 287 191C293 192 299 193 304 196C309 198 314 202 319 206C323 210 326 216 329 221C331 226 332 233 333 238C333 244 332 250 331 256Z" />
+      </symbol>
+      <symbol id="up" viewBox="0 0 20 20"><path d="M10 16V4M5 9l5-5 5 5" /></symbol>
+      <symbol id="square" viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5" /></symbol>
+      <symbol id="new" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" /></symbol>
+      <symbol id="check" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8" /></symbol>
+      <symbol id="copy" viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="2" /><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.500 13H7" /></symbol>
+      <symbol id="page" viewBox="0 0 20 20"><path d="M6 3.500h5.500L15 7v8.500a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM11 3.500V7.500h4" /></symbol>
+    </svg>
+
+    <header>
+      <svg class="logo" width="22" height="22" aria-hidden="true"><use href="#stones" /></svg>
+      <h1 aria-label="Entopia">
+        <svg viewBox="30 -780 3685 1040" aria-hidden="true"><path d="M548 -183H605V0H38V-39Q38 -55 53 -59Q84 -68 94.5 -77Q105 -86 105 -104V-594Q105 -611 94.5 -620Q84 -629 53 -639Q38 -643 38 -659V-700H599V-515H542Q525 -515 519 -529Q509 -550 488 -621Q400 -628 285 -630V-392L417 -399Q428 -435 442 -461Q449 -476 457 -476H505V-244H457Q449 -244 442 -258Q429 -280 420 -312L285 -321V-70Q405 -72 494 -79Q511 -140 525 -168Q532 -183 548 -183ZM930 -5Q930 0 920 0H658V-40Q658 -54 670 -59Q692 -68 700 -77Q708 -86 708 -101V-405Q708 -418 701.5 -423.5Q695 -429 670 -436Q658 -439 658 -453V-492L881 -533L879 -428Q962 -533 1067 -533Q1138 -533 1177.5 -491Q1217 -449 1217 -373V-72L1271 -52V-5Q1271 0 1261 0H998V-40Q998 -54 1011 -59Q1032 -67 1039.5 -76Q1047 -85 1047 -101V-320Q1047 -412 969 -412Q925 -412 879 -382V-72L930 -52ZM1282 -446V-521H1347L1457 -668H1511V-521H1633V-432Q1587 -438 1511 -441V-179Q1511 -131 1523 -110.5Q1535 -90 1564 -90Q1595 -90 1625 -110L1655 -59Q1592 12 1479 12Q1415 12 1377.5 -28Q1340 -68 1340 -147V-446ZM2213 -259Q2213 -139 2136 -63.5Q2059 12 1936 12Q1814 12 1743 -61Q1672 -134 1672 -260Q1672 -381 1748.5 -457Q1825 -533 1948 -533Q2071 -533 2142 -459Q2213 -385 2213 -259ZM2038 -240Q2038 -364 2012 -415Q1986 -466 1938 -466Q1847 -466 1847 -281Q1847 -156 1873 -105.5Q1899 -55 1947 -55Q2038 -55 2038 -240ZM2546 245Q2546 250 2536 250H2252V208Q2252 195 2264 190Q2286 181 2293.5 172.5Q2301 164 2301 148V-407Q2301 -420 2294 -425.5Q2287 -431 2263 -438Q2252 -442 2252 -454V-494L2475 -534L2472 -431Q2499 -479 2541 -506Q2583 -533 2632 -533Q2722 -533 2774.5 -464.5Q2827 -396 2827 -286Q2827 -154 2752.5 -71Q2678 12 2549 12Q2508 12 2472 3V176L2546 198ZM2548 -421Q2502 -421 2472 -389V-105Q2496 -56 2548 -56Q2599 -56 2628.5 -101.5Q2658 -147 2658 -242Q2658 -421 2548 -421ZM3004 -580Q2964 -580 2935.5 -608Q2907 -636 2907 -676Q2907 -713 2935.5 -740.5Q2964 -768 3004 -768Q3042 -768 3070 -740Q3098 -712 3098 -676Q3098 -636 3070.5 -608Q3043 -580 3004 -580ZM3145 -5Q3145 0 3135 0H2871V-40Q2871 -54 2883 -59Q2905 -68 2913 -76.5Q2921 -85 2921 -100V-406Q2921 -419 2914.5 -424.5Q2908 -430 2883 -437Q2871 -440 2871 -453V-492L3094 -533L3092 -428V-72L3145 -51ZM3574 12Q3485 12 3464 -69Q3440 -29 3399.5 -8Q3359 13 3314 13Q3251 13 3211 -26.5Q3171 -66 3171 -132Q3171 -215 3240 -250Q3309 -285 3433 -287H3456V-364Q3456 -423 3435 -445Q3414 -467 3375 -467Q3349 -467 3325 -461Q3313 -400 3298 -366Q3292 -351 3276 -351H3219L3203 -485Q3297 -533 3422 -533Q3534 -533 3580.5 -487Q3627 -441 3627 -349V-123Q3627 -90 3656 -90Q3672 -90 3681 -98L3705 -53Q3687 -23 3650 -5.5Q3613 12 3574 12ZM3323 -154Q3323 -123 3341 -104Q3359 -85 3394 -85Q3426 -85 3456 -105V-228H3437Q3380 -227 3351.5 -207.5Q3323 -188 3323 -154Z" /></svg>
+      </h1>
+      <button id="fresh" class="icon" title="Start over" aria-label="Start over" hidden><svg><use href="#new" /></svg></button>
+    </header>
+
+    <main id="connect" hidden>
+      <svg class="logo big" aria-hidden="true"><use href="#stones" /></svg>
+      <h2 id="connect-title"></h2>
+      <p id="connect-text"></p>
+      <output id="code" hidden></output>
+      <button id="connect-button" class="main"></button>
+    </main>
+
+    <main id="talk" hidden>
+      <section id="sites" hidden>
+        <h2>Let it open websites</h2>
+        <p>Entopia needs this to search the web and to read the page you're on. It only does that when you ask.</p>
+        <button id="allow" class="main">Allow websites</button>
+      </section>
+      <section id="empty">
+        <svg class="logo big" aria-hidden="true"><use href="#stones" /></svg>
+        <h2>What do you need?</h2>
+        <ul id="ideas"></ul>
+      </section>
+      <ol id="answers"></ol>
+    </main>
+
+    <footer id="write" hidden>
+      <div id="waking" hidden>
+        <p></p>
+        <div class="bar" role="progressbar" aria-label="Waking up the AI" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+      </div>
+      <form>
+        <textarea id="question" rows="1" aria-label="Your question"></textarea>
+        <div>
+          <button type="button" id="here" aria-pressed="true"><svg><use href="#page" /></svg><span></span></button>
+          <button id="send" class="main" aria-label="Ask"><svg><use href="#up" /></svg></button>
+        </div>
+      </form>
+    </footer>
+    <p id="said" role="status"></p>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

@@ -6,6 +6,7 @@ import * as api from "./api"
 import Cards, { asText, forgetPictures } from "./Cards"
 import { KEY } from "./keys"
 import Logo from "./Logo"
+import WakingBar, { useWaking } from "./Waking"
 
 type Note = {
   state:
@@ -69,16 +70,17 @@ const TASKS = [
 
 const close = () => invoke("magic_close")
 
-/** Comes in from the left edge of the screen when the right Ctrl or Option key is tapped. */
+/** Comes in from the left edge of the screen when the right Alt or Option key is tapped. */
 export default function Drawer() {
   const [note, setNote] = useState<Note>(EMPTY)
   // Keeps its content while it slides out
   const [isOut, setIsOut] = useState(true)
   const [opened, setOpened] = useState(0)
   const card = useRef<HTMLDivElement>(null)
+  const waking = useWaking()
 
   useEffect(() => {
-    document.title = "Magic Reply"
+    document.title = "Entopia"
     document.documentElement.classList.add("see-through")
     const heard = listen<Note>("note", ({ payload }) => {
       setIsOut(payload.state === "closed")
@@ -131,7 +133,7 @@ export default function Drawer() {
           <Logo size={22} motion={BUSY.includes(note.state) ? "think" : "still"} />
           <div>
             <Heard text={note.heard} />
-            <p>{note.text}</p>
+            {note.state === "waking" && waking ? <WakingBar waking={waking} /> : <p>{note.text}</p>}
             <Sources names={note.sources} />
           </div>
         </div>
@@ -247,7 +249,7 @@ function Offer() {
   return (
     <div className="drawer-result">
       <h1>Talk to Entopia</h1>
-      <p>It needs a voice model for that, 416 MB, once. What you say never leaves this computer.</p>
+      <p>It needs a voice model for that, 416 MB, once. Your voice never leaves this computer.</p>
       <div className="drawer-buttons">
         <button className="main" onClick={() => invoke("magic_do", { task: "voice", text: "" })}>
           Download

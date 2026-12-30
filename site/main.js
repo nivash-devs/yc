@@ -1,5 +1,5 @@
 const isMac = navigator.userAgent.includes("Mac")
-const KEY = isMac ? "Option" : "Ctrl"
+const KEY = isMac ? "Option" : "Alt"
 for (const place of document.querySelectorAll("[data-key]")) place.textContent = KEY
 
 // The made-up inbox. Every mail has its answer
@@ -60,17 +60,15 @@ const show = (html) => {
   drawer.classList.remove("out")
 }
 const hide = () => drawer.classList.add("out")
-const press = async (times) => {
-  for (let i = 0; i < times; i++) {
-    pressed(true)
-    await wait(110)
-    pressed(false)
-    await wait(110)
-  }
+const press = async () => {
+  pressed(true)
+  await wait(130)
+  pressed(false)
+  await wait(110)
 }
 
 const ways = {
-  async twice(alive) {
+  async reply(alive) {
     typed.textContent = ""
     show(note("Reading the message", true))
     await wait(1000)
@@ -97,51 +95,9 @@ const ways = {
     }
     show(answers)
   },
-  async once() {
+  async menu() {
     show(menu)
   },
-  // It moves the mouse to what you name. What can't be undone is only pointed at
-  async click(alive) {
-    show(listening)
-    await wait(1500)
-    if (!alive()) return
-    pressed(false)
-    // Phones have no room for the list
-    if (find("list").offsetWidth) {
-      await pointAt(find("list").children[1].firstChild, "Click the invoice from Kaveri", alive, () => openMail(MAILS[1]))
-      await wait(500)
-    }
-    if (!alive()) return
-    typed.textContent = ""
-    for (const word of mail.reply.split(/(?<=\s)/)) {
-      if (!alive()) return
-      typed.textContent += word
-      await wait(40)
-    }
-    await wait(600)
-    if (!alive()) return
-    await pointAt(find("send"), "Click send", alive)
-  },
-}
-
-const pointer = find("pointer")
-async function pointAt(place, said, alive, then) {
-  const desk = pointer.parentElement.getBoundingClientRect()
-  const at = place.getBoundingClientRect()
-  if (!at.width) return show(note("I can't see that here"))
-  show(`<div class="pad"><p class="dim">${plain(said)}</p><p>Looking for it</p></div>`)
-  pointer.classList.add("on")
-  await wait(350)
-  if (!alive()) return
-  pointer.style.transform = `translate(${at.left - desk.left + Math.min(at.width * 0.6, 150)}px, ${at.top - desk.top + at.height * 0.55}px)`
-  await wait(950)
-  if (!alive()) return
-  pointer.classList.add("down")
-  await wait(420)
-  pointer.classList.remove("down")
-  if (!alive()) return
-  then?.()
-  show(`<div class="pad"><p class="dim">${plain(said)}</p><p>${then ? "Clicked" : "It's right here. Sending is up to you"}</p></div>`)
 }
 
 // What people type into the field under the desktop. It knows this small made-up world, and does the parts in order
@@ -157,13 +113,11 @@ const FACTS = [
 ]
 const named = (text) => text.replace(/^(my|the|up)\s+/i, "").replace(/^./, (c) => c.toUpperCase())
 function understand(said) {
-  const starts = "open|launch|start|click|press|point|reply|answer|write|when|what|who|how|where|is|are|do|does|any|summari[sz]e|sum|show|tell|read|find"
+  const starts = "open|launch|start|reply|answer|write|when|what|who|how|where|is|are|do|does|any|summari[sz]e|sum|show|tell|read|find"
   return said.split(new RegExp(`\\s*(?:,|;|\\?|\\band then\\b|\\bthen\\b|\\band\\b)\\s*(?=(?:${starts})\\b)|\\s*[?.!]\\s*$`, "i")).map((s) => s.replace(/^(and|please|then)\s+/i, "").trim()).filter(Boolean).slice(0, 6).map((asked) => {
     const low = asked.toLowerCase()
     const open = asked.match(/^(?:open|launch|start)\s+(.{2,40})$/i)
     if (open) return { asked, done: `Opened ${plain(named(open[1]))}` }
-    const click = low.match(/^(?:click|press|point at|point to)\s+(?:on\s+)?(?:the\s+)?(.+)$/)
-    if (click) return { asked, click: click[1] }
     if (/\b(reply|answer|respond|write back)\b/.test(low)) return { asked, reply: true }
     if (/waiting|messages?\b|whatsapp|chats?\b|going on|summari|sum up|missed|new\b/.test(low)) return { asked, cards: true }
     const fact = FACTS.find(([is]) => is.test(low))
@@ -187,23 +141,15 @@ async function tell(said) {
   const did = parts.filter((p) => p.done)
   if (results || did.length) show(`<div class="pad"><p class="dim">${plain(said)}</p>${did.length ? `<ul class="todo">${did.map((p) => `<li class="done"><i></i>${p.done}</li>`).join("")}</ul>` : ""}${results}</div>`)
   for (const part of parts) {
-    if (!part.reply && !part.click) continue
+    if (!part.reply) continue
     if (results || did.length) await wait(1500)
     if (!alive()) return
-    if (part.reply) await ways.twice(alive)
-    else {
-      const low = part.click
-      const row = MAILS.findIndex((m) => low.split(/\W+/).some((w) => w.length > 3 && `${m.who} ${m.about}`.toLowerCase().includes(w)))
-      if (/send/.test(low)) await pointAt(find("send"), part.asked, alive)
-      else if (row >= 0) await pointAt(find("list").children[row].firstChild, part.asked, alive, () => openMail(MAILS[row]))
-      else show(note("I can't see that here"))
-    }
+    await ways.reply(alive)
   }
 }
 const tabsOff = () => {
   touched = true
   stopTour()
-  pointer.classList.remove("on")
   for (const button of document.querySelectorAll("[data-way]")) button.setAttribute("aria-pressed", false)
 }
 const stop = () => {
@@ -228,8 +174,7 @@ find("send").addEventListener("click", () => {
 function go(way) {
   const mine = ++turn
   pressed(false)
-  pointer.classList.remove("on")
-  if (way !== "click" && mail !== MAILS[0] && !touched) openMail(MAILS[0])
+  if (mail !== MAILS[0] && !touched) openMail(MAILS[0])
   for (const button of document.querySelectorAll("[data-way]")) {
     button.setAttribute("aria-pressed", button.dataset.way === way)
     if (button.dataset.way === way) tabs.scrollTo({ left: button.offsetLeft - 20, behavior: calm ? "auto" : "smooth" })
@@ -242,17 +187,17 @@ for (const button of document.querySelectorAll("[data-way]")) {
     const way = button.dataset.way
     touched = true
     stopTour()
-    if (way === "hold" || way === "click") {
+    if (way === "hold") {
       go(way)
       pressed(true)
       return
     }
-    await press(way === "twice" ? 2 : 1)
+    await press()
     go(way)
   })
 }
 
-// One tap, two taps or holding it, with the real key and with the one on the page
+// One key writes the answer. The other opens the drawer, or listens while it is held
 const toDemo = () => {
   if (scrollY < innerHeight * 0.5) setTimeout(() => find("demo").scrollIntoView(), 650)
 }
@@ -260,18 +205,19 @@ let touched = false
 let isDown = false
 let isHeld = false
 let holding
-let single
-function down() {
+/** Which of the two is down */
+let isReply = true
+function down(reply) {
   if (isDown) return
   isDown = true
+  isReply = reply
   touched = true
   stopTour()
   isHeld = false
   pressed(true)
+  if (reply) return
   holding = setTimeout(() => {
     isHeld = true
-    clearTimeout(single)
-    single = undefined
     go("hold")
     pressed(true)
   }, 370)
@@ -282,39 +228,45 @@ function up() {
   pressed(false)
   clearTimeout(holding)
   if (isHeld) return
-  if (single) {
-    clearTimeout(single)
-    single = undefined
-    go("twice")
-    return
+  if (isReply) go("reply")
+  else if (drawer.classList.contains("out")) go("menu")
+  else {
+    turn++
+    hide()
   }
-  single = setTimeout(() => {
-    single = undefined
-    if (drawer.classList.contains("out")) go("once")
-    else {
-      turn++
-      hide()
-    }
-  }, 420)
+}
+function cancel() {
+  if (!isDown || isHeld) return
+  isDown = false
+  pressed(false)
+  clearTimeout(holding)
 }
 openMail(MAILS[0])
-const isKey = (event) => event.code === (isMac ? "AltRight" : "ControlRight")
+const isKey = (event) => ["AltLeft", "AltRight"].includes(event.code)
 addEventListener("keydown", (event) => {
-  if (!isKey(event) || event.repeat) return
-  down()
+  if (event.repeat || event.target === key) return
+  // With another key it is a shortcut
+  if (!isKey(event) || event.ctrlKey || event.shiftKey || event.metaKey) return cancel()
+  // Or the menu of the browser opens
+  event.preventDefault()
+  down(event.code === "AltLeft")
   toDemo()
 })
-addEventListener("keyup", (event) => isKey(event) && up())
-addEventListener("blur", up)
+addEventListener("keyup", (event) => {
+  if (!isKey(event)) return
+  event.preventDefault()
+  up()
+})
+addEventListener("blur", () => (isHeld ? up() : cancel()))
 key.addEventListener("pointerdown", (event) => {
   key.setPointerCapture(event.pointerId)
-  down()
+  down(true)
   toDemo()
 })
 key.addEventListener("pointerup", up)
 key.addEventListener("pointercancel", up)
 key.addEventListener("contextmenu", (event) => event.preventDefault())
-key.addEventListener("keydown", (event) => ["Enter", " "].includes(event.key) && !event.repeat && down())
+key.addEventListener("keydown", (event) => ["Enter", " "].includes(event.key) && !event.repeat && down(true))
 key.addEventListener("keyup", (event) => ["Enter", " "].includes(event.key) && up())
 
 // The right download first
@@ -402,7 +354,7 @@ async function chat() {
     asked.textContent = question
     enter(asked)
     await wait(1000)
-    if (!isDown) await press(2)
+    if (!isDown) await press()
     reply.textContent = ""
     enter(reply)
     for (const word of answer.split(/(?<=\s)/)) {
@@ -419,27 +371,26 @@ async function chat() {
 }
 chat()
 
-// Shows all three ways once, unless someone was faster
+// Shows both keys once, unless someone was faster
 const tabs = document.querySelector(".tabs")
-const TIMES = { twice: 5600, hold: 9800, click: 7600 }
+const TIMES = { reply: 5600, hold: 9800 }
 const stopTour = () => tabs.classList.remove("touring")
 async function tour() {
-  for (const way of calm ? ["twice"] : ["twice", "hold", "click"]) {
+  for (const way of calm ? ["reply"] : ["reply", "hold"]) {
     if (touched) return
-    await press(way === "twice" ? 2 : 1)
+    await press()
     if (touched) return
     tabs.classList.add("touring")
     tabs.style.setProperty("--time", `${TIMES[way]}ms`)
     const ended = wait(TIMES[way])
     go(way)
-    if (way !== "twice") pressed(true)
+    if (way !== "reply") pressed(true)
     await ended
   }
   if (touched || calm) return
   stopTour()
   hide()
-  pointer.classList.remove("on")
-  for (const button of tabs.children) button.setAttribute("aria-pressed", button.dataset.way === "twice")
+  for (const button of tabs.children) button.setAttribute("aria-pressed", button.dataset.way === "reply")
 }
 whenSeen(document.querySelector(".desktop"), () => touched || tour())
 

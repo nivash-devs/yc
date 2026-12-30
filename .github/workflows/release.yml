@@ -44,6 +44,9 @@ jobs:
         env:
           ARDENT_GOOGLE_ID: ${{ secrets.ARDENT_GOOGLE_ID }}
           ARDENT_GOOGLE_SECRET: ${{ secrets.ARDENT_GOOGLE_SECRET }}
+          # Where the counts go. Without them nothing is counted
+          ENTOPIA_USAGE_KEY: ${{ vars.ENTOPIA_USAGE_KEY }}
+          ENTOPIA_USAGE_HOST: ${{ vars.ENTOPIA_USAGE_HOST }}
       - run: mkdir out && cp ${{ matrix.made }} "out/${{ matrix.file }}"
       - run: bash scripts/try-installed.sh "out/${{ matrix.file }}"
       # What installed apps update from. Before 0.4.0 the app was called Ardent and looks for that name

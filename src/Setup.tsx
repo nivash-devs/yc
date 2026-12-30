@@ -1,64 +1,144 @@
 import { useEffect, useRef, useState } from "react"
 import * as api from "./api"
-import type { PlanId, Status } from "./api"
+import type { Download, PlanId, Status } from "./api"
 import { Google, Plan, PLANS, UsedPlan, useConnections } from "./Accounts"
 import Apps from "./Apps"
-import { fileName } from "./text"
 import Logo from "./Logo"
 import Name from "./Name"
+import Outside from "./Outside"
 import { DownloadBar, gigabytes, useDownload } from "./Speed"
+import { Practice, Stones } from "./Stones"
 
-type Step = "hello" | "plan" | "account" | "chats" | "folder" | "wait"
-type Props = { status: Status; onChange: () => void }
+type Step = "hello" | "trust" | "pick" | "plan" | "account" | "chats" | "wait"
+type Props = {
+  status: Status
+  /** It worked before, and then the user let go of the AI that wrote */
+  wasReady: boolean
+  onChange: () => void
+}
 
-const NEXT: Record<Step, Step> = { hello: "plan", plan: "account", account: "chats", chats: "folder", folder: "wait", wait: "wait" }
-const BACK: Partial<Record<Step, Step>> = { plan: "hello", account: "plan", chats: "plan", folder: "chats" }
+/** What the user said about their files, so a restart during the download doesn't ask again */
+const CHOICE = "choice"
 
-/** One question after the other, while the AI downloads. Each can be skipped. */
-export default function Setup({ status, onChange }: Props) {
+/** First the name, then who may see the files. The answer decides which AI runs everything. */
+export default function Setup({ status, wasReady, onChange }: Props) {
+  const { modelsReady, mind, brain, isSetUp } = status
   const { loading, error, start } = useDownload(onChange)
   const [problem, setProblem] = useState<string | null>(null)
-  const [step, setStep] = useState<Step>(status.isSetUp ? "wait" : "hello")
+  const [step, setStep] = useState<Step>(() => {
+    if (!isSetUp) return "hello"
+    return !wasReady && (brain || localStorage.getItem(CHOICE) === "own") ? "wait" : "trust"
+  })
   const [plan, setPlan] = useState<PlanId | null>(null)
   const [isConnected, setIsConnected] = useState(false)
+  const [counts, setCounts] = useState(status.usage !== "off")
   const { fail } = useRef({ fail: (e: unknown) => setProblem(String(e)) }).current
+  /** What this choice still needs. A bigger AI writes elsewhere, but the search stays here. */
+  const [needs, setNeeds] = useState<Download | null>(null)
   // It starts by itself, unless that could cost money
   const [metered, setMetered] = useState<boolean | null>(null)
-  const begun = useRef(false)
-  const { modelsReady, mind } = status
-  useEffect(() => {
-    if (modelsReady || begun.current) return
-    begun.current = true
+  const begin = (what: Download) => {
+    setNeeds(what)
     api.isMetered().then(
       (costs) => {
         setMetered(costs)
-        if (!costs) start(mind)
+        if (!costs) start(what)
       },
       () => setMetered(true),
     )
+  }
+  const begun = useRef(false)
+  useEffect(() => {
+    if (step !== "wait" || modelsReady || begun.current) return
+    begun.current = true
+    if (needs === null) begin(brain ? "search" : mind)
   })
+  // Google only lets strangers in after its review, so the Store version leaves the accounts out until then
+  const skipsAccounts = status.fromStore
   const go = (next: Step) => {
     setProblem(null)
     setStep(next)
+    // Reading needs no AI, so it starts while that downloads
+    if (step === "hello" && !status.everything) api.readEverything().then(onChange, fail)
+    if (step === "hello" && status.usage) api.setUsage(counts).then(onChange, fail)
     if (next === "wait") api.finishSetup().then(onChange, fail)
+  }
+  /** Whoever was set up before only had to choose again. */
+  const settle = (choice: "own" | "big", next: Step) => {
+    localStorage.setItem(CHOICE, choice)
+    begun.current = true
+    begin(choice === "own" ? mind : "search")
+    go(isSetUp ? "wait" : next)
+  }
+  const keepHere = async () => {
+    if (brain) await api.pickBrain(null)
+    settle("own", skipsAccounts ? "chats" : "plan")
   }
   const choose = (next: PlanId | null) => {
     setPlan(next)
     go("account")
   }
-  const back = BACK[step]
+  const next: Step = step === "hello" ? "trust" : step === "chats" ? "wait" : "chats"
+  const beforeChats: Step = brain ? "pick" : skipsAccounts ? "trust" : "plan"
+  const back = { hello: null, trust: isSetUp ? null : "hello", pick: "trust", plan: "trust", account: "plan", chats: beforeChats, wait: null }[step] as Step | null
+  // While it is paused, the stones keep what they had
+  const part = useRef(0)
+  if (loading?.total) part.current = loading.done / loading.total
   // Connecting is the main thing there until it is done
-  const isOptional = step === "account" && !isConnected
+  const isOptional = step === "plan" || (step === "account" && !isConnected)
+  // Those two go on by themselves once something is chosen
+  const hasNext = step !== "wait" && step !== "trust" && (step !== "pick" || brain !== null)
+  const size = status.downloads[mind]
 
   return (
     <main className="setup" data-step={step}>
       <div className="setup-steps" key={step}>
-        <Logo size={step === "wait" ? 72 : 48} motion={step === "wait" ? "think" : "still"} />
+        {step !== "wait" && <Logo size={48} />}
         {step === "hello" && (
           <>
             <h1>It reads your files, then writes your replies</h1>
-            <p className="soft">All of it happens on this computer. Your files are not uploaded.</p>
+            <p className="soft">Press Start and it reads all your files by itself, right here on this computer.</p>
             <Name name={status.name} label="What should it call you?" onChange={onChange} onError={fail} />
+            {status.usage && (
+              <label className="switch usage">
+                <input type="checkbox" role="switch" checked={counts} onChange={(event) => setCounts(event.target.checked)} />
+                <span>
+                  Count how often it is used
+                  <span className="small">Never your name, files, chats or questions.</span>
+                </span>
+              </label>
+            )}
+          </>
+        )}
+        {step === "trust" && (
+          <>
+            <h1>{status.name ? `${status.name}, how private should your files stay?` : "How private should your files stay?"}</h1>
+            <div className="choices">
+              <button onClick={() => keepHere().catch(fail)}>
+                <strong>Keep everything on this computer</strong>
+                <span className="soft">
+                  Entopia's own AI runs right here, for free and without internet. Nobody else sees your files and chats.
+                  {size > 0 && ` It downloads ${gigabytes(size)} once and starts now.`}
+                </span>
+              </button>
+              <button onClick={() => go("pick")}>
+                <strong>Use a smarter AI online</strong>
+                <span className="soft">
+                  Pick ChatGPT, Claude, Gemini, Grok, DeepSeek or Kimi. It gets to see the parts of your files and chats it
+                  needs.
+                </span>
+              </button>
+            </div>
+          </>
+        )}
+        {step === "pick" && (
+          <>
+            <h1>Which AI should run it?</h1>
+            <p className="soft">
+              The one you pick answers, writes your replies and keeps the notes about you. For that it gets parts of your files
+              and chats, without asking each time.
+            </p>
+            <Outside onPicked={() => settle("big", "chats")} onError={fail} />
           </>
         )}
         {step === "plan" && (
@@ -69,7 +149,7 @@ export default function Setup({ status, onChange }: Props) {
               {(Object.keys(PLANS) as PlanId[]).map((id) => (
                 <button key={id} onClick={() => choose(id)}>
                   <strong>{PLANS[id].name}</strong>
-                  <span className="soft">What it reads goes through {PLANS[id].maker}</span>
+                  <span className="soft">Your mails, meetings and documents go through {PLANS[id].maker}</span>
                 </button>
               ))}
               <button onClick={() => choose(null)}>
@@ -83,37 +163,31 @@ export default function Setup({ status, onChange }: Props) {
         {step === "chats" && (
           <>
             <h1>Which chats should it know?</h1>
-            <Apps inSetup reading={status.reading} onChange={onChange} onError={fail} />
+            <Apps inSetup fromStore={status.fromStore} brain={brain} reading={status.reading} onChange={onChange} onError={fail} />
           </>
         )}
-        {step === "folder" && <Folders status={status} pick={() => api.addFolder().then(onChange, fail)} />}
         {step === "wait" && (
           <>
-            <h1>The AI is still on its way</h1>
-            <p className="soft">Entopia opens by itself when it is here. What you connected is being read meanwhile.</p>
+            <h1>Throw a stone while you wait</h1>
+            <p className="soft">They fill up as the download comes in. Entopia opens by itself when it is here.</p>
+            <Practice />
           </>
         )}
 
-        {step !== "wait" && step !== "plan" && (
+        {(hasNext || back) && (
           <div className="row setup-go">
-            <button className={isOptional ? undefined : "primary"} onClick={() => go(NEXT[step])}>
-              {step === "folder" ? "Done" : isOptional ? "Skip" : "Next"}
-            </button>
+            {hasNext && (
+              <button className={isOptional ? undefined : "primary"} onClick={() => go(next)}>
+                {step === "hello" ? "Start" : isOptional ? "Skip" : "Next"}
+              </button>
+            )}
             {back && <button className="quiet" onClick={() => go(back)}>Back</button>}
-          </div>
-        )}
-        {step === "plan" && (
-          <div className="row setup-go">
-            <button className="quiet" onClick={() => go("chats")}>
-              Skip
-            </button>
-            <button className="quiet" onClick={() => go("hello")}>
-              Back
-            </button>
           </div>
         )}
 
         {!modelsReady &&
+          needs !== null &&
+          step !== "trust" &&
           (loading ? (
             <div className="download-row">
               <DownloadBar loading={loading} />
@@ -124,14 +198,15 @@ export default function Setup({ status, onChange }: Props) {
           ) : (
             metered !== null && (
               <div className="setup-load">
-                <button onClick={() => start(mind)}>{metered ? "Download the AI" : "Go on with the download"}</button>
+                <button onClick={() => start(needs)}>{metered ? "Download now" : "Go on with the download"}</button>
                 <p className="small">
                   {metered && "You seem to be on mobile data or a hotspot, so it waits for your OK. "}
-                  {gigabytes(status.downloads[mind])} to go, only once.
+                  {gigabytes(status.downloads[needs])} to go, only once.
                 </p>
               </div>
             )
           ))}
+        {step !== "hello" && <Reading status={status} />}
         {(error ?? problem) && (
           <p className="error" role="alert">
             {error ?? problem}
@@ -140,6 +215,7 @@ export default function Setup({ status, onChange }: Props) {
       </div>
 
       {step === "hello" && <Example />}
+      {step === "wait" && <Stones part={modelsReady ? 1 : part.current} />}
     </main>
   )
 }
@@ -191,20 +267,14 @@ function Example() {
   )
 }
 
-/** Reading does not need the AI, so it can start while the download runs. */
-function Folders({ status, pick }: { status: Status; pick: () => void }) {
-  const { folders, progress } = status
+/** Shows that something happens already. */
+function Reading({ status: { progress, counts } }: { status: Status }) {
+  if (!progress.reading && counts.files === 0) return null
   return (
-    <>
-      <h1>Which folder should it read?</h1>
-      <p className="soft">
-        {folders.length === 0
-          ? "Pick the one with your contracts, invoices, notes and pictures. They stay where they are."
-          : `${progress.reading ? `Read ${progress.done} of ${progress.total} files` : "It has read everything"} in ${folders
-              .map((folder) => fileName(folder.path))
-              .join(", ")}`}
-      </p>
-      <button onClick={pick}>{folders.length === 0 ? "Pick a folder" : "Add another folder"}</button>
-    </>
+    <p className="small">
+      {progress.reading
+        ? `Reading your files, ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()}`
+        : `It has read ${counts.files.toLocaleString()} of your files already`}
+    </p>
   )
 }

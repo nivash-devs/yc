@@ -38,3 +38,18 @@ export function withCitations(text: string, sources: number, open: (index: numbe
 
 /** For pasting somewhere else, where the numbers mean nothing. */
 export const withoutCitations = (text: string) => text.replace(CITATION, "")
+
+/** Big models write Markdown, which means nothing here. Code stays as it is. */
+export const plain = (text: string) =>
+  text
+    .split("```")
+    .map((part, i) =>
+      i % 2
+        ? part.replace(/^\w*\n/, "")
+        : part
+            .replace(/^#{1,6} +/gm, "")
+            .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+            .replace(/^( *)\* +/gm, "$1- ")
+            .replace(/`([^`\n]+)`/g, "$1"),
+    )
+    .join("")

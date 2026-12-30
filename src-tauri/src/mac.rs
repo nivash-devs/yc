@@ -562,18 +562,19 @@ pub fn idle() -> f64 {
     unsafe { CGEventSourceSecondsSinceLastEventType(HARDWARE, ANYTHING) }
 }
 
-/// If the right Option key is down. This asks for that one key and learns nothing about any other.
-pub fn is_right_option_down() -> bool {
-    const RIGHT_OPTION: u16 = 61;
-    const ITS_FLAG: u64 = 0x40;
-    unsafe {
-        CGEventSourceKeyState(HARDWARE, RIGHT_OPTION) || CGEventSourceFlagsState(HARDWARE) & ITS_FLAG != 0
-    }
+/// The number of a key and its flag
+pub type Modifier = (u16, u64);
+pub const RIGHT_OPTION: Modifier = (61, 0x40);
+pub const LEFT_OPTION: Modifier = (58, 0x20);
+
+/// If this key is down. It asks for that one key and learns nothing about any other.
+pub fn is_down((key, flag): Modifier) -> bool {
+    unsafe { CGEventSourceKeyState(HARDWARE, key) || CGEventSourceFlagsState(HARDWARE) & flag != 0 }
 }
 
 /// Presses the key like a hand would, for tests.
 #[cfg(test)]
-pub fn hold_right_option(is_down: bool) {
+pub fn hold((key, flag): Modifier, is_down: bool) {
     const FLAGS_CHANGED: u32 = 12;
     const TO_HARDWARE: u32 = 0;
     unsafe extern "C" {
@@ -582,11 +583,17 @@ pub fn hold_right_option(is_down: bool) {
     }
     unsafe {
         let source = Cf::made(CGEventSourceCreate(HARDWARE)).unwrap();
-        let event = Cf::made(CGEventCreateKeyboardEvent(source.0, 61, is_down)).unwrap();
+        let event = Cf::made(CGEventCreateKeyboardEvent(source.0, key, is_down)).unwrap();
         CGEventSetType(event.0, FLAGS_CHANGED);
-        CGEventSetFlags(event.0, if is_down { 0x80140 } else { 0x100 });
+        CGEventSetFlags(event.0, if is_down { 0x80100 | flag } else { 0x100 });
         CGEventPost(TO_HARDWARE, event.0);
     }
+}
+
+/// How often the mouse was clicked so far.
+pub fn count_of_clicks() -> u32 {
+    const DOWN: [u32; 2] = [1, 3];
+    DOWN.iter().map(|kind| unsafe { CGEventSourceCounterForEventType(HARDWARE, *kind) }).sum()
 }
 
 /// How often any key was pressed so far. Which ones is not part of it.
@@ -690,7 +697,7 @@ mod tests {
         assert!(idle() >= 0.0);
         stay_quick();
         assert!(Element::app(1).get("AXNothing").is_none());
-        let _ = (is_right_option_down(), count_of_keys(), is_locked(), is_watching(), is_screen_on());
+        let _ = (is_down(RIGHT_OPTION), count_of_clicks(), count_of_keys(), is_locked(), is_watching(), is_screen_on());
         let _ = (on_screen(), everywhere(), front(), cursor(), may_read_windows(), may_see_screen());
         for display in displays() {
             assert!(display.area.size.width >= display.room.size.width, "{display:?}");

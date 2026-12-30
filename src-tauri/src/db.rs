@@ -117,7 +117,8 @@ impl Db {
                  question TEXT NOT NULL,
                  answer TEXT NOT NULL DEFAULT '',
                  sources TEXT NOT NULL DEFAULT '[]',
-                 shown TEXT NOT NULL DEFAULT ''
+                 shown TEXT NOT NULL DEFAULT '',
+                 writer TEXT NOT NULL DEFAULT ''
              );
              CREATE INDEX IF NOT EXISTS turns_chat ON turns(chat_id);
              CREATE TABLE IF NOT EXISTS talks (
@@ -216,6 +217,7 @@ impl Db {
         crate::messages::add_people(&connection)?;
         crate::messages::drop_events(&connection)?;
         add_column(&connection, "turns", "shown", "TEXT NOT NULL DEFAULT ''")?;
+        add_column(&connection, "turns", "writer", "TEXT NOT NULL DEFAULT ''")?;
         add_column(&connection, "replies", "written", "INTEGER NOT NULL DEFAULT 0")?;
         // Older versions counted a photo without text as a problem
         for ending in ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] {
@@ -319,7 +321,9 @@ impl Db {
              DELETE FROM events;
              DELETE FROM replies;
              DELETE FROM settings WHERE name IN ('name', 'reads', 'calendars', 'inbox', 'greeted', 'accounts',
-                 'google', 'plan');
+                 'google', 'plan', 'everything', 'left_out', 'chatgpt', 'chatgpt app', 'gemini key', 'grok key', 'deepseek key', 'kimi key',
+                 'claude key', 'brain', 'read elsewhere');
+             UPDATE settings SET value = json_remove(value, '$.id', '$.days') WHERE name = 'usage state';
              COMMIT;
              VACUUM;
              PRAGMA wal_checkpoint(TRUNCATE);

@@ -10,6 +10,9 @@ pub use mac::*;
 #[cfg(windows)]
 pub use windows::*;
 
+/// Stands for what is in a password box, which is never read.
+pub const SECRET: &str = "a password";
+
 /// An open window of another app.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {

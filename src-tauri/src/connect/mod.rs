@@ -9,7 +9,7 @@ use crate::calendar;
 use crate::core::Core;
 use crate::db::Db;
 use crate::messages::{ME, Message, Talk};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use google::{Account, Google, Places};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -156,7 +156,7 @@ pub fn has_mail(db: &Db) -> bool {
 
 /// A chat or a document from an account is not on this computer, so it can't be shown as a file.
 pub fn is_on_disk(path: &str) -> bool {
-    !path.starts_with(FILE) && !path.starts_with(crate::messages::PREFIX)
+    !path.starts_with(FILE) && !crate::browser::is_web(path) && !path.starts_with(crate::messages::PREFIX)
 }
 
 /// The page of a document on the web.
@@ -168,14 +168,33 @@ pub fn page_of(db: &Db, path: &str) -> Option<String> {
     Some(page.into())
 }
 
+/// If the user signed in to Google here.
+pub fn is_google(db: &Db) -> bool {
+    Account::of(db).is_some()
+}
+
+/// Google lets nobody pass on what came through its sign-in, so it only goes with the AI on this computer.
+fn may_connect(core: &Core) -> Result<()> {
+    if let Some(brain) = core.brain() {
+        bail!("Google doesn't let apps pass your mails on to {}. Switch to Entopia's own AI first", brain.name());
+    }
+    Ok(())
+}
+
 /// Opens Google's page and waits until the user said yes there.
 pub async fn connect_google(core: &Core, wanted: Wanted, open: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+    may_connect(core)?;
     let own = &core.connect;
     let before = Account::of(&core.db);
     set(&own.google_doing, |d| *d = Doing { state: "signing-in", ..Default::default() });
     let result = own.google.sign_in(&core.db, wanted, open).await;
     set(&own.google_doing, |d| *d = Doing::default());
     let account = result?;
+    // It may have changed while the page was open
+    if let Err(error) = may_connect(core) {
+        disconnect_google(core).await?;
+        return Err(error);
+    }
     // Another account has other mails
     if let Some(before) = before.filter(|b| b.email != account.email) {
         forget_from_google(&core.db, before.has)?;

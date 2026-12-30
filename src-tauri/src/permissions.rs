@@ -40,7 +40,7 @@ mod system {
             permission(
                 "windows",
                 "Accessibility",
-                "To read the chat in front of you, write the reply into its box and notice the right Option key",
+                "To read the chat in front of you, write the reply into its box and notice the Option keys",
                 mac::may_read_windows(),
             ),
             permission(

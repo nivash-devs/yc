@@ -2,7 +2,7 @@ use crate::apps::reader::Reader;
 use crate::connect::Connect;
 use crate::db::{CRASHED, Db};
 use crate::engine::{Engine, State};
-use crate::extract;
+use crate::{everywhere, extract};
 use crate::memory::Learner;
 use crate::models::Mind;
 use crate::paths::Paths;
@@ -24,8 +24,14 @@ pub struct Core {
     pub reader: Reader,
     /// Accounts that mails, meetings and documents come from
     pub connect: Connect,
+    /// ChatGPT, Claude and the other big ones, if the user connected one
+    pub outside: crate::outside::Outside,
+    /// The extension in Chrome, once the user connected it
+    pub browser: crate::browser::Browser,
     /// The model that writes
     mind: Mutex<&'static Mind>,
+    /// The bigger AI that writes instead, if the user picked one
+    brain: Mutex<Option<crate::outside::Mind>>,
     progress: Mutex<Progress>,
     /// Goes up whenever folders change, so a running pass knows it is out of date
     generation: AtomicU64,
@@ -89,14 +95,18 @@ impl Core {
             eprintln!("Messages in the wrong chat stay: {error:#}");
         }
         let mind = Mind::chosen(&db.setting("mind")?, &paths);
+        let brain = crate::outside::Mind::by_id(&db.setting("brain")?);
         Ok(Arc::new(Self {
             db,
             engine: Engine::new(paths.clone(), mind)?,
             mind: Mutex::new(mind),
+            brain: Mutex::new(brain),
             paths,
             learner: Learner::default(),
             reader: Reader::default(),
             connect: Connect::default(),
+            outside: Default::default(),
+            browser: Default::default(),
             progress: Mutex::default(),
             generation: AtomicU64::new(0),
             wake: Notify::new(),
@@ -118,6 +128,80 @@ impl Core {
         *self.mind.lock().unwrap() = mind;
         self.engine.use_mind(mind).await;
         Ok(())
+    }
+
+    pub fn brain(&self) -> Option<crate::outside::Mind> {
+        *self.brain.lock().unwrap()
+    }
+
+    /// Only for `outside::pick`, which first makes sure that nothing from Google goes along.
+    pub async fn set_brain(&self, brain: Option<crate::outside::Mind>) -> Result<()> {
+        self.db.save_setting("brain", brain.map_or("", |b| b.id()))?;
+        *self.brain.lock().unwrap() = brain;
+        if brain.is_some() {
+            // Gigabytes of memory that nobody needs now
+            self.engine.unload_chat_if_idle(Duration::ZERO).await;
+        }
+        Ok(())
+    }
+
+    /// If everything it needs is there. A bigger AI writes elsewhere, only the search has to be on this computer.
+    pub fn is_ready(&self) -> bool {
+        match self.brain() {
+            Some(_) => crate::models::EMBED.path(&self.paths).is_some(),
+            None => self.mind().is_present(&self.paths),
+        }
+    }
+
+    /// If there is an AI that can write.
+    pub fn can_write(&self) -> bool {
+        match self.brain() {
+            Some(brain) => crate::outside::is_connected(&self.db, brain),
+            None => self.mind().is_present(&self.paths),
+        }
+    }
+
+    /// If it can write at once, without loading first.
+    pub fn is_awake(&self) -> bool {
+        self.brain().is_some() || self.engine.chat_state() == State::Ready
+    }
+
+    /// If it was not even asked to load.
+    pub fn is_asleep(&self) -> bool {
+        self.brain().is_none() && self.engine.chat_state() == State::Off
+    }
+
+    pub async fn wake(&self) -> Result<()> {
+        if self.brain().is_some() {
+            return Ok(());
+        }
+        self.engine.warm_chat(&crate::chat::system(self)?).await
+    }
+
+    /// Reads the usual rules before the next question comes, which only the AI on this computer needs.
+    pub async fn read_ahead(&self) -> Result<()> {
+        if self.brain().is_some() {
+            return Ok(());
+        }
+        self.engine.read_ahead(&crate::chat::system(self)?).await
+    }
+
+    /// Streams what the AI of the user writes next. With a `schema` the text is JSON of that shape, or fits the grammar in it.
+    pub async fn generate(
+        &self,
+        messages: &serde_json::Value,
+        max_tokens: u32,
+        schema: Option<&serde_json::Value>,
+        on_text: impl FnMut(&str),
+    ) -> Result<()> {
+        const SHORT: u32 = 300;
+        match self.brain() {
+            Some(brain) => {
+                let is_short = max_tokens <= SHORT || schema.is_some();
+                self.outside.write(&self.db, brain, messages, is_short, schema, on_text).await
+            }
+            None => self.engine.generate(messages, max_tokens, schema, on_text).await,
+        }
     }
 
     pub fn progress(&self) -> Progress {
@@ -183,11 +267,13 @@ impl Core {
     }
 
     async fn read_files(&self, generation: u64, changed: &impl Fn()) -> Result<bool> {
-        let folders = self.db.folders()?;
+        everywhere::look(&self.db)?;
+        let (folders, left_out) = (self.db.folders()?, everywhere::left_out(&self.db)?);
+        let everything = everywhere::is_on(&self.db)?;
         // A folder that is gone may be an unplugged drive, so its files stay
         let (scan, absent) = tokio::task::spawn_blocking(move || {
             let (present, absent): (Vec<_>, Vec<_>) = folders.into_iter().partition(|f| f.is_dir());
-            (scan(&present), absent)
+            (scan(&present, &left_out, everything), absent)
         })
         .await?;
         *self.missing.lock().unwrap() = absent.clone();
@@ -218,7 +304,9 @@ impl Core {
                 self.db.remove_file(stamp.id)?;
             }
         }
-        stale.sort_by_key(|(_, _, f)| std::cmp::Reverse(f.modified));
+        // Reading a picture takes longer and it rarely has the answer, so those come last
+        let is_picture = |path: &Path| extract::kind_of(path) == Some(extract::Kind::Image);
+        stale.sort_by_key(|(_, path, f)| (is_picture(path), std::cmp::Reverse(f.modified)));
         changed();
 
         let total = stale.len();
@@ -259,7 +347,9 @@ impl Core {
                 continue;
             }
             // Its folder may have been removed in the meantime
-            if self.db.folders()?.iter().any(|folder| path.starts_with(folder)) {
+            if self.db.folders()?.iter().any(|folder| path.starts_with(folder))
+                && !everywhere::left_out(&self.db)?.iter().any(|folder| path.starts_with(folder))
+            {
                 self.db.save_file(&key, &name, file.modified, file.size, &content)?;
             }
         }
@@ -314,10 +404,15 @@ impl Core {
 /// Stored for a file that opened fine but has nothing to read.
 pub const NO_TEXT: &str = "No readable text in it";
 
-fn scan(folders: &[PathBuf]) -> Scan {
+/// With `everything` the user did not pick the folders, so more in them is not worth reading.
+fn scan(folders: &[PathBuf], left_out: &[PathBuf], everything: bool) -> Scan {
     let mut scan = Scan::default();
     for folder in folders {
-        let walk = walkdir::WalkDir::new(folder).into_iter().filter_entry(|e| e.depth() == 0 || !skip(e));
+        let walk = walkdir::WalkDir::new(folder).into_iter().filter_entry(|e| {
+            !left_out.iter().any(|left| left == e.path())
+                && (e.depth() == 0
+                    || !(skip(e) || everything && e.file_type().is_dir() && everywhere::is_program(e.path())))
+        });
         for entry in walk {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -334,6 +429,9 @@ fn scan(folders: &[PathBuf]) -> Scan {
                 scan.blocked.push(path);
                 continue;
             };
+            if everything && everywhere::is_unwanted(&path, data.len()) {
+                continue;
+            }
             if is_online_only(&data) {
                 scan.online_only.insert(path);
                 continue;
@@ -356,7 +454,8 @@ fn skip(entry: &walkdir::DirEntry) -> bool {
         || name.starts_with("~$")
         || name.starts_with('$')
         || (entry.file_type().is_dir()
-            && matches!(name.as_ref(), "node_modules" | "target" | "__pycache__" | "venv" | "site-packages"))
+            && (crate::library::junk(entry.path()).is_some()
+                || std::fs::metadata(entry.path()).is_ok_and(|data| everywhere::is_hidden(&data))))
 }
 
 /// Cloud files that are not on this computer. Opening one would download it.

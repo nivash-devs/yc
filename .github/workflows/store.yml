@@ -1,0 +1,69 @@
+name: Store
+
+# Makes the package for the Microsoft Store and tries it on a clean Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [store]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    env:
+      # From Partner Center, under Product identity. Empty means a package that is only good for tests
+      STORE_NAME: ${{ vars.STORE_NAME }}
+      STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+      STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_NAME }}
+      # Where the counts go. Without them nothing is counted
+      ENTOPIA_USAGE_KEY: ${{ vars.ENTOPIA_USAGE_KEY }}
+      ENTOPIA_USAGE_HOST: ${{ vars.ENTOPIA_USAGE_HOST }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: store-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: Windows-
+      - run: npm ci
+      - run: npm run setup
+      - run: npm run tauri build -- --no-bundle
+      - name: Pack it for tests
+        shell: bash
+        run: STORE_NAME= STORE_PUBLISHER= STORE_PUBLISHER_NAME= node scripts/store.mjs
+      - name: Use it like a person
+        shell: powershell
+        run: .\scripts\try-store.ps1
+      - name: Microsoft's own test
+        shell: powershell
+        run: |
+          $kit = 'C:\Program Files (x86)\Windows Kits\10\App Certification Kit\appcert.exe'
+          & $kit reset
+          & $kit test -appxpackagepath "$PWD\src-tauri\target\store\signed.msix" -reportoutputpath "$PWD\src-tauri\target\store\seen\certification.xml"
+          [xml]$report = Get-Content src-tauri\target\store\seen\certification.xml
+          "Overall $($report.REPORT.OVERALL_RESULT)"
+          $report.SelectNodes('//TEST') | ForEach-Object { "$($_.RESULT.InnerText)  $($_.NAME)"; if ($_.RESULT.InnerText -ne 'PASS') { $_.MESSAGES.MESSAGE.TEXT } }
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-test
+          path: src-tauri/target/store/seen
+      - name: Pack it for the Store
+        if: env.STORE_NAME != ''
+        shell: bash
+        run: node scripts/store.mjs
+      - uses: actions/upload-artifact@v4
+        if: env.STORE_NAME != ''
+        with:
+          name: entopia-store
+          path: src-tauri/target/store/*.msix
+          if-no-files-found: error

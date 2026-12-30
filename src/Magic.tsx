@@ -1,14 +1,14 @@
 import { useRef, useState } from "react"
 import * as api from "./api"
 import type { Status } from "./api"
-import { KEY, UNDO_KEY } from "./keys"
+import { isMac, KEY, UNDO_KEY } from "./keys"
 import Permissions from "./Permissions"
 
 type Props = { status: Status; onChange: () => void; onError: (error: unknown) => void }
 
 const SAMPLE = "Hi! Are you still coming on Friday? We start at 7 and I need to tell the restaurant how many we are."
 
-/** Teaches Magic Reply on a message that is made up, with the real thing. */
+/** Teaches the keys on a message that is made up, with the real thing. */
 export default function Magic({ status, onChange, onError }: Props) {
   const [text, setText] = useState("")
   const [here, setHere] = useState(false)
@@ -18,7 +18,7 @@ export default function Magic({ status, onChange, onError }: Props) {
 
   return (
     <div className="panel">
-      <h1>Magic Reply</h1>
+      <h1>Shortcuts</h1>
       <p className="soft">
         It works in WhatsApp, Gmail and most other apps. It reads the message on your screen, looks into your files and
         writes the reply where your cursor is. You check it and send it yourself.
@@ -59,7 +59,7 @@ export default function Magic({ status, onChange, onError }: Props) {
               </>
             ) : here ? (
               <p>
-                Now tap the right <kbd>{KEY}</kbd> twice, quickly
+                Now tap the left <kbd>{KEY}</kbd>
               </p>
             ) : (
               <p>This one is made up. Click into the reply box to try it.</p>
@@ -70,7 +70,11 @@ export default function Magic({ status, onChange, onError }: Props) {
 
       <ul className="tips">
         <li>
-          Tap right <kbd>{KEY}</kbd> once and a small drawer comes in from the left. Tell it what to write, or let it
+          Click into a reply box and tap left <kbd>{KEY}</kbd>. The answer gets written there.
+          {!isMac && " In Excel, Word and PowerPoint that key keeps its own job."}
+        </li>
+        <li>
+          Tap right <kbd>{KEY}</kbd> and a small drawer comes in from the left. Tell it what to write, or let it
           sum up the page or fix your text.
         </li>
         <li>
@@ -79,18 +83,13 @@ export default function Magic({ status, onChange, onError }: Props) {
         </li>
         <li>Type a few words first and select them, like “yes but at 8”, and the reply says that.</li>
         <li>If you type or switch windows while it writes, it stays out of your way.</li>
-        <li>It only looks and listens when you press the key, and it never sends anything.</li>
+        <li>It only looks and listens when you press one of these keys, and it never sends anything.</li>
       </ul>
 
       <div className="switches">
         <Switch on={on} onChange={(next) => act(api.setMagic(next))}>
-          Use Magic Reply, also while this window is closed
+          Use the shortcuts, also while this window is closed
         </Switch>
-        {on && (
-          <Switch on={status.cursor} onChange={(next) => act(api.setCursor(next))}>
-            Experiment. Let it move the mouse and click when I ask, like “click the search bar”
-          </Switch>
-        )}
         <Switch on={status.atLogin} onChange={(next) => act(api.setAtLogin(next))}>
           Start with the computer
         </Switch>
@@ -99,7 +98,7 @@ export default function Magic({ status, onChange, onError }: Props) {
   )
 }
 
-function Switch({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: string }) {
+export function Switch({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: string }) {
   return (
     <label className="switch">
       <input type="checkbox" role="switch" checked={on} onChange={(event) => onChange(event.target.checked)} />

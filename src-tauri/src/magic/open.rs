@@ -117,6 +117,84 @@ const SITES: &[(&str, &str)] = &[
     ("Chess.com", "www.chess.com"),
     ("eBay", "www.ebay.com"),
 ];
+/// More websites. Their names only count if they are said exactly, "crome" is Chrome and not a shop
+const MORE: &[(&str, &str)] = &[
+    ("Steam", "store.steampowered.com"),
+    ("Roblox", "www.roblox.com"),
+    ("The Verge", "www.theverge.com"),
+    ("BBC", "www.bbc.com"),
+    ("CNN", "edition.cnn.com"),
+    ("NDTV", "www.ndtv.com"),
+    ("Times of India", "timesofindia.indiatimes.com"),
+    ("The Hindu", "www.thehindu.com"),
+    ("Indian Express", "indianexpress.com"),
+    ("Hindustan Times", "www.hindustantimes.com"),
+    ("New York Times", "www.nytimes.com"),
+    ("The Guardian", "www.theguardian.com"),
+    ("Reuters", "www.reuters.com"),
+    ("Bloomberg", "www.bloomberg.com"),
+    ("Forbes", "www.forbes.com"),
+    ("TechCrunch", "techcrunch.com"),
+    ("Ars Technica", "arstechnica.com"),
+    ("Wired", "www.wired.com"),
+    ("Moneycontrol", "www.moneycontrol.com"),
+    ("ESPN", "www.espn.com"),
+    ("ESPNcricinfo", "www.espncricinfo.com"),
+    ("Cricinfo", "www.espncricinfo.com"),
+    ("IMDb", "www.imdb.com"),
+    ("Rotten Tomatoes", "www.rottentomatoes.com"),
+    ("BookMyShow", "in.bookmyshow.com"),
+    ("SoundCloud", "soundcloud.com"),
+    ("Vimeo", "vimeo.com"),
+    ("Wikihow", "www.wikihow.com"),
+    ("WebMD", "www.webmd.com"),
+    ("Britannica", "www.britannica.com"),
+    ("Coursera", "www.coursera.org"),
+    ("Udemy", "www.udemy.com"),
+    ("LeetCode", "leetcode.com"),
+    ("Kaggle", "www.kaggle.com"),
+    ("Hugging Face", "huggingface.co"),
+    ("MDN", "developer.mozilla.org"),
+    ("W3Schools", "www.w3schools.com"),
+    ("GeeksforGeeks", "www.geeksforgeeks.org"),
+    ("npm", "www.npmjs.com"),
+    ("PyPI", "pypi.org"),
+    ("arXiv", "arxiv.org"),
+    ("Walmart", "www.walmart.com"),
+    ("Best Buy", "www.bestbuy.com"),
+    ("Etsy", "www.etsy.com"),
+    ("AliExpress", "www.aliexpress.com"),
+    ("IKEA", "www.ikea.com"),
+    ("Decathlon", "www.decathlon.in"),
+    ("Croma", "www.croma.com"),
+    ("Meesho", "www.meesho.com"),
+    ("Ajio", "www.ajio.com"),
+    ("Nykaa", "www.nykaa.com"),
+    ("BigBasket", "www.bigbasket.com"),
+    ("Blinkit", "blinkit.com"),
+    ("Zepto", "www.zepto.com"),
+    ("OLX", "www.olx.in"),
+    ("IndiaMART", "www.indiamart.com"),
+    ("Booking.com", "www.booking.com"),
+    ("Airbnb", "www.airbnb.com"),
+    ("Agoda", "www.agoda.com"),
+    ("Tripadvisor", "www.tripadvisor.com"),
+    ("Skyscanner", "www.skyscanner.com"),
+    ("Goibibo", "www.goibibo.com"),
+    ("Naukri", "www.naukri.com"),
+    ("Indeed", "www.indeed.com"),
+    ("Glassdoor", "www.glassdoor.com"),
+    ("Crunchbase", "www.crunchbase.com"),
+    ("Fandom", "www.fandom.com"),
+    ("Goodreads", "www.goodreads.com"),
+    ("Lichess", "lichess.org"),
+    ("Apple", "www.apple.com"),
+    ("Samsung", "www.samsung.com"),
+    ("Nike", "www.nike.com"),
+    ("Adidas", "www.adidas.co.in"),
+    ("NASA", "www.nasa.gov"),
+];
+
 /// Known apps, for computers that don't have them. Then their website helps
 const ELSEWHERE: &[(&str, &str)] = &[
     ("Google Chrome", "www.google.com/chrome"),
@@ -359,14 +437,19 @@ fn thing(path: PathBuf) -> Option<Thing> {
     (is_fine && path.exists()).then_some(Thing { name, place: Place::File(path) })
 }
 
-/// The results of a search on a website that is known here.
-pub fn search(what: &str, site: &str) -> Option<Thing> {
-    let (name, at) = SEARCHES.iter().find(|(name, _)| *name == site)?;
+/// Words the way they stand in an address.
+pub fn in_address(what: &str) -> String {
     let safe = |b: u8| match b {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' => (b as char).to_string(),
         _ => format!("%{b:02X}"),
     };
-    let asked: String = what.bytes().map(safe).collect();
+    what.bytes().map(safe).collect()
+}
+
+/// The results of a search on a website that is known here.
+pub fn search(what: &str, site: &str) -> Option<Thing> {
+    let (name, at) = SEARCHES.iter().find(|(name, _)| *name == site)?;
+    let asked = in_address(what);
     let name = SITES.iter().find(|(n, _)| n.to_lowercase() == *name).map_or("Google", |(n, _)| *n);
     Some(Thing { name: format!("{what} on {name}"), place: Place::Site(format!("{at}{asked}")) })
 }
@@ -466,6 +549,33 @@ fn elsewhere(asked: &[String]) -> Option<Thing> {
     Some(Thing { name: (*name).into(), place: Place::Site(format!("https://{at}")) })
 }
 
+/// The address of a website by its name, if it is a known one or an address already.
+pub fn site(name: &str) -> Option<String> {
+    let site = |(name, at): (&str, &str)| Thing { name: name.into(), place: Place::Site(format!("https://{at}")) };
+    let all: Vec<Thing> = SITES.iter().chain(MORE).chain(ELSEWHERE).copied().map(site).collect();
+    let lower = name.trim().to_lowercase();
+    if let Some(found) = address(name.trim()) {
+        return match found.place {
+            Place::Site(url) => Some(url),
+            _ => None,
+        };
+    }
+    let asked = words(CALLED.iter().find(|(called, _)| *called == lower).map_or(lower.as_str(), |(_, name)| name));
+    // Close is not enough here, "the shelf" is no website
+    let found = all.into_iter().find(|t| words(&t.name).concat() == asked.concat())?;
+    match found.place {
+        Place::Site(url) => Some(url),
+        _ => None,
+    }
+}
+
+/// A website people name without saying that it is one. "On medium heat" and "in threads" aren't.
+pub fn is_known(name: &str) -> bool {
+    const WORDS: &[&str] = &["x", "medium", "threads", "browser", "zoom", "tally", "code", "notion", "apple", "samsung", "nike", "adidas", "indeed", "wired", "nasa"];
+    let name = words(name);
+    !WORDS.contains(&name.concat().as_str()) && SITES.iter().chain(MORE).any(|(site, _)| words(site).concat() == name.concat())
+}
+
 /// If its website was found, but the app itself is not on this computer.
 pub fn is_missing(thing: &Thing) -> bool {
     let is_it = |(name, at): &(&str, &str)| *name == thing.name && thing.place == Place::Site(format!("https://{at}"));
@@ -518,14 +628,21 @@ fn is_close(a: &str, b: &str) -> bool {
 }
 
 /// "github.com" the way it is written or said.
-fn address(said: &str) -> Option<Thing> {
+pub fn address(said: &str) -> Option<Thing> {
     const ENDS: &[&str] =
-        &["com", "org", "net", "in", "io", "ai", "dev", "app", "co", "edu", "gov", "uk", "me", "tv", "so"];
-    let host = said.strip_prefix("https://").unwrap_or(said);
+        &["com", "org", "net", "in", "io", "ai", "dev", "app", "co", "edu", "gov", "uk", "me", "tv", "so", "info", "xyz", "gg",
+          "news", "shop", "store", "us", "ca", "de", "fr", "jp", "au", "eu", "int", "nl", "vn", "sg", "ly", "fm", "cc", "tech", "cloud"];
+    let bare = said.strip_prefix("https://").or(said.strip_prefix("http://")).unwrap_or(said);
+    // What comes after the name of the site can be written in any way
+    let (host, path) = bare.split_at(bare.find('/').unwrap_or(bare.len()));
+    let host = &*host.to_lowercase();
+    if path.contains(char::is_whitespace) {
+        return None;
+    }
     let is_name = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     let parts: Vec<&str> = host.split('.').collect();
     let is_site = parts.len() > 1 && parts.iter().all(|p| is_name(p)) && ENDS.contains(parts.last()?);
-    is_site.then(|| Thing { name: host.into(), place: Place::Site(format!("https://{host}")) })
+    is_site.then(|| Thing { name: host.into(), place: Place::Site(format!("https://{host}{path}")) })
 }
 
 fn browser(thing: &Thing) -> Option<&'static str> {

@@ -46,6 +46,10 @@ pub fn plan(said: &str) -> Plan {
     let mut steps: Vec<String> = Vec::new();
     let mut unclear = false;
     for (joint, piece) in pieces(said) {
+        // "Idk, find me a lamp"
+        if steps.is_empty() && orders::without_politeness(&piece.to_lowercase()).trim().is_empty() {
+            continue;
+        }
         let kind = orders::kind(piece);
         let Some(last) = steps.last_mut() else {
             steps.push(piece.to_string());
@@ -108,7 +112,7 @@ Give as many as the user asks for, never fewer and never more. Write each as one
 the name in place of \"it\", \"that\" or \"there\". Keep names, times and the user's wishes exact.
 The assistant can: open an app, a website, a folder or a file. Search a website. Tell what is new in the emails. Tell what is new \
 in the messages. Look something up in the emails, the messages or the files. Summarize the screen. Write a reply or a text. Fix a \
-text.
+text. Do something in an app, on a website or in the settings.
 Something the user dictates as a message is one order, so repeat it word for word.";
 const EXAMPLES: [(&str, &[&str]); 5] = [
     (

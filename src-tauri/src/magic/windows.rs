@@ -1,8 +1,8 @@
-//! Everything Magic Reply needs from Windows: the shortcut, the text around the box, and typing into it.
+//! Everything the shortcuts need from Windows: the shortcut, the text around the box, and typing into it.
 use super::page::Page;
 use super::page::{ENOUGH, ENOUGH_BELOW, LONGEST, LONGEST_BELOW, join, main_part, plain};
 use super::talk::{self, Line, Said};
-use super::taps::{TAP, Tap, Taps};
+use super::taps::{TAP, Taps};
 use crate::apps;
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, RgbaImage};
@@ -25,8 +25,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A,
-    VK_CONTROL, VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A,
+    VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEKEYBOARD,
@@ -34,14 +34,14 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows,
-    GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, HWND_MESSAGE, IsWindowVisible, KillTimer, MSG,
+    GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, HWND_MESSAGE, IsWindowVisible, KillTimer, MSG,
     OBJID_CLIENT, RI_KEY_BREAK, RI_KEY_E0, RegisterClassW, SetForegroundWindow, SetTimer, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_INPUT, WM_TIMER, WNDCLASSW,
 };
 use windows::core::{BOOL, Interface, w};
 
 /// How the shortcuts are called on this system
-pub const KEY: &str = "right Ctrl";
+pub const KEY: &str = "right Alt";
 pub const PASTE: &str = "Ctrl V";
 pub const TRAY: &str = "the icon near the clock";
 /// A key no keyboard has. Windows lets an app come to the front after a key press.
@@ -85,7 +85,9 @@ unsafe impl Sync for Place {}
 pub enum Key {
     /// Just went down, which can still become a tap
     Down,
-    Tapped(Tap),
+    Tapped,
+    /// The key for an answer was tapped
+    Answer,
     /// Still down, longer than a tap takes
     Held,
     /// Let go, after a tap too
@@ -93,15 +95,22 @@ pub enum Key {
     Other,
 }
 
-type OnKey<'a> = Box<dyn FnMut(Key) + 'a>;
+struct Watch {
+    /// The right Alt key
+    right: Taps,
+    /// The left one
+    left: Taps,
+    on_key: Box<dyn FnMut(Key)>,
+}
 
 thread_local! {
-    static WATCH: RefCell<Option<(Taps, OnKey<'static>)>> = const { RefCell::new(None) };
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
 
 /// Runs until the app ends. Windows tells it about keys without letting it slow down or change them.
 pub fn watch_keys(on_key: impl FnMut(Key) + 'static) {
-    WATCH.with(|w| *w.borrow_mut() = Some((Taps::default(), Box::new(on_key))));
+    let watch = Watch { right: Taps::default(), left: Taps::default(), on_key: Box::new(on_key) };
+    WATCH.with(|w| *w.borrow_mut() = Some(watch));
     unsafe {
         let class = w!("EntopiaKeys");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(on_message), lpszClassName: class, ..Default::default() });
@@ -126,28 +135,51 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
     if message == WM_TIMER {
         let _ = unsafe { KillTimer(Some(window), w.0) };
         WATCH.with(|watch| {
-            if let Some((taps, on_key)) = watch.borrow_mut().as_mut()
-                && taps.is_held(at())
+            if let Some(watch) = watch.borrow_mut().as_mut()
+                && watch.right.is_held(at())
             {
-                on_key(Key::Held);
+                (watch.on_key)(Key::Held);
             }
         });
     } else if message == WM_INPUT
-        && let Some((is_right_ctrl, is_down)) = unsafe { key_of(HRAWINPUT(l.0 as _)) }
+        && let Some((pressed, is_down)) = unsafe { key_of(HRAWINPUT(l.0 as _)) }
     {
         WATCH.with(|watch| {
             let mut watch = watch.borrow_mut();
-            let Some((taps, on_key)) = watch.as_mut() else { return };
-            if !is_right_ctrl {
+            let Some(Watch { right: taps, left, on_key }) = watch.as_mut() else { return };
+            // Only a press makes it a shortcut. On many keyboards the right Alt key also presses and lets go of Ctrl
+            if pressed != Pressed::Right && is_down {
                 taps.other();
-                if is_down {
-                    on_key(Key::Other);
-                }
-                return;
+                on_key(Key::Other);
             }
-            let is_new = is_down && !taps.is_down();
-            if let Some(tap) = taps.key(is_down, at()) {
-                on_key(Key::Tapped(tap));
+            if pressed != Pressed::Left && is_down {
+                left.other();
+            }
+            match pressed {
+                Pressed::Other => return,
+                Pressed::Left => {
+                    let is_new = is_down && !left.is_pressed();
+                    // Alt and a click mean something in many apps
+                    if left.key(is_down, at()) && unsafe { !has_clicked() } {
+                        on_key(Key::Answer);
+                    }
+                    if is_new && unsafe { is_shortcut() || needs_alt() } {
+                        left.other();
+                    } else if is_new {
+                        keep_menu_shut();
+                        // Asking forgets the clicks before it
+                        unsafe { has_clicked() };
+                    }
+                    return;
+                }
+                Pressed::Right => {}
+            }
+            let is_new = is_down && !taps.is_pressed();
+            if is_new {
+                keep_menu_shut();
+            }
+            if taps.key(is_down, at()) {
+                on_key(Key::Tapped);
             }
             if is_new {
                 unsafe { SetTimer(Some(window), 1, TAP as u32 + 20, None) };
@@ -160,8 +192,39 @@ unsafe extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: L
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
-/// If it is the right Ctrl key, and if it went down. Nothing else about a key leaves this function.
-unsafe fn key_of(handle: HRAWINPUT) -> Option<(bool, bool)> {
+#[derive(PartialEq)]
+enum Pressed {
+    Right,
+    Left,
+    Other,
+}
+
+/// Alt on its own opens the menu of an app and takes the cursor out of the box. With another key in between it doesn't.
+fn keep_menu_shut() {
+    press(&[(NO_KEY, true), (NO_KEY, false)]);
+}
+
+/// If Ctrl, Shift or the Windows key is down already, so Alt is part of a shortcut.
+unsafe fn is_shortcut() -> bool {
+    [VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].into_iter().any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0)
+}
+
+/// Many people work in Excel, Word and PowerPoint with Alt and then letters, so the left one stays theirs there.
+unsafe fn needs_alt() -> bool {
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) }.max(0) as usize;
+    ["XLMAIN", "OpusApp", "PPTFrameClass"].contains(&String::from_utf16_lossy(&name[..length]).as_str())
+}
+
+/// If a button of the mouse was pressed since the last time this was asked.
+unsafe fn has_clicked() -> bool {
+    let is_pressed = |button: VIRTUAL_KEY| unsafe { GetAsyncKeyState(button.0 as i32) } != 0;
+    // Both are asked, or one of them would remember an old click
+    is_pressed(VK_LBUTTON) | is_pressed(VK_RBUTTON)
+}
+
+/// If it is one of the Alt keys, and if it went down. Nothing else about a key leaves this function.
+unsafe fn key_of(handle: HRAWINPUT) -> Option<(Pressed, bool)> {
     let mut input = RAWINPUT::default();
     let mut size = size_of::<RAWINPUT>() as u32;
     let header = size_of::<RAWINPUTHEADER>() as u32;
@@ -174,8 +237,13 @@ unsafe fn key_of(handle: HRAWINPUT) -> Option<(bool, bool)> {
     if key.VKey == 255 || key.VKey == NO_KEY.0 {
         return None;
     }
-    let is_right_ctrl = key.VKey == VK_CONTROL.0 && key.Flags as u32 & RI_KEY_E0 != 0;
-    Some((is_right_ctrl, key.Flags as u32 & RI_KEY_BREAK == 0))
+    let is_extended = key.Flags as u32 & RI_KEY_E0 != 0;
+    let pressed = match key.VKey == VK_MENU.0 {
+        true if is_extended => Pressed::Right,
+        true => Pressed::Left,
+        false => Pressed::Other,
+    };
+    Some((pressed, key.Flags as u32 & RI_KEY_BREAK == 0))
 }
 
 fn automation() -> Result<IUIAutomation> {
@@ -734,5 +802,61 @@ mod tests {
         let start = Instant::now();
         let place = place(&automation, HWND(window as _), found).unwrap();
         println!("{} letters around in {:.0?}, {:?}", place.around.len(), start.elapsed(), sides(&place.said));
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_EXTENDEDKEY;
+
+    fn hold(is_right: bool, is_down: bool) {
+        let mut flags = if is_down { KEYBD_EVENT_FLAGS::default() } else { KEYEVENTF_KEYUP };
+        if is_right {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        let ki = KEYBDINPUT { wVk: VK_MENU, dwFlags: flags, ..Default::default() };
+        let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } };
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    }
+
+    #[test]
+    #[ignore = "presses real keys"]
+    fn both_alt_keys_are_noticed() {
+        assert!(!crate::apps::system::is_locked(), "The computer is locked");
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            watch_keys(move |key| {
+                let _ = send.send(match key {
+                    Key::Down | Key::Other => return,
+                    Key::Tapped => "tap",
+                    Key::Answer => "answer",
+                    Key::Held => "held",
+                    Key::Up => "up",
+                });
+            })
+        });
+        let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let heard = || receive.try_iter().collect::<Vec<_>>();
+        let press_it = |is_right, long| {
+            hold(is_right, true);
+            wait(long);
+            hold(is_right, false);
+            wait(300);
+        };
+        wait(500);
+        press_it(false, 60);
+        assert_eq!(heard(), ["answer"]);
+        press_it(true, 60);
+        assert_eq!(heard(), ["tap", "up"]);
+        press_it(true, 700);
+        assert_eq!(heard(), ["held", "up"]);
+        press_it(false, 700);
+        assert_eq!(heard(), Vec::<&str>::new());
+        // Ctrl Alt is a shortcut
+        press(&[(VK_CONTROL, true)]);
+        press_it(false, 60);
+        press(&[(VK_CONTROL, false)]);
+        assert_eq!(heard(), Vec::<&str>::new());
     }
 }

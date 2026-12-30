@@ -193,11 +193,12 @@ impl Google {
             ],
         )?;
         open(page.as_str())?;
-        let code = tokio::select! {
-            code = came_back(listener, &state) => code?,
+        let came = tokio::select! {
+            came = came_back(listener, &state, "Google") => came?,
             _ = self.cancel.notified() => bail!("Stopped"),
             _ = tokio::time::sleep(PATIENCE) => bail!("Nobody signed in, so I stopped waiting"),
         };
+        let code = came.query_pairs().find(|p| p.0 == "code").map(|p| p.1.into_owned()).unwrap_or_default();
         let answer = self
             .token(&[
                 ("client_id", &client.id),
@@ -335,8 +336,9 @@ fn email(note: &str) -> String {
     read["email"].as_str().unwrap_or_default().to_string()
 }
 
-/// Waits for the browser to come back with the code. Browsers also ask for an icon or connect without a word.
-async fn came_back(listener: TcpListener, state: &str) -> Result<String> {
+/// Waits for the browser to come back with a code, and gives the address it came with. Browsers also ask for an icon or
+/// connect without a word.
+pub(crate) async fn came_back(listener: TcpListener, state: &str, who: &str) -> Result<Url> {
     let (send, mut receive) = tokio::sync::mpsc::channel::<(String, TcpStream)>(8);
     let listen = async {
         loop {
@@ -364,16 +366,16 @@ async fn came_back(listener: TcpListener, state: &str) -> Result<String> {
                 say(&mut stream, "404 Not Found", "Nothing here", "").await;
                 continue;
             }
-            if let Some(code) = value("code") {
-                say(&mut stream, "200 OK", "Google is connected", "Close this tab and go back to Entopia.").await;
-                return Ok(code);
+            if value("code").is_some() {
+                say(&mut stream, "200 OK", "Back to Entopia", "Close this tab. Entopia does the rest.").await;
+                return Ok(asked);
             }
-            say(&mut stream, "200 OK", "Google is not connected", "Go back to Entopia to try again.").await;
-            bail!("You said no on Google's page");
+            say(&mut stream, "200 OK", &format!("{who} is not connected"), "Go back to Entopia to try again.").await;
+            bail!("You said no on the page of {who}");
         }
         bail!("The sign-in was lost")
     };
-    tokio::select! { code = answer => code, () = listen => unreachable!() }
+    tokio::select! { came = answer => came, () = listen => unreachable!() }
 }
 
 async fn say(stream: &mut TcpStream, status: &str, title: &str, text: &str) {

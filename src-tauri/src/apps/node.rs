@@ -15,6 +15,8 @@ pub enum Kind {
     Picture,
     Box,
     Heading,
+    /// A tab, a menu entry or something to tick
+    Choice,
     #[default]
     Other,
 }
@@ -205,6 +207,7 @@ pub mod made_up {
                 "img" => Kind::Picture,
                 "box" => Kind::Box,
                 "heading" => Kind::Heading,
+                "choice" => Kind::Choice,
                 _ => Kind::Other,
             };
             let numbers = |part: Option<&str>, by: char| -> (i32, i32) {

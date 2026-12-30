@@ -1,44 +1,77 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import * as api from "./api"
-import type { Mind, Status } from "./api"
+import type { Download, Mind, Status } from "./api"
+import Outside from "./Outside"
 import { Bar } from "./Sidebar"
 
 export const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`
 
 const MINDS: { id: Mind; name: string; about: string }[] = [
   {
-    id: "fast",
-    name: "Fast",
-    about: "Answers in seconds on a normal laptop. Uses about 4 GB of memory while it writes.",
+    id: "smart",
+    name: "Best",
+    about: "Writes the better replies. Uses about 6 GB of memory while it writes.",
   },
   {
-    id: "smart",
-    name: "Thorough",
-    about: "Writes a little better and takes about three times as long. Uses about 6 GB. Good for a strong computer.",
+    id: "fast",
+    name: "Fast",
+    about: "About three times as fast and a little simpler. Uses about 4 GB. Good for a small laptop.",
   },
 ]
 
 /** Without a total after it began, it waits for the internet. */
-export type Loading = { mind: Mind; done: number; total: number; waits?: boolean }
+export type Loading = { mind: Download; done: number; total: number; waits?: boolean; seconds?: number }
 
 /** Downloads what a model still needs and switches to it. */
 export function useDownload(onChange: () => void) {
   const [loading, setLoading] = useState<Loading | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const start = async (mind: Mind) => {
+  const speed = useRef<{ at: number; done: number }[]>([])
+  /** How long it still takes, going by the last half minute. */
+  const left = (done: number, total: number) => {
+    const at = performance.now()
+    speed.current = [...speed.current.filter((s) => at - s.at < 30_000), { at, done }]
+    const [first] = speed.current
+    // The first moments say little
+    return at - first.at > 4000 && done > first.done ? ((total - done) * (at - first.at)) / (done - first.done) / 1000 : undefined
+  }
+  const running = useRef<Promise<boolean> | null>(null)
+  const load = async (mind: Download) => {
     setError(null)
+    speed.current = []
     setLoading({ mind, done: 0, total: 0 })
+    let isHere = false
     try {
-      await api.useMind(mind, (done, total) =>
-        setLoading((last) => (total ? { mind, done, total } : { ...(last ?? { mind, done, total }), waits: true })),
-      )
+      await api.useMind(mind, (done, total) => {
+        const seconds = total ? left(done, total) : undefined
+        setLoading((last) => (total ? { mind, done, total, seconds } : { ...(last ?? { mind, done, total }), waits: true }))
+      })
+      isHere = true
     } catch (problem) {
       if (problem !== "Paused") setError(String(problem))
     }
     setLoading(null)
     onChange()
+    return isHere
+  }
+  /** Tells if it is here now. Another one that is still coming stops first. */
+  const start = async (mind: Download) => {
+    if (running.current) {
+      await api.pauseDownload()
+      await running.current
+    }
+    running.current = load(mind)
+    const isHere = await running.current
+    running.current = null
+    return isHere
   }
   return { loading, error, start }
+}
+
+const timeLeft = (seconds: number) => {
+  const minutes = Math.ceil(seconds / 60)
+  if (minutes < 2) return "about a minute"
+  return minutes < 90 ? `about ${minutes} minutes` : `about ${Math.round(minutes / 60)} hours`
 }
 
 export function DownloadBar({ loading }: { loading: Loading }) {
@@ -49,7 +82,7 @@ export function DownloadBar({ loading }: { loading: Loading }) {
         {loading.waits
           ? "No internet right now. It goes on by itself when it is back."
           : loading.total
-            ? `${gigabytes(loading.done)} of ${gigabytes(loading.total)}`
+            ? `${gigabytes(loading.done)} of ${gigabytes(loading.total)}${loading.seconds ? `, ${timeLeft(loading.seconds)} left` : ""}`
             : "Getting ready"}
       </p>
     </div>
@@ -57,48 +90,93 @@ export function DownloadBar({ loading }: { loading: Loading }) {
 }
 
 export default function Speed({ status, onChange }: { status: Status; onChange: () => void }) {
-  const { loading, error, start } = useDownload(onChange)
+  const { loading, error: failed, start } = useDownload(onChange)
+  const [problem, setProblem] = useState<unknown>(null)
+  const error = failed ?? (problem === null ? null : String(problem))
+  /** The one before goes on until this one is here. */
+  const useOwn = async (id: Mind) => {
+    if (await start(id)) api.pickBrain(null).then(onChange, setProblem)
+  }
   return (
     <div className="panel">
-      <h1>Speed</h1>
-      <p className="soft">Both run on this computer and work without internet. You can switch whenever you like.</p>
+      <h1>Which AI runs it</h1>
+      <h2 className="part">On this computer</h2>
+      <p className="soft">Free, works without internet, and your files and chats never leave this computer.</p>
       <ul className="minds">
         {MINDS.map(({ id, name, about }) => {
           const left = status.downloads[id]
           // A gigabyte or more means the model itself is missing, not only its small helper
           const missing = left > 1e9
+          const isUsed = status.mind === id && !status.brain
           return (
-            <li key={id} className={status.mind === id ? "current" : undefined}>
+            <li key={id} className={isUsed ? "current" : undefined}>
               <div>
                 <h2>{name}</h2>
                 <p className="soft">{about}</p>
               </div>
               {loading?.mind === id ? (
                 <DownloadBar loading={loading} />
-              ) : status.mind === id && left === 0 ? (
+              ) : isUsed && left === 0 ? (
                 <p className="small">In use</p>
               ) : (
-                <button disabled={loading !== null} onClick={() => start(id)}>
-                  {missing ? `Download ${gigabytes(left)}` : status.mind === id ? "Make it faster" : "Use this"}
+                <button disabled={loading !== null} onClick={() => useOwn(id)}>
+                  {missing ? `Download ${gigabytes(left)}` : isUsed ? "Make it faster" : "Use this"}
                 </button>
               )}
             </li>
           )
         })}
       </ul>
+      <h2 className="part">Smarter, but not on this computer</h2>
+      <p className="soft">
+        The one you pick answers, writes your replies and keeps the notes about you. For that it gets the parts of your files
+        and chats it needs. Up to 60 files a day go to it for the notes.
+      </p>
+      <Outside onPicked={onChange} onError={setProblem} />
       <div className="updates">
         <h2>Updates</h2>
-        <label className="switch">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={status.updates}
-            onChange={(event) => api.setUpdates(event.target.checked).then(onChange)}
-          />
-          Look for new versions
-        </label>
-        <p className="small">
-          You have {status.version}. It only asks GitHub for the newest version number and sends nothing about you.
+        {status.fromStore ? (
+          <p className="soft">{`You have ${status.version}. New versions come from the Microsoft Store.`}</p>
+        ) : (
+          <>
+            <label className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={status.updates}
+                onChange={(event) => api.setUpdates(event.target.checked).then(onChange)}
+              />
+              Look for new versions
+            </label>
+            <p className="small">
+              You have {status.version}. It only asks GitHub for the newest version number and sends nothing about you.
+            </p>
+          </>
+        )}
+        {status.usage && (
+          <>
+            <label className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={status.usage === "on"}
+                onChange={(event) => api.setUsage(event.target.checked).then(onChange)}
+              />
+              Count how often it is used
+            </label>
+            <p className="small">
+              Sends how often each part was used and which line of the app broke, under a random number. Never your name,
+              files, chats or questions.
+            </p>
+          </>
+        )}
+        <p className="row">
+          <button className="quiet" onClick={() => api.openPage("privacy")}>
+            Privacy
+          </button>
+          <button className="quiet" onClick={() => api.openPage("report")}>
+            Report a problem
+          </button>
         </p>
       </div>
       {error && (

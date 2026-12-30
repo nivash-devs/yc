@@ -148,7 +148,7 @@ async fn wants_answer(core: &Core, chat: &Chat) -> Result<bool> {
     let lines: Vec<String> = newest.iter().map(line).collect();
     messages.push(json!({ "role": "user", "content": crate::search::harmless(&lines.join("\n")) }));
     let mut answer = String::new();
-    core.engine.generate(&messages.into(), 4, None, |text| answer.push_str(text)).await?;
+    core.generate(&messages.into(), 4, None, |text| answer.push_str(text)).await?;
     Ok(answer.trim().to_lowercase().starts_with("yes"))
 }
 
@@ -168,8 +168,8 @@ pub async fn prepare(core: &Arc<Core>, changed: &impl Fn()) -> Result<()> {
         if !chat.is_mail() && !chat.talk.direct {
             continue;
         }
-        if core.engine.chat_state() == crate::engine::State::Off {
-            core.engine.warm_chat(&chat::system(core)?).await?;
+        if core.is_asleep() {
+            core.wake().await?;
         }
         if !wants_answer(core, &chat).await? {
             core.db.save_reply(&chat, "no", "", &[])?;
@@ -228,7 +228,7 @@ pub fn asks(reply: &str) -> Option<&'static str> {
 pub async fn write_now(core: &Arc<Core>, id: &str, notes: &str) -> Result<()> {
     let chat = core.db.chat_to_answer(id)?;
     let _asking = core.start_asking();
-    core.engine.warm_chat(&chat::system(core)?).await?;
+    core.wake().await?;
     let (reply, sources) = write(core, &chat, notes.trim()).await?;
     if notes.trim().is_empty() {
         return core.db.save_written(&chat, &reply, &sources);

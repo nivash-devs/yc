@@ -1,22 +1,29 @@
 pub mod apps;
+mod assistants;
+pub mod browser;
 pub mod calendar;
 pub mod chat;
 pub mod connect;
 pub mod core;
 pub mod db;
 pub mod engine;
+mod errand;
+pub mod everywhere;
 pub mod extract;
 mod found;
 pub mod library;
 pub mod lock;
+mod look_up;
 #[cfg(target_os = "macos")]
 mod mac;
 mod magic;
 pub mod memory;
+mod memory_size;
 pub mod messages;
 pub mod models;
 mod network;
 mod ocr;
+pub mod outside;
 pub mod paths;
 mod people;
 mod recap;
@@ -25,7 +32,11 @@ mod pictures;
 mod ready;
 mod replies;
 pub mod search;
+mod store;
+mod tools;
 mod update;
+mod usage;
+mod web;
 
 use crate::apps::reader::{self, AppState, Pick};
 use crate::messages::Known;
@@ -35,6 +46,7 @@ use crate::db::{Counts, Folder, Hit, Problem};
 use crate::engine::State;
 use crate::memory::Learning;
 use crate::models::Mind;
+use crate::usage::Used;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -69,9 +81,15 @@ struct Status {
     models_ready: bool,
     /// Which model writes
     mind: &'static str,
+    /// The bigger AI that writes instead, if the user picked one
+    brain: Option<outside::Mind>,
     /// What is left to download for each model, in bytes
     downloads: Downloads,
     folders: Vec<Folder>,
+    /// Reads everything the user has, not only picked folders
+    everything: bool,
+    /// Folders it stays away from
+    left_out: Vec<std::path::PathBuf>,
     counts: Counts,
     progress: Progress,
     learning: Learning,
@@ -85,10 +103,8 @@ struct Status {
     name: String,
     /// The user went through the setup
     is_set_up: bool,
-    /// If Magic Reply is on
+    /// If the shortcuts are on
     magic: bool,
-    /// If it may use the mouse
-    cursor: bool,
     /// Starts by itself when the computer does
     at_login: bool,
     version: &'static str,
@@ -96,12 +112,18 @@ struct Status {
     update: Option<String>,
     /// If it looks for new versions by itself
     updates: bool,
+    /// If it may count how often it is used: "on", "off", or "ask" while the user was not told yet
+    usage: Option<&'static str>,
+    /// Came from the Microsoft Store, which also brings the new versions
+    from_store: bool,
 }
 
 #[derive(Serialize)]
 struct Downloads {
     fast: u64,
     smart: u64,
+    /// Without a model that writes, for users of a bigger AI
+    search: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -113,6 +135,12 @@ enum Answer {
     },
     Sources {
         sources: Vec<Hit>,
+    },
+    /// It looks on the web and not in the files
+    Web,
+    /// What it is doing on a website
+    Doing {
+        text: String,
     },
     /// The big model has to load first, which takes a moment
     Loading,
@@ -138,13 +166,17 @@ struct Download {
 #[tauri::command]
 async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
     Ok(Status {
-        models_ready: core.mind().is_present(&core.paths),
+        models_ready: core.is_ready(),
         mind: core.mind().id,
+        brain: core.brain(),
         downloads: Downloads {
-            fast: models::FAST.left_to_download(&core.paths),
-            smart: models::SMART.left_to_download(&core.paths),
+            fast: models::left_to_download(&core.paths, Some(&models::FAST)),
+            smart: models::left_to_download(&core.paths, Some(&models::SMART)),
+            search: models::left_to_download(&core.paths, None),
         },
         folders: core.db.folder_list(&core.missing_folders()).map_err(say)?,
+        everything: everywhere::is_on(&core.db).map_err(say)?,
+        left_out: everywhere::left_out(&core.db).map_err(say)?,
         counts: core.db.counts().map_err(say)?,
         progress: core.progress(),
         learning: core.learner.progress(&core.db).map_err(say)?,
@@ -155,28 +187,66 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
         name: core.db.setting("name").map_err(say)?,
         is_set_up: !core.db.setting(SET_UP).map_err(say)?.is_empty(),
         magic: magic::is_on(&core),
-        cursor: magic::may_click(&core),
-        at_login: app.autolaunch().is_enabled().unwrap_or(false),
+        at_login: if store::is_store() {
+            store::starts_at_login()
+        } else {
+            app.autolaunch().is_enabled().unwrap_or(false)
+        },
         version: env!("CARGO_PKG_VERSION"),
         update: update::found(&core),
         updates: update::is_on(&core),
+        usage: usage::choice(&core.db),
+        from_store: store::is_store(),
     })
+}
+
+async fn pick_folder(app: &AppHandle, title: &str) -> Reply<Option<std::path::PathBuf>> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title(title).pick_folder(move |folder| {
+        let _ = send.send(folder);
+    });
+    receive.await.map_err(say)?.map(|folder| folder.into_path().map_err(say)).transpose()
 }
 
 #[tauri::command]
 async fn add_folder(app: AppHandle, core: Shared<'_>) -> Reply<bool> {
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog().file().set_title("Pick a folder to search").pick_folder(move |folder| {
-        let _ = send.send(folder);
-    });
-    let Some(folder) = receive.await.map_err(say)? else { return Ok(false) };
-    core.db.add_folder(&folder.into_path().map_err(say)?).map_err(say)?;
+    let Some(folder) = pick_folder(&app, "Pick a folder to search").await? else { return Ok(false) };
+    everywhere::take_back(&core.db, &folder).map_err(say)?;
+    core.db.add_folder(&folder).map_err(say)?;
+    core.rescan();
+    Ok(true)
+}
+
+/// Reads everything the user has from now on, without asking for folders.
+#[tauri::command]
+async fn read_everything(core: Shared<'_>) -> Reply<()> {
+    everywhere::turn_on(&core.db).map_err(say)?;
+    core.rescan();
+    Ok(())
+}
+
+/// Lets the user pick a folder that is not to be read.
+#[tauri::command]
+async fn leave_out(app: AppHandle, core: Shared<'_>) -> Reply<bool> {
+    let Some(folder) = pick_folder(&app, "Pick a folder to leave out").await? else { return Ok(false) };
+    everywhere::leave_out(&core.db, folder).map_err(say)?;
     core.rescan();
     Ok(true)
 }
 
 #[tauri::command]
+async fn take_back(core: Shared<'_>, path: String) -> Reply<()> {
+    everywhere::take_back(&core.db, std::path::Path::new(&path)).map_err(say)?;
+    core.rescan();
+    Ok(())
+}
+
+#[tauri::command]
 async fn remove_folder(core: Shared<'_>, path: String) -> Reply<()> {
+    // Or it would come back by itself
+    if everywhere::is_on(&core.db).map_err(say)? {
+        everywhere::leave_out(&core.db, path.clone().into()).map_err(say)?;
+    }
     core.db.remove_folder(&path).map_err(say)?;
     core.rescan();
     Ok(())
@@ -218,27 +288,138 @@ async fn ask(
     chat: Option<i64>,
     message: String,
     today: String,
+    web: Option<bool>,
     channel: Channel<Answer>,
 ) -> Reply<()> {
     stop(&session);
     let core = core.inner().clone();
     let history = match chat {
-        Some(id) => core.db.turns(id).map_err(say)?,
+        Some(id) => chat::may_go_along(&core, core.db.turns(id).map_err(say)?),
         None => Vec::new(),
     };
     let (chat, turn) = core.db.add_turn(chat, message.trim()).map_err(say)?;
+    if let Some(brain) = core.brain() {
+        core.db.set_writer(turn, brain.id()).map_err(say)?;
+    }
+    usage::count(&core.db, Used::Question);
     channel.send(Answer::Started { chat }).map_err(say)?;
     let task = tauri::async_runtime::spawn(async move {
         let _busy = core.start_asking();
         let mut writing = Writing { core: core.clone(), turn, text: String::new(), sources: Vec::new(), shown: Default::default() };
-        let last = match write_answer(&core, &history, &message, &today, &mut writing, &channel).await {
+        let way = match web {
+            Some(true) if errand::is_errand(&message) => web::Way::Errand,
+            Some(true) => web::Way::Web,
+            _ => web::way(&core, &history, &message).await,
+        };
+        let written = match way {
+            web::Way::Web => write_from_web(&core, &history, &message, &today, &mut writing, &channel).await,
+            web::Way::Errand => browse(&core, &message, &mut writing, &channel).await,
+            web::Way::Own => write_answer(&core, &history, &message, &today, &mut writing, &channel).await,
+        };
+        let last = match written {
             Ok(()) => Answer::Done,
-            Err(error) => Answer::Error { message: error.to_string() },
+            Err(error) => {
+                usage::count(&core.db, Used::Failed);
+                Answer::Error { message: error.to_string() }
+            }
         };
         drop(writing);
         let _ = channel.send(last);
     });
     *session.question.lock().unwrap() = Some(task);
+    Ok(())
+}
+
+#[tauri::command]
+async fn outside(core: Shared<'_>) -> Reply<outside::View> {
+    Ok(outside::view(&core))
+}
+
+/// Comes back when the user is done on OpenAI's page.
+#[tauri::command]
+async fn connect_chatgpt(app: AppHandle, core: Shared<'_>) -> Reply<()> {
+    let open = |page: &str| Ok(app.opener().open_url(page, None::<&str>)?);
+    let done = core.outside.sign_in(&core.db, open).await;
+    let _ = app.emit("outside", ());
+    done.map_err(say)?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_chatgpt(core: Shared<'_>) -> Reply<()> {
+    core.outside.cancel();
+    Ok(())
+}
+
+#[tauri::command]
+async fn connect_key(app: AppHandle, core: Shared<'_>, mind: outside::Mind, key: String) -> Reply<()> {
+    core.outside.add_key(&core.db, mind, &key).await.map_err(say)?;
+    app.emit("outside", ()).map_err(say)
+}
+
+#[tauri::command]
+async fn disconnect_outside(app: AppHandle, core: Shared<'_>, mind: outside::Mind) -> Reply<()> {
+    outside::disconnect(&core, mind).await.map_err(say)?;
+    let _ = app.emit("changed", ());
+    app.emit("outside", ()).map_err(say)
+}
+
+/// Who writes from now on. Without a `mind` that is the AI on this computer.
+#[tauri::command]
+async fn pick_brain(app: AppHandle, core: Shared<'_>, mind: Option<outside::Mind>, leave_google: bool) -> Reply<()> {
+    outside::pick(&core, mind, leave_google).await.map_err(say)?;
+    warm_up(core.inner().clone());
+    let _ = app.emit("changed", ());
+    app.emit("outside", ()).map_err(say)
+}
+
+/// The question goes to the search engine of the user's browser. The answer is written on this computer.
+async fn write_from_web(
+    core: &Arc<Core>,
+    history: &[Turn],
+    message: &str,
+    today: &str,
+    writing: &mut Writing,
+    channel: &Channel<Answer>,
+) -> anyhow::Result<()> {
+    channel.send(Answer::Web)?;
+    let (text, sources) = look_up::answer(core, history, message, today, &|news| {
+        let _ = channel.send(match news {
+            look_up::News::Doing(text) => Answer::Doing { text: text.to_string() },
+            look_up::News::Sources(sources) => Answer::Sources { sources: sources.to_vec() },
+            look_up::News::Text(text) => Answer::Text { text: text.to_string() },
+        });
+    })
+    .await?;
+    writing.text = text;
+    writing.sources = sources;
+    read_ahead_later(core);
+    Ok(())
+}
+
+/// Does something on a website and says what came of it.
+async fn browse(core: &Arc<Core>, message: &str, writing: &mut Writing, channel: &Channel<Answer>) -> anyhow::Result<()> {
+    let tab = core.browser.last(Duration::from_secs(600)).filter(|_| !errand::is_errand(message));
+    let tell = |doing: &str| {
+        let _ = channel.send(Answer::Doing { text: doing.to_string() });
+    };
+    tell("Opening the page");
+    let came = errand::run(core, message, tab, &tell).await?;
+    writing.sources = came
+        .from
+        .iter()
+        .enumerate()
+        .map(|(i, (url, title))| Hit { used: true, ..browser::hit(i, url, title, String::new()) })
+        .collect();
+    writing.text = came.text;
+    channel.send(Answer::Sources { sources: writing.sources.clone() })?;
+    channel.send(Answer::Text { text: writing.text.clone() })?;
+    if came.thoughts > 0 {
+        read_ahead_later(core);
+    }
     Ok(())
 }
 
@@ -336,11 +517,25 @@ async fn write_answer(
     if !prepared.is_ready() {
         wake(core, channel).await?;
     }
+    // Nothing in the files is no answer yet, if the web can have one
+    let may_look = web::is_on(core) && !prepared.is_draft() && !web::is_personal(message) && !library::is_about_files(message);
+    let mut sent = 0;
     let used = chat::reply(core, &prepared, |text| {
         writing.text.push_str(text);
-        let _ = channel.send(Answer::Text { text: text.to_string() });
+        if may_look && (web::MISSED.starts_with(writing.text.trim()) || writing.text.trim().starts_with(web::MISSED)) {
+            return;
+        }
+        let _ = channel.send(Answer::Text { text: writing.text[sent..].to_string() });
+        sent = writing.text.len();
     })
     .await?;
+    if may_look && writing.text.trim().starts_with(web::MISSED) {
+        writing.text.clear();
+        return write_from_web(core, history, message, today, writing, channel).await;
+    }
+    if sent < writing.text.len() {
+        channel.send(Answer::Text { text: writing.text[sent..].to_string() })?;
+    }
     if !used.is_empty() {
         for place in used {
             writing.sources[place].used = true;
@@ -381,11 +576,11 @@ async fn write_answer(
 }
 
 async fn wake(core: &Arc<Core>, channel: &Channel<Answer>) -> anyhow::Result<()> {
-    if core.engine.chat_state() != State::Ready {
+    if !core.is_awake() {
         channel.send(Answer::Loading)?;
         // On its own task, so a newer question does not cancel the loading
         let loader = core.clone();
-        tauri::async_runtime::spawn(async move { load_chat(&loader).await }).await??;
+        tauri::async_runtime::spawn(async move { loader.wake().await }).await??;
     }
     Ok(())
 }
@@ -393,7 +588,19 @@ async fn wake(core: &Arc<Core>, channel: &Channel<Answer>) -> anyhow::Result<()>
 /// It ran on instructions of its own, so the usual ones are read again before the next question.
 fn read_ahead_later(core: &Arc<Core>) {
     let core = core.clone();
-    tauri::async_runtime::spawn(async move { core.engine.read_ahead(&chat::system(&core)?).await });
+    tauri::async_runtime::spawn(async move {
+        if core.browser.ready(None).is_some() {
+            // Takes four seconds once, and nothing after that
+            errand::read_ahead(&core).await?;
+        }
+        core.read_ahead().await
+    });
+}
+
+/// How far the AI is with waking up, or nothing if it is awake or asleep.
+#[tauri::command]
+async fn waking(core: Shared<'_>) -> Reply<Option<serde_json::Value>> {
+    Ok(core.engine.waking().borrow().map(|w| w.told()))
 }
 
 #[tauri::command]
@@ -443,6 +650,10 @@ fn indexed_path(core: &Core, path: String) -> Reply<String> {
 
 #[tauri::command]
 async fn open_file(app: AppHandle, core: Shared<'_>, path: String) -> Reply<()> {
+    // A page an answer came from
+    if browser::host_of(&path).is_some() {
+        return app.opener().open_url(path, None::<&str>).map_err(say);
+    }
     if let Some(page) = connect::page_of(&core.db, &path).filter(|_| core.db.has_file(&path).unwrap_or(false)) {
         return app.opener().open_url(page, None::<&str>).map_err(say);
     }
@@ -492,13 +703,18 @@ async fn set_magic(core: Shared<'_>, on: bool) -> Reply<()> {
     core.db.save_setting("magic", if on { "on" } else { "off" }).map_err(say)
 }
 
+/// If it looks on the web by itself when that fits a question better than the user's files.
 #[tauri::command]
-async fn set_cursor(core: Shared<'_>, on: bool) -> Reply<()> {
-    core.db.save_setting("cursor", if on { "on" } else { "off" }).map_err(say)
+async fn set_web(app: AppHandle, core: Shared<'_>, on: bool) -> Reply<()> {
+    core.db.save_setting("web", if on { "on" } else { "off" }).map_err(say)?;
+    app.emit("browser", ()).map_err(say)
 }
 
 #[tauri::command]
 async fn set_at_login(app: AppHandle, on: bool) -> Reply<()> {
+    if store::is_store() {
+        return tokio::task::spawn_blocking(move || store::start_at_login(on)).await.map_err(say)?.map_err(say);
+    }
     let starter = app.autolaunch();
     if on { starter.enable() } else { starter.disable() }.map_err(say)
 }
@@ -551,7 +767,9 @@ async fn read_app(
     for title in never {
         core.db.never_read(&app, &title).map_err(say)?;
     }
-    reader::read(&core, &app, chats, unread_too).map_err(say)
+    reader::read(&core, &app, chats, unread_too).map_err(say)?;
+    usage::count(&core.db, Used::ChatsRead);
+    Ok(())
 }
 
 #[tauri::command]
@@ -608,6 +826,7 @@ async fn forget_everything(app: AppHandle, core: Shared<'_>, session: Managed<'_
     connect::disconnect_google(&core).await.map_err(say)?;
     connect::disconnect_plan(&core).await.map_err(say)?;
     core.db.forget_everything().map_err(say)?;
+    core.set_brain(None).await.map_err(say)?;
     core.rescan();
     let _ = app.emit("changed", ());
     Ok(())
@@ -622,10 +841,12 @@ async fn waiting(core: Shared<'_>) -> Reply<Vec<ready::Waiting>> {
 /// Writes the reply now. The notes are what the user wants to say, if they said it.
 #[tauri::command]
 async fn write_reply(core: Shared<'_>, id: String, notes: String) -> Reply<()> {
-    if !core.mind().is_present(&core.paths) {
-        return Err("Download the AI first, under Speed".into());
+    if !core.can_write() {
+        return Err("There is no AI to write with yet. Get one on the AI page".into());
     }
-    ready::write_now(&core, &id, &notes).await.map_err(say)
+    ready::write_now(&core, &id, &notes).await.map_err(say)?;
+    usage::count(&core.db, Used::Reply);
+    Ok(())
 }
 
 #[tauri::command]
@@ -747,14 +968,84 @@ async fn read_accounts(core: Shared<'_>) -> Reply<()> {
 #[tauri::command]
 async fn open_page(app: AppHandle, page: String) -> Reply<()> {
     let place = match page.as_str() {
+        "report" => "https://nivash-devs.github.io/yc/report.html",
+        "privacy" => "https://nivash-devs.github.io/yc/privacy.html",
         "google-cloud" => "https://console.cloud.google.com/auth/clients",
         "claude-code" => "https://code.claude.com/docs/en/setup",
         "codex" => "https://developers.openai.com/codex/cli",
         "claude-connectors" => "https://claude.ai/settings/connectors",
         "chatgpt-connectors" => "https://chatgpt.com/#settings/Connectors",
+        "claude-key" => "https://platform.claude.com/keys/api-keys",
+        "gemini-key" => "https://aistudio.google.com/apikey",
+        "grok-key" => "https://console.x.ai/team/default/api-keys",
+        "deepseek-key" => "https://platform.deepseek.com/api_keys",
+        "kimi-key" => "https://platform.kimi.ai/console/api-keys",
         _ => return Err("There is no such page".into()),
     };
     app.opener().open_url(place, None::<&str>).map_err(say)
+}
+
+#[tauri::command]
+async fn browser_state(core: Shared<'_>) -> Reply<browser::View> {
+    Ok(browser::view(&core))
+}
+
+/// The user compared the number in Chrome with the one here.
+#[tauri::command]
+async fn allow_browser(core: Shared<'_>, code: String, yes: bool) -> Reply<()> {
+    browser::agree(&core, &code, yes);
+    Ok(())
+}
+
+#[tauri::command]
+async fn forget_browser(core: Shared<'_>) -> Reply<()> {
+    browser::disconnect(&core).map_err(say)
+}
+
+fn home(app: &AppHandle) -> anyhow::Result<assistants::Home> {
+    Ok(assistants::Home { user: app.path().home_dir()?, roaming: app.path().config_dir()?, local: app.path().local_data_dir()? })
+}
+
+/// Claude, ChatGPT, Gemini and Grok, and which of them may use the browser.
+#[tauri::command]
+async fn assistants(app: AppHandle, core: Shared<'_>) -> Reply<Vec<assistants::View>> {
+    let mut all = assistants::view(&home(&app).map_err(say)?);
+    all.iter_mut().for_each(|a| a.is_on &= tools::is_on(&core));
+    Ok(all)
+}
+
+#[tauri::command]
+async fn connect_assistant(app: AppHandle, core: Shared<'_>, id: assistants::Assistant, on: bool) -> Reply<()> {
+    let home = home(&app).map_err(say)?;
+    if on {
+        let start = assistants::Start::new(&core.paths.data).map_err(say)?;
+        assistants::connect(id, &home, &start).map_err(say)?;
+        return tools::turn_on(&core).map_err(say);
+    }
+    assistants::disconnect(id, &home).map_err(say)?;
+    // The last one closes the door
+    match assistants::view(&home).iter().any(|a| a.is_on) {
+        true => Ok(()),
+        false => tools::turn_off(&core).map_err(say),
+    }
+}
+
+/// The setup for any other AI, and lets it in.
+#[tauri::command]
+async fn copy_setup(app: AppHandle, core: Shared<'_>) -> Reply<()> {
+    let start = assistants::Start::new(&core.paths.data).map_err(say)?;
+    tools::turn_on(&core).map_err(say)?;
+    app.clipboard().write_text(start.to_copy()).map_err(say)
+}
+
+/// The folder Chrome wants, as long as the extension isn't in the Chrome Web Store.
+#[tauri::command]
+async fn show_extension(app: AppHandle) -> Reply<()> {
+    let bundled = app.path().resource_dir().map_err(say)?.join("extension");
+    if !bundled.join("manifest.json").exists() {
+        return Err("The extension is missing here".into());
+    }
+    app.opener().reveal_item_in_dir(bundled).map_err(say)
 }
 
 #[tauri::command]
@@ -783,6 +1074,12 @@ async fn set_updates(core: Shared<'_>, on: bool) -> Reply<()> {
     core.db.save_setting("updates", if on { "on" } else { "off" }).map_err(say)
 }
 
+/// If it may count how often it is used.
+#[tauri::command]
+async fn set_usage(core: Shared<'_>, on: bool) -> Reply<()> {
+    usage::choose(&core.db, on).map_err(say)
+}
+
 /// The button in the morning note
 #[tauri::command]
 fn show_app(app: AppHandle) {
@@ -802,7 +1099,8 @@ fn pause_download(session: Managed<'_, Session>) {
     session.pause.notify_waiters();
 }
 
-/// Downloads what a model still needs, then lets it write. Without internet it waits for it.
+/// Downloads what a model still needs, then lets it write. Without internet it waits for it. With `search` for a model it
+/// gets only what finds things, for users of a bigger AI.
 #[tauri::command]
 async fn use_mind(
     core: Shared<'_>,
@@ -810,7 +1108,10 @@ async fn use_mind(
     mind: String,
     channel: Channel<Download>,
 ) -> Reply<()> {
-    let mind = Mind::by_id(&mind).ok_or("There is no such model")?;
+    let mind = match mind.as_str() {
+        "search" => None,
+        id => Some(Mind::by_id(id).ok_or("There is no such model")?),
+    };
     if session.downloading.swap(true, Ordering::SeqCst) {
         return Err("Already downloading".into());
     }
@@ -844,24 +1145,22 @@ async fn use_mind(
     };
     session.downloading.store(false, Ordering::SeqCst);
     result.map_err(say)?;
-    core.use_mind(mind).await.map_err(say)?;
+    if let Some(mind) = mind {
+        core.use_mind(mind).await.map_err(say)?;
+    }
     core.rescan();
     warm_up(core.inner().clone());
     Ok(())
 }
 
-/// Loads both models in the background so the first question is quick.
+/// Loads what it needs in the background so the first question is quick.
 fn warm_up(core: Arc<Core>) {
-    if core.mind().is_present(&core.paths) {
+    if core.is_ready() {
         tauri::async_runtime::spawn(async move {
             let _ = core.engine.warm_embed().await;
-            let _ = load_chat(&core).await;
+            let _ = core.wake().await;
         });
     }
-}
-
-async fn load_chat(core: &Core) -> anyhow::Result<()> {
-    core.engine.warm_chat(&chat::system(core)?).await
 }
 
 /// Drafts a reply to whatever the user copied last.
@@ -874,6 +1173,9 @@ fn reply_to_copied(app: &AppHandle) {
 }
 
 fn show_window(app: &AppHandle) {
+    if let Some(core) = app.try_state::<Arc<Core>>() {
+        usage::count(&core.db, Used::Opened);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -914,7 +1216,7 @@ fn keep_autostart(app: &tauri::AppHandle) {
     }
 }
 
-/// The icon near the clock, or at the top on a Mac. Magic Reply works while the window is closed, so this is the way
+/// The icon near the clock, or at the top on a Mac. The shortcuts work while the window is closed, so this is the way
 /// out.
 fn add_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem};
@@ -936,6 +1238,13 @@ fn add_tray(app: &tauri::App) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+/// Runs without a window, for an AI that wants to use the browser.
+pub fn serve_tools(data: Option<std::ffi::OsString>) {
+    if let Some(data) = data {
+        tools::serve(data.into());
+    }
 }
 
 pub fn run() {
@@ -963,15 +1272,17 @@ pub fn run() {
         .setup(|app| {
             let data = match std::env::var_os("ENTOPIA_DATA").or_else(|| std::env::var_os("ARDENT_DATA")) {
                 Some(path) => path.into(),
+                None if store::is_store() => store::data()?,
                 None => app.path().app_local_data_dir()?,
             };
             let data: std::path::PathBuf = data;
             forget_old_token(&data);
+            usage::watch_crashes(&data);
             let core = Core::new(paths::Paths::new(data, app.path().resource_dir().ok()))?;
             app.manage(core.clone());
             // Whoever used it before there were steps to go through does not need them
             if core.db.setting(SET_UP)?.is_empty()
-                && core.mind().is_present(&core.paths)
+                && core.is_ready()
                 && !(core.db.folders()?.is_empty() && core.db.app_counts()?.is_empty())
             {
                 core.db.save_setting(SET_UP, "yes")?;
@@ -982,9 +1293,11 @@ pub fn run() {
             let _ = app.global_shortcut().register(Shortcut::new(Some(main_key | Modifiers::SHIFT), Code::Space));
             let _ = app.global_shortcut().register(Shortcut::new(Some(main_key | Modifiers::ALT), Code::KeyR));
 
-            let quietly = std::env::args().any(|a| a == QUIETLY);
+            let quietly =
+                std::env::args().any(|a| a == QUIETLY) || (store::is_store() && store::was_started_by_windows());
             if !quietly {
                 warm_up(core.clone());
+                usage::count(&core.db, Used::Opened);
                 if let Some(window) = app.get_webview_window("main") {
                     window.show()?;
                 }
@@ -1037,6 +1350,22 @@ pub fn run() {
                 .await;
             });
             let handle = app.handle().clone();
+            let mut waking = core.engine.waking();
+            tauri::async_runtime::spawn(async move {
+                while waking.changed().await.is_ok() {
+                    let now = waking.borrow_and_update().map(|w| w.told());
+                    let _ = handle.emit("waking", now);
+                }
+            });
+            let handle = app.handle().clone();
+            let browsers = core.clone();
+            tauri::async_runtime::spawn(async move {
+                browser::run(&browsers, move || {
+                    let _ = handle.emit("browser", ());
+                })
+                .await;
+            });
+            let handle = app.handle().clone();
             let updater = core.clone();
             tauri::async_runtime::spawn(async move {
                 update::run(&updater, || {
@@ -1044,6 +1373,8 @@ pub fn run() {
                 })
                 .await;
             });
+            let counter = core.clone();
+            tauri::async_runtime::spawn(async move { usage::run(&counter).await });
             let handle = app.handle().clone();
             let greeter = core.clone();
             tauri::async_runtime::spawn(async move { magic::greet(&handle, &greeter).await });
@@ -1052,7 +1383,7 @@ pub fn run() {
                 let waker = core.clone();
                 let app = app.handle().clone();
                 window.on_window_event(move |event| match event {
-                    tauri::WindowEvent::Focused(true) if waker.engine.chat_state() == State::Off => {
+                    tauri::WindowEvent::Focused(true) if waker.is_asleep() => {
                         warm_up(waker.clone());
                     }
                     tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -1072,7 +1403,7 @@ pub fn run() {
                     core.engine.unload_chat_if_idle(Duration::from_secs(15 * 60)).await;
                     // Brings search by meaning back if the engine could not start earlier
                     if matches!(core.engine.embed_state(), State::Failed | State::Off)
-                        && core.mind().is_present(&core.paths)
+                        && core.is_ready()
                     {
                         let _ = core.engine.warm_embed().await;
                     }
@@ -1082,6 +1413,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             status,
+            waking,
+            outside,
+            connect_chatgpt,
+            stop_chatgpt,
+            connect_key,
+            disconnect_outside,
+            pick_brain,
             connections,
             add_google_file,
             connect_google,
@@ -1093,8 +1431,15 @@ pub fn run() {
             read_accounts,
             finish_setup,
             open_page,
+            browser_state,
+            allow_browser,
+            forget_browser,
+            show_extension,
             add_folder,
             remove_folder,
+            read_everything,
+            leave_out,
+            take_back,
             rescan,
             problems,
             ask,
@@ -1130,12 +1475,16 @@ pub fn run() {
             show_app,
             install_update,
             set_updates,
+            set_usage,
             use_mind,
             pause_download,
             is_metered,
             save_name,
             set_magic,
-            set_cursor,
+            set_web,
+            assistants,
+            connect_assistant,
+            copy_setup,
             set_at_login,
             permissions,
             ask_permission,

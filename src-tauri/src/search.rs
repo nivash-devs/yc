@@ -106,6 +106,28 @@ pub fn excerpts(hits: &[Hit], question: &str) -> String {
     text
 }
 
+/// The lines next to each other that are worth the most, up to that many letters.
+pub fn best_stretch(lines: &[String], worths: &[usize], most: usize) -> String {
+    let (mut best, mut best_worth, mut end, mut letters, mut sum) = (0..lines.len().min(1), 0, 0, 0, 0);
+    for start in 0..lines.len() {
+        while end < lines.len() && letters + lines[end].len() < most {
+            letters += lines[end].len() + 1;
+            sum += worths[end];
+            end += 1;
+        }
+        if sum > best_worth || start == 0 {
+            (best, best_worth) = (start..end, sum);
+        }
+        if end > start {
+            letters -= lines[start].len() + 1;
+            sum -= worths[start];
+        } else {
+            end = start + 1;
+        }
+    }
+    lines[best].join("\n")
+}
+
 /// The rows of a table that the question is about, each value with its column name. Small models miscount columns.
 fn spelled_out(table: &str, question: &str) -> String {
     let cells = |line: &str| line.split(" | ").map(|c| c.trim().to_string()).collect::<Vec<_>>();

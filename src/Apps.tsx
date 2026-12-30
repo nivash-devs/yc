@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useState } from "react"
 import * as api from "./api"
-import type { AppState, Known, Pick, Reading } from "./api"
+import type { AppState, Known, Pick, MindId, Reading } from "./api"
 import Accounts, { useConnections } from "./Accounts"
+import Browser from "./Browser"
 import Calendars from "./Calendars"
 import Permissions from "./Permissions"
 import Logo from "./Logo"
 import { Bar } from "./Sidebar"
 
-type Props = { inSetup?: boolean; reading: Reading; onChange: () => void; onError: (error: unknown) => void }
+type Props = { inSetup?: boolean; fromStore: boolean; brain: MindId | null; reading: Reading; onChange: () => void; onError: (error: unknown) => void }
 
 const some = (count: number, thing: string) => `${count.toLocaleString()} ${thing}${count === 1 ? "" : "s"}`
 
 /** "Read my WhatsApp" and the like, with a switch for each app. */
-export default function Apps({ inSetup, reading, onChange, onError }: Props) {
+export default function Apps({ inSetup, fromStore, brain, reading, onChange, onError }: Props) {
   const [apps, setApps] = useState<AppState[]>([])
   const [known, setKnown] = useState<Known[]>([])
   const accounts = useConnections(onError)
@@ -66,7 +67,7 @@ export default function Apps({ inSetup, reading, onChange, onError }: Props) {
       <Permissions only={["windows", "disk"]} onError={onError} />
       <Now reading={reading} staysBehind={apps.some((a) => a.name === reading.app && a.staysBehind)} onStop={() => act(api.stopReading())} />
 
-      {!inSetup && !picking && accounts.all && <Accounts all={accounts.all} load={accounts.load} onError={onError} />}
+      {!inSetup && !picking && accounts.all && (!fromStore || accounts.all.google.isConnected || accounts.all.plan) && <Accounts brain={brain} all={accounts.all} load={accounts.load} onError={onError} />}
       {picking ? (
         <Picker
           app={picking.app}
@@ -118,6 +119,7 @@ export default function Apps({ inSetup, reading, onChange, onError }: Props) {
         </ul>
       )}
 
+      {!picking && !inSetup && <Browser onError={onError} />}
       {!picking && !inSetup && <Calendars onError={onError} />}
       {!picking && !inSetup && known.length > 0 && <Stored known={known} act={act} />}
     </div>

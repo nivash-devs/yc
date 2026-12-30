@@ -138,7 +138,7 @@ pub fn answer(db: &Db, message: &str) -> Result<Option<(String, Vec<Hit>)>> {
     let name = wanted.name;
     if found.is_empty() {
         let when = if wanted.period.is_some() { " from then" } else { "" };
-        let text = format!("There is no {name}{when} in the folders you added.");
+        let text = format!("There is no {name}{when} in your files.");
         return Ok(wanted.terms.is_empty().then_some((text, Vec::new())));
     }
     let total = found.len();

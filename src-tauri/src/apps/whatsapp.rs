@@ -401,7 +401,7 @@ fn message(
 
 /// What a message is if it is more than text. Only the words of the app itself are looked at.
 fn media(node: &Node) -> Option<&'static str> {
-    if !matches!(node.kind, Kind::Button | Kind::Picture | Kind::Other) || node.name.chars().count() > 60 {
+    if !matches!(node.kind, Kind::Button | Kind::Picture | Kind::Choice | Kind::Other) || node.name.chars().count() > 60 {
         return None;
     }
     let name = node.name.trim().to_lowercase();

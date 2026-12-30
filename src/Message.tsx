@@ -4,12 +4,14 @@ import type { Hit, Turn } from "./api"
 import Cards, { asText } from "./Cards"
 import Logo from "./Logo"
 import Pictures from "./Pictures"
-import { citedSources, withCitations, withoutCitations, withoutMadeUp } from "./text"
+import WakingBar, { type Waking } from "./Waking"
+import { citedSources, plain, withCitations, withoutCitations, withoutMadeUp } from "./text"
 
-export type Phase = "searching" | "loading" | "reading" | "writing" | "done" | "error"
+export type Phase = "searching" | "web" | "loading" | "reading" | "writing" | "done" | "error"
 
 const WAITING: Partial<Record<Phase, string>> = {
   searching: "Looking through your files",
+  web: "Searching the web",
   loading: "Waking up the AI",
   reading: "Reading",
 }
@@ -27,16 +29,21 @@ type Props = {
   /** The turn above, whose pictures are still on the screen */
   before?: Turn
   phase: Phase
+  /** What it does on a website right now */
+  doing?: string
   error?: string
+  waking?: Waking | null
   open: Hit | null
   onOpen: (hit: Hit) => void
   onGrow: () => void
+  /** Asks the same again on the web, if there is a browser for it */
+  onWeb?: () => void
 }
 
-export default function Message({ turn, before, phase, error, open, onOpen, onGrow }: Props) {
+export default function Message({ turn, before, phase, doing, error, waking, open, onOpen, onGrow, onWeb }: Props) {
   const [copied, setCopied] = useState(false)
   const { sources, shown: chats } = turn
-  const answer = withoutMadeUp(turn.answer)
+  const answer = withoutMadeUp(turn.writer ? plain(turn.answer) : turn.answer)
   const named = citedSources(answer, sources.length)
   // Drafts carry no numbers, but what they say can still be checked
   const used = named.length ? named : sources.flatMap((s, i) => (s.used ? [i] : []))
@@ -45,6 +52,9 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
   const isShown = (source: Hit) => hasChats && source.path.startsWith("chat:")
   const cited = used.filter((i) => !isShown(sources[i]))
   const missed = phase === "done" && !used.length && /couldn't find that/i.test(answer)
+
+  // The web can be searched meanwhile, so that is what it says then
+  const isWaking = waking && (phase !== "web" || doing?.startsWith("Waking"))
 
   const shown = sources.filter((s) => s.shown)
   const seen = before ? picturesOf(before).map((s) => s.path) : []
@@ -65,10 +75,10 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
       )}
       {hasChats && <Cards {...chats} />}
       {!answer && !hasChats && WAITING[phase] && (
-        <p className="waiting">
+        <div className="waiting">
           <Logo size={22} motion="think" />
-          {WAITING[phase]}
-        </p>
+          {isWaking ? <WakingBar waking={waking} /> : phase === "web" && doing ? doing : WAITING[phase]}
+        </div>
       )}
       {!answer && !hasChats && phase === "done" && <p className="small">Stopped before an answer</p>}
       {phase === "error" && (
@@ -78,6 +88,11 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
       )}
       {phase !== "writing" && answer && pictures.length > 0 && (
         <Pictures hits={pictures} named={shown.length > 0} open={open} onOpen={onOpen} onGrow={onGrow} />
+      )}
+      {missed && onWeb && !sources.some((s) => api.isWeb(s.path)) && (
+        <div className="under">
+          <button onClick={onWeb}>Look on the web</button>
+        </div>
       )}
       {phase !== "writing" && (answer || hasChats) && !missed && !shown.length && (
         <div className="under">
@@ -95,6 +110,9 @@ export default function Message({ turn, before, phase, error, open, onOpen, onGr
           ))}
           <button className="quiet" onClick={copy}>
             {copied ? "Copied" : "Copy"}
+          </button>
+          <button className="quiet" onClick={() => api.openPage("report")} title="Opens a page in your browser. The answer itself is not sent">
+            Report
           </button>
         </div>
       )}

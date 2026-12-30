@@ -4,5 +4,11 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Entopia listens while you hold right Option and writes down what you say. The sound never leaves your Mac.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Entopia reads your documents so it can answer from them. They never leave your Mac.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Entopia reads the files on your desktop so it can answer from them. They never leave your Mac.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Entopia reads your downloads so it can answer from them. They never leave your Mac.</string>
 </dict>
 </plist>

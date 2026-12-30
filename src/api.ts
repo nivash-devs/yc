@@ -18,7 +18,7 @@ export type Hit = {
 export type Folder = { path: string; files: number; missing: boolean }
 export type Problem = { name: string; path: string; error: string }
 export type Chat = { id: number; title: string }
-export type Turn = { question: string; answer: string; sources: Hit[]; shown?: Shown }
+export type Turn = { question: string; answer: string; sources: Hit[]; shown?: Shown; /** The bigger AI that wrote it */ writer?: MindId | "" }
 
 /** One message of a chat. */
 export type Line = {
@@ -146,28 +146,40 @@ export type Pick = { key: string; title: string; unread: boolean; quiet: boolean
 export type Account = { app: string; names: string[]; told: string[]; ask: string[] }
 export type Known = { id: string; title: string; app: string; messages: number; newest: number; never: boolean }
 
+/** With "search" it gets only what finds things, for users of a bigger AI */
+export type Download = Mind | "search"
+
 export type Status = {
   modelsReady: boolean
   mind: Mind
   /** Bytes still to download for each model */
-  downloads: Record<Mind, number>
+  downloads: Record<Download, number>
+  /** The bigger AI that writes instead, if the user picked one */
+  brain: MindId | null
   searchReady: boolean
   engineFailed: boolean
   /** What the user wants to be called, or empty */
   name: string
   /** Went through the setup */
   isSetUp: boolean
-  /** If Magic Reply is on */
+  /** If the shortcuts are on */
   magic: boolean
   /** If it may use the mouse */
-  cursor: boolean
   atLogin: boolean
   version: string
   /** The newer version that is ready to install */
   update: string | null
   /** If it looks for new versions by itself */
   updates: boolean
+  /** If it may count how often it is used. "ask" while the user was not told yet, null if this version can't */
+  usage: "on" | "off" | "ask" | null
+  /** Came from the Microsoft Store, which also brings the new versions */
+  fromStore: boolean
   folders: Folder[]
+  /** Reads everything the user has, not only picked folders */
+  everything: boolean
+  /** Folders it stays away from */
+  leftOut: string[]
   counts: { files: number; problems: number; chunks: number; embedded: number }
   progress: { reading: string | null; done: number; total: number; onlineOnly: number; blocked: number; error: string | null }
   /** What is being read from an app right now */
@@ -180,6 +192,9 @@ export type Status = {
 export type Answer =
   | { type: "started"; chat: number }
   | { type: "sources"; sources: Hit[] }
+  | { type: "web" }
+  /** What it does on a website */
+  | { type: "doing"; text: string }
   | { type: "loading" }
   | { type: "text"; text: string }
   | { type: "shown"; shown: Shown }
@@ -189,10 +204,17 @@ export type Answer =
 export const status = () => invoke<Status>("status")
 export const addFolder = () => invoke<boolean>("add_folder")
 export const removeFolder = (path: string) => invoke<void>("remove_folder", { path })
+/** Reads everything the user has from now on. */
+export const readEverything = () => invoke<void>("read_everything")
+export const leaveOut = () => invoke<boolean>("leave_out")
+export const takeBack = (path: string) => invoke<void>("take_back", { path })
 export const rescan = () => invoke<void>("rescan")
 export const problems = () => invoke<Problem[]>("problems")
 export const openFile = (path: string) => invoke<void>("open_file", { path })
 export const showInFolder = (path: string) => invoke<void>("show_in_folder", { path })
+/** How long the AI is waking up already and how long that usually takes, in milliseconds */
+export type Waking = { passed: number; usual: number }
+export const waking = () => invoke<Waking | null>("waking")
 export const stopAnswer = () => invoke<void>("stop_answer")
 export const chats = () => invoke<Chat[]>("chats")
 export const turns = (chat: number) => invoke<Turn[]>("turns", { chat })
@@ -200,7 +222,8 @@ export const deleteChat = (chat: number) => invoke<void>("delete_chat", { chat }
 export const memory = (part: MemoryPart) => invoke<string>("memory", { part })
 export const saveMemory = (part: MemoryPart, text: string) => invoke<void>("save_memory", { part, text })
 export const saveName = (name: string) => invoke<void>("save_name", { name })
-export const setCursor = (on: boolean) => invoke<void>("set_cursor", { on })
+export const setUsage = (on: boolean) => invoke<void>("set_usage", { on })
+export const setWeb = (on: boolean) => invoke<void>("set_web", { on })
 export const setMagic = (on: boolean) => invoke<void>("set_magic", { on })
 export const setAtLogin = (on: boolean) => invoke<void>("set_at_login", { on })
 export const permissions = () => invoke<Permission[]>("permissions")
@@ -227,12 +250,14 @@ export const forgetEverything = () => invoke<void>("forget_everything")
 export const isChat = (path: string) => path.startsWith("chat:")
 /** A document from Google Drive opens in the browser. */
 export const isOnline = (path: string) => path.startsWith("drive:")
+/** Mails and documents that came through the Google account. Google's rules keep them from other AIs. */
+export const isGoogle = ({ path, name }: Hit) => isOnline(path) || (isChat(path) && name.endsWith(" on Gmail"))
 
-export function ask(chat: number | null, message: string, onAnswer: (answer: Answer) => void) {
+export function ask(chat: number | null, message: string, web: boolean, onAnswer: (answer: Answer) => void) {
   const channel = new Channel<Answer>()
   channel.onmessage = onAnswer
   const today = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
-  return invoke<void>("ask", { chat, message, today, channel })
+  return invoke<void>("ask", { chat, message, today, web, channel })
 }
 
 export const waiting = () => invoke<Waiting[]>("waiting")
@@ -258,13 +283,47 @@ export const signInPlan = (id: PlanId) => invoke<void>("sign_in_plan", { id })
 export const connectPlan = (id: PlanId, wanted: Wanted) => invoke<void>("connect_plan", { id, wanted })
 export const readAccounts = () => invoke<void>("read_accounts")
 export const finishSetup = () => invoke<void>("finish_setup")
-export type Page = "google-cloud" | "claude-code" | "codex" | "claude-connectors" | "chatgpt-connectors"
+export type Page = "report" | "privacy" | "google-cloud" | "claude-code" | "codex" | "claude-connectors" | "chatgpt-connectors" | "claude-key" | "gemini-key" | "grok-key" | "deepseek-key" | "kimi-key"
 export const openPage = (page: Page) => invoke<void>("open_page", { page })
+
+/** The bigger AIs that can write instead of the one on this computer */
+export type MindId = "chatgpt" | "claude" | "gemini" | "grok" | "deepseek" | "kimi"
+/** `brain` is the one that writes, or null for the AI on this computer. `google` if a Google account is connected */
+export type OutsideState = { connected: MindId[]; brain: MindId | null; email: string; google: boolean }
+export const outside = () => invoke<OutsideState>("outside")
+/** Comes back when the user is done on OpenAI's page. */
+export const connectChatgpt = () => invoke<void>("connect_chatgpt")
+export const stopChatgpt = () => invoke<void>("stop_chatgpt")
+export const connectKey = (mind: MindId, key: string) => invoke<void>("connect_key", { mind, key })
+export const disconnectOutside = (mind: MindId) => invoke<void>("disconnect_outside", { mind })
+/** Who writes from now on. A Google account can't stay with a bigger AI. */
+export const pickBrain = (mind: MindId | null, leaveGoogle = false) => invoke<void>("pick_brain", { mind, leaveGoogle })
+
+export type BrowserState = {
+  open: string[]
+  known: string[]
+  mayUseSites: boolean
+  /** Looks on the web when a question fits that better */
+  byItself: boolean
+  /** Its name and the number it shows */
+  asking: [string, string] | null
+}
+export const isWeb = (path: string) => /^https?:\/\//.test(path)
+export const browserState = () => invoke<BrowserState>("browser_state")
+export const allowBrowser = (code: string, yes: boolean) => invoke<void>("allow_browser", { code, yes })
+export const forgetBrowser = () => invoke<void>("forget_browser")
+/** Another AI the user has, that may use the browser too. */
+export type AssistantId = "claude" | "chatgpt" | "gemini" | "grok"
+export type Assistant = { id: AssistantId; isHere: boolean; isOn: boolean }
+export const assistants = () => invoke<Assistant[]>("assistants")
+export const connectAssistant = (id: AssistantId, on: boolean) => invoke<void>("connect_assistant", { id, on })
+export const copySetup = () => invoke<void>("copy_setup")
+export const showExtension = () => invoke<void>("show_extension")
 
 export const isMetered = () => invoke<boolean>("is_metered")
 export const pauseDownload = () => invoke<void>("pause_download")
 
-export function useMind(mind: Mind, onProgress: (done: number, total: number) => void) {
+export function useMind(mind: Download, onProgress: (done: number, total: number) => void) {
   const channel = new Channel<{ done: number; total: number }>()
   channel.onmessage = ({ done, total }) => onProgress(done, total)
   return invoke<void>("use_mind", { mind, channel })

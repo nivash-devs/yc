@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Entopia for Chrome",
+  "description": "Free web search for Entopia, and a hand on the page when you ask for it.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0DPp8DWOse4x7WvrSHWvXY0T7GqW7EVKKnj60AosuIAsqKM/DWV2PEBhUWC+C7GWE0Hf0pucbDUckXhgnPYFm+cuWme6TGtS+Kg80c7j5au154QtJWOKhOSXsRRBanJcNRsJVhY+mFeMmpl+4cAlewdtEQAPyWfme2WcfccQjuPC6nwCxd9OKBdspxF6SWieLfnzib2VInTayyRLLvKs/zE+wHk9SP9ylyjXmOdkHmgzeEc0K6LSR4YhEcjJhok4aAiejDXH1+RoR3vKkxMIZKyEhULh5UV5TqudJsKL0A7BhYJ/F6P/4y8zQxlmKGcI3y0bcmGtOsGa3VaBiefXiwIDAQAB",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_title": "Open Entopia" },
+  "side_panel": { "default_path": "panel.html" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": ["alarms", "scripting", "search", "sidePanel", "storage", "tabGroups"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"]
+}

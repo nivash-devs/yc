@@ -1,4 +1,4 @@
-use super::Window;
+use super::{SECRET, Window};
 use crate::apps::node::{Area, Kind, Node, View};
 use crate::mac::{self, Cf, Element, Names, Point};
 use anyhow::{Context, Result, bail};
@@ -22,6 +22,20 @@ impl Snapshot {
 
     pub fn pick(&self, at: usize) -> bool {
         self.press(at)
+    }
+
+    /// If something is on or picked, or what is written in a box.
+    pub fn state(&self, at: usize) -> Option<String> {
+        let element = self.elements.get(at)?;
+        match self.view.0.get(at)?.kind {
+            Kind::Box if element.text("AXSubrole") == "AXSecureTextField" => Some(SECRET.into()),
+            Kind::Box => Some(element.text("AXValue")).filter(|v| !v.trim().is_empty()),
+            Kind::Choice => match element.get("AXValue")?.as_number()? as i64 {
+                0 => Some("off".into()),
+                _ => Some("on".into()),
+            },
+            _ => None,
+        }
     }
 
     /// Not tried on a Mac yet, see `READS_COVERED`.
@@ -202,7 +216,8 @@ fn kind(role: &str, part: &str) -> Kind {
         ("AXWebArea", _) => Kind::Page,
         ("AXTable" | "AXGrid" | "AXOutline", _) => Kind::Grid,
         ("AXRow" | "AXCell", _) => Kind::Row,
-        ("AXButton" | "AXPopUpButton" | "AXMenuButton" | "AXRadioButton", _) => Kind::Button,
+        ("AXButton" | "AXPopUpButton" | "AXMenuButton", _) => Kind::Button,
+        ("AXRadioButton" | "AXCheckBox" | "AXMenuItem" | "AXMenuBarItem" | "AXSwitch", _) => Kind::Choice,
         ("AXLink", _) => Kind::Link,
         ("AXStaticText", _) => Kind::Text,
         ("AXImage", _) => Kind::Picture,

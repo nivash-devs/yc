@@ -3,16 +3,20 @@ import { listen } from "@tauri-apps/api/event"
 import * as api from "./api"
 import type { Chat, Hit, Status, Turn } from "./api"
 import Apps from "./Apps"
+import { Asking, useBrowser } from "./Browser"
 import { KEY, OPEN_KEY, REPLY_KEY } from "./keys"
 import { Opening } from "./Logo"
 import Magic from "./Magic"
 import Memory from "./Memory"
 import Message, { type Phase } from "./Message"
+import { nameOf } from "./Outside"
 import Preview from "./Preview"
 import Setup from "./Setup"
 import Sidebar, { type View } from "./Sidebar"
 import Speed from "./Speed"
+import { plain } from "./text"
 import Waiting from "./Waiting"
+import WakingBar, { useWaking } from "./Waking"
 
 const STARTERS = ["What's in my folders?", "What do you know about me?"]
 const CHAT_STARTER = "What's going on?"
@@ -30,11 +34,11 @@ function unread({ progress, counts }: Status) {
 /** Never claims more than what was really read. */
 function known(status: Status) {
   const { counts, folders, people } = status
-  if (folders.length === 0 && !people) return "Add a folder on the left and it can answer from your files."
+  if (folders.length === 0 && !people) return "Press Read all my files on the left, and it can answer from them."
   const missing = unread(status)
   if (missing) return missing
   const read = [counts.files && some(counts.files, "file"), people && some(people, "chat")].filter(Boolean)
-  return read.length ? `It has read ${read.join(" and ")}. All of it is stored on this computer.` : "There was nothing to read in your folders yet."
+  return read.length ? `It has read ${read.join(" and ")}. ${status.brain ? `${nameOf(status.brain)} gets the parts it needs to answer.` : "All of it stays on this computer."}` : "There was nothing to read yet."
 }
 
 /** The start of the app lies over everything else. */
@@ -57,10 +61,12 @@ function Everything({ onReady }: { onReady: () => void }) {
   const [turns, setTurns] = useState<Turn[]>([])
   /** How far the newest message is. Older ones are always done. */
   const [phase, setPhase] = useState<Phase>("done")
+  const [doing, setDoing] = useState("")
   const [error, setError] = useState<string>()
   const [text, setText] = useState("")
   const [open, setOpen] = useState<Hit | null>(null)
   const [view, setView] = useState<View>("chat")
+  const [isWeb, setIsWeb] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -69,6 +75,9 @@ function Everything({ onReady }: { onReady: () => void }) {
   const current = useRef(0)
 
   const report = useCallback((problem: unknown) => setFailure(String(problem)), [])
+  const [browser] = useBrowser(report)
+  const waking = useWaking()
+  const hasWeb = browser.open.length > 0 && browser.mayUseSites
   const refresh = useCallback(() => api.status().then(setStatus, report), [report])
   const refreshChats = useCallback(() => api.chats().then(setChats, report), [report])
 
@@ -98,7 +107,7 @@ function Everything({ onReady }: { onReady: () => void }) {
     }
   }, [refresh, refreshChats])
 
-  const send = (message: string, into: number | null, before: Turn[]) => {
+  const send = (message: string, into: number | null, before: Turn[], web = false) => {
     const question = message.trim()
     if (!question) return
     const id = ++current.current
@@ -113,11 +122,12 @@ function Everything({ onReady }: { onReady: () => void }) {
     setOpen(null)
     setText("")
     setFailure(null)
+    setError(undefined)
     setChat(into)
-    setTurns([...before, { question, answer: "", sources: [] }])
-    setPhase("searching")
-    api
-      .ask(into, question, (event) => {
+    setTurns([...before, { question, answer: "", sources: [], writer: status?.brain ?? undefined }])
+    setDoing("")
+    setPhase(web ? "web" : "searching")
+    const hear = (event: api.Answer) => {
         // A new chat belongs in the list even if the user already moved on
         if (event.type === "started") refreshChats()
         live(() => {
@@ -126,6 +136,11 @@ function Everything({ onReady }: { onReady: () => void }) {
             update((turn) => ({ ...turn, sources: event.sources }))
             // A draft names its sources once it is written
             setPhase((now) => (now === "writing" ? now : "reading"))
+          }
+          if (event.type === "web") setPhase("web")
+          if (event.type === "doing") {
+            setDoing(event.text)
+            setPhase("web")
           }
           if (event.type === "loading") setPhase("loading")
           if (event.type === "text") {
@@ -136,8 +151,8 @@ function Everything({ onReady }: { onReady: () => void }) {
           if (event.type === "done") setPhase("done")
           if (event.type === "error") fail(event.message)
         })
-      })
-      .catch((problem) => live(() => fail(String(problem))))
+    }
+    api.ask(into, question, web, hear).catch((problem) => live(() => fail(String(problem))))
   }
 
   const busy = !["done", "error"].includes(phase)
@@ -196,6 +211,11 @@ function Everything({ onReady }: { onReady: () => void }) {
   const needsSetup =
     status !== null && (!status.modelsReady || !status.isSetUp)
   const hasMagic = status?.magic === true
+  /** Whoever lets go of their AI gets asked again which one it should be */
+  const wasReady = useRef(false)
+  useEffect(() => {
+    if (status && !needsSetup) wasReady.current = true
+  }, [status, needsSetup])
   useEffect(() => {
     if (needsSetup) setUp.current = true
     else if (setUp.current) {
@@ -206,43 +226,59 @@ function Everything({ onReady }: { onReady: () => void }) {
   }, [needsSetup, hasMagic])
 
   if (!status) return <main className="setup">{failure && <p className="error">{failure}</p>}</main>
-  if (needsSetup) return <Setup status={status} onChange={refresh} />
+  if (needsSetup) return <Setup status={status} wasReady={wasReady.current} onChange={refresh} />
 
   const onKey = (event: React.KeyboardEvent) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
     event.preventDefault()
-    if (!busy) send(text, chat, turns)
+    if (!busy) send(text, chat, turns, isWeb && hasWeb)
   }
 
   const starting = turns.length === 0 && chat === null
   const composer = (
-    <form
-      className="composer"
-      onSubmit={(event) => {
-        event.preventDefault()
-        send(text, chat, turns)
-      }}
-    >
-      <textarea
-        ref={input}
-        autoFocus
-        rows={1}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKey}
-        placeholder="Ask about your files, or say what to write"
-        aria-label="Message"
-      />
-      {busy ? (
-        <button type="button" onClick={stop}>
-          Stop
+    <>
+      {waking && !busy && <WakingBar waking={waking} />}
+      <form
+        className="composer"
+        onSubmit={(event) => {
+          event.preventDefault()
+          send(text, chat, turns, isWeb && hasWeb)
+        }}
+      >
+        <textarea
+          ref={input}
+          autoFocus
+          rows={1}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={onKey}
+          placeholder={isWeb && hasWeb ? "Search the web" : hasWeb && browser.byItself ? "Ask anything, or say what to do" : "Ask about your files, or say what to write"}
+          aria-label="Message"
+        />
+        <button
+          type="button"
+          className="web"
+          aria-pressed={isWeb && hasWeb}
+          title={hasWeb ? "Looks only on the web, not in your files" : "Needs Entopia for Chrome"}
+          onClick={() => {
+            if (!hasWeb) return setView("apps")
+            setIsWeb(!isWeb)
+            input.current?.focus()
+          }}
+        >
+          Web
         </button>
-      ) : (
-        <button type="submit" className="primary" disabled={!text.trim()}>
-          Send
-        </button>
-      )}
-    </form>
+        {busy ? (
+          <button type="button" onClick={stop}>
+            Stop
+          </button>
+        ) : (
+          <button type="submit" className="primary" disabled={!text.trim()}>
+            Send
+          </button>
+        )}
+      </form>
+    </>
   )
 
   return (
@@ -271,13 +307,14 @@ function Everything({ onReady }: { onReady: () => void }) {
 
       <main className="main">
         {failure && <p className="error failure">{failure}</p>}
+        <Asking browser={browser} onError={report} />
         <p className="unseen" role="status">
-          {busy ? "Working on it" : last && phase === "done" ? last.answer : ""}
+          {busy ? "Working on it" : last && phase === "done" ? (last.writer ? plain(last.answer) : last.answer) : ""}
         </p>
 
         {view === "memory" && <Memory status={status} onChange={refresh} onError={report} />}
         {view === "magic" && <Magic status={status} onChange={refresh} onError={report} />}
-        {view === "apps" && <Apps reading={status.reading} onChange={refresh} onError={report} />}
+        {view === "apps" && <Apps fromStore={status.fromStore} brain={status.brain} reading={status.reading} onChange={refresh} onError={report} />}
         {view === "speed" && <Speed status={status} onChange={refresh} />}
         {view === "chat" && (
           <>
@@ -296,14 +333,17 @@ function Everything({ onReady }: { onReady: () => void }) {
                     turn={turn}
                     before={turns[i - 1]}
                     phase={newest ? phase : "done"}
+                    doing={newest ? doing : ""}
                     error={newest ? error : undefined}
+                    waking={newest ? waking : null}
                     open={open}
-                    onOpen={setOpen}
+                    onOpen={(hit) => (api.isWeb(hit.path) ? api.openFile(hit.path).catch(report) : setOpen(hit))}
+                    onWeb={newest && hasWeb && !busy ? () => send(turn.question, chat, turns, true) : undefined}
                     onGrow={follow}
                   />
                 )
               })}
-              {error === undefined && last && phase === "done" && NOT_FOUND.test(last.answer) && unread(status) && (
+              {error === undefined && last && phase === "done" && NOT_FOUND.test(last.answer) && !last.sources.some((s) => api.isWeb(s.path)) && unread(status) && (
                 <p className="small">{unread(status)}</p>
               )}
               {starting && (
@@ -329,10 +369,9 @@ function Everything({ onReady }: { onReady: () => void }) {
                   {status.magic ? (
                     <div className="magic-tip">
                       <div>
-                        <h2>Magic Reply</h2>
+                        <h2>One key writes the reply</h2>
                         <p>
-                          Click into the reply box in any app and tap the right <kbd>{KEY}</kbd> twice. The reply gets
-                          written right there.
+                          Click into the box in any app and tap the left <kbd>{KEY}</kbd>. It gets written right there.
                         </p>
                       </div>
                       <button onClick={() => setView("magic")}>Try it</button>

@@ -1,6 +1,6 @@
 [package]
 name = "entopia"
-version = "0.4.0"
+version = "0.5.0"
 description = "Offline search over your own files"
 authors = ["nivash-devs"]
 edition = "2024"
@@ -21,7 +21,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher"] }
 pdfium-render = "0.9.8"
 zip = "9.10.1"
@@ -30,7 +30,7 @@ walkdir = "3.1.1"
 anyhow = "1.0.105"
 futures-util = "0.3.34"
 sha2 = "0.11.3"
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "time", "sync", "macros", "fs", "io-util", "process", "net"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "time", "sync", "macros", "fs", "io-util", "process", "net", "io-std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-single-instance = "2.5.5"
@@ -48,6 +48,8 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-autostart = "2"
 rrule = { version = "0.14", default-features = false }
 chrono-tz = "0.10"
+toml_edit = "0.25"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -60,7 +62,7 @@ strip = true
 
 [target."cfg(windows)".dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows = { version = "0.101.0", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Globalization", "Networking_Connectivity", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_UI_HiDpi", "Win32_System_StationsAndDesktops", "Win32_System_RemoteDesktop", "Win32_Globalization", "Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_Graphics_Dwm", "Win32_Devices_Display", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_Media_Audio", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Registry"] }
+windows = { version = "0.101.0", features = ["ApplicationModel", "ApplicationModel_Activation", "Storage", "Storage_Search", "Win32_Storage_Packaging_Appx", "Win32_Storage_FileSystem", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Globalization", "Networking_Connectivity", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_UI_HiDpi", "Win32_System_StationsAndDesktops", "Win32_System_RemoteDesktop", "Win32_Globalization", "Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_Accessibility", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_Graphics_Dwm", "Win32_Devices_Display", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_Media_Audio", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Registry"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

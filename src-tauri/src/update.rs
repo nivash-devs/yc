@@ -50,8 +50,8 @@ async fn newest(http: &reqwest::Client, releases: &str) -> Result<Release> {
 
 /// Looks every few hours, unless the user switched it off. Nothing about them is sent.
 pub async fn run(core: &Core, changed: impl Fn()) {
-    // A version that is still being worked on is never replaced
-    if cfg!(debug_assertions) {
+    // A version that is still being worked on is never replaced, and the Store replaces its own
+    if cfg!(debug_assertions) || crate::store::is_store() {
         return;
     }
     // By now the installer that opened this version is done
