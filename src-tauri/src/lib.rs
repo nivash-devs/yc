@@ -69,6 +69,8 @@ fn say(error: impl std::fmt::Display) -> String {
 struct Session {
     question: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     downloading: AtomicBool,
+    /// What it downloads or switches to, for a page that was opened after it began
+    coming: Mutex<Option<Coming>>,
     /// Wakes when the user wants the download to wait
     pause: tokio::sync::Notify,
     /// How many pictures are opened at the same time
@@ -97,6 +99,9 @@ struct Status {
     reading: reader::Progress,
     /// How many chats are known
     people: i64,
+    /// The user wants the files learned soon
+    hurries: bool,
+    coming: Option<Coming>,
     search_ready: bool,
     engine_failed: bool,
     /// What the user wants to be called
@@ -158,13 +163,24 @@ enum Answer {
 }
 
 #[derive(Serialize, Clone)]
+struct Coming {
+    mind: String,
+    done: u64,
+    /// 0 while it looks what is missing, or waits for the internet
+    total: u64,
+}
+
+#[derive(Serialize, Clone)]
 struct Download {
     done: u64,
     total: u64,
 }
 
 #[tauri::command]
-async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
+async fn status(app: AppHandle, core: Shared<'_>, session: Managed<'_, Session>) -> Reply<Status> {
+    let counting = core.inner().clone();
+    // Counting must not hold up the other pages
+    let figures = tauri::async_runtime::spawn_blocking(move || counting.figures()).await.map_err(say)?.map_err(say)?;
     Ok(Status {
         models_ready: core.is_ready(),
         mind: core.mind().id,
@@ -174,14 +190,16 @@ async fn status(app: AppHandle, core: Shared<'_>) -> Reply<Status> {
             smart: models::left_to_download(&core.paths, Some(&models::SMART)),
             search: models::left_to_download(&core.paths, None),
         },
-        folders: core.db.folder_list(&core.missing_folders()).map_err(say)?,
+        folders: figures.folders,
         everything: everywhere::is_on(&core.db).map_err(say)?,
         left_out: everywhere::left_out(&core.db).map_err(say)?,
-        counts: core.db.counts().map_err(say)?,
+        counts: figures.counts,
         progress: core.progress(),
-        learning: core.learner.progress(&core.db).map_err(say)?,
+        hurries: core.is_hurrying(),
+        coming: session.coming.lock().unwrap().clone(),
+        learning: core.learner.progress(figures.learned),
         reading: core.reader.progress(),
-        people: core.db.app_counts().map_err(say)?.iter().map(|c| c.chats).sum(),
+        people: figures.people,
         search_ready: core.engine.embed_state() == State::Ready,
         engine_failed: core.engine.embed_state() == State::Failed || core.engine.chat_state() == State::Failed,
         name: core.db.setting("name").map_err(say)?,
@@ -250,6 +268,13 @@ async fn remove_folder(core: Shared<'_>, path: String) -> Reply<()> {
     core.db.remove_folder(&path).map_err(say)?;
     core.rescan();
     Ok(())
+}
+
+/// Learns the files with all the computer has, or in the background again.
+#[tauri::command]
+async fn hurry(app: AppHandle, core: Shared<'_>, on: bool) -> Reply<()> {
+    core.set_hurry(on);
+    app.emit("changed", ()).map_err(say)
 }
 
 #[tauri::command]
@@ -752,8 +777,15 @@ async fn apps(core: Shared<'_>) -> Reply<Vec<AppState>> {
 
 /// The chats of an app, for the user to tick the ones to read.
 #[tauri::command]
-async fn app_chats(core: Shared<'_>, app: String) -> Reply<Vec<Pick>> {
-    reader::picks(&core, &app).await.map_err(say)
+async fn app_chats(core: Shared<'_>, app: String, in_front: bool) -> Reply<Option<Vec<Pick>>> {
+    reader::picks(&core, &app, in_front).await.map_err(say)
+}
+
+/// The user lets the app come to the front, to read there what doesn't work behind other windows.
+#[tauri::command]
+async fn read_in_front(core: Shared<'_>) -> Reply<()> {
+    reader::go_on_in_front(&core);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1108,13 +1140,18 @@ async fn use_mind(
     mind: String,
     channel: Channel<Download>,
 ) -> Reply<()> {
-    let mind = match mind.as_str() {
+    let name = mind;
+    let mind = match name.as_str() {
         "search" => None,
         id => Some(Mind::by_id(id).ok_or("There is no such model")?),
     };
     if session.downloading.swap(true, Ordering::SeqCst) {
         return Err("Already downloading".into());
     }
+    let come = |done, total| {
+        *session.coming.lock().unwrap() = Some(Coming { mind: name.clone(), done, total });
+    };
+    come(0, 0);
     let last = Mutex::new(std::time::Instant::now());
     let result = match reqwest::Client::builder().read_timeout(Duration::from_secs(60)).build() {
         Ok(http) => {
@@ -1122,6 +1159,7 @@ async fn use_mind(
                 let mut last = last.lock().unwrap();
                 if last.elapsed() > Duration::from_millis(200) || done == total {
                     *last = std::time::Instant::now();
+                    come(done, total);
                     let _ = channel.send(Download { done, total });
                 }
             };
@@ -1129,6 +1167,7 @@ async fn use_mind(
                 loop {
                     match models::download_missing(&http, &core.paths, mind, &tell).await {
                         Err(error) if models::is_offline(&error) => {
+                            come(0, 0);
                             let _ = channel.send(Download { done: 0, total: 0 });
                             tokio::time::sleep(Duration::from_secs(10)).await;
                         }
@@ -1143,6 +1182,7 @@ async fn use_mind(
         }
         Err(error) => Err(error.into()),
     };
+    *session.coming.lock().unwrap() = None;
     session.downloading.store(false, Ordering::SeqCst);
     result.map_err(say)?;
     if let Some(mind) = mind {
@@ -1266,6 +1306,7 @@ pub fn run() {
         .manage(Session {
             question: Mutex::default(),
             downloading: AtomicBool::default(),
+            coming: Mutex::default(),
             pause: tokio::sync::Notify::new(),
             opening: tokio::sync::Semaphore::new(2),
         })
@@ -1441,6 +1482,7 @@ pub fn run() {
             leave_out,
             take_back,
             rescan,
+            hurry,
             problems,
             ask,
             stop_answer,
@@ -1453,6 +1495,7 @@ pub fn run() {
             apps,
             app_chats,
             read_app,
+            read_in_front,
             stop_reading,
             switch_app,
             known_chats,

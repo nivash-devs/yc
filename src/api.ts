@@ -102,7 +102,7 @@ export type FoundPlan = {
 export type Reading = {
   app: string
   /** Empty if nothing goes on */
-  state: "" | "looking" | "reading" | "paused" | "done" | "failed"
+  state: "" | "looking" | "reading" | "paused" | "asks" | "done" | "failed"
   done: number
   total: number
   messages: number
@@ -112,6 +112,8 @@ export type Reading = {
   missed: string[]
   /** Not in the list any more */
   gone: number
+  /** The app is in front and the mouse moves, because the user said so */
+  inFront: boolean
   /** The chat it is in, or what went wrong */
   text: string
 }
@@ -186,6 +188,10 @@ export type Status = {
   reading: Reading
   /** How many chats are known */
   people: number
+  /** The user wants the files learned soon, also while they work */
+  hurries: boolean
+  /** A model that is on its way right now */
+  coming: { mind: Download; done: number; total: number } | null
   learning: { running: boolean; current: string | null; done: number; left: number; error: string | null }
 }
 
@@ -208,6 +214,7 @@ export const removeFolder = (path: string) => invoke<void>("remove_folder", { pa
 export const readEverything = () => invoke<void>("read_everything")
 export const leaveOut = () => invoke<boolean>("leave_out")
 export const takeBack = (path: string) => invoke<void>("take_back", { path })
+export const hurry = (on: boolean) => invoke<void>("hurry", { on })
 export const rescan = () => invoke<void>("rescan")
 export const problems = () => invoke<Problem[]>("problems")
 export const openFile = (path: string) => invoke<void>("open_file", { path })
@@ -231,11 +238,13 @@ export const askPermission = (id: string) => invoke<void>("ask_permission", { id
 export const learn = (start: boolean) => invoke<void>("learn", { start })
 
 export const apps = () => invoke<AppState[]>("apps")
-export const appChats = (app: string) => invoke<Pick[]>("app_chats", { app })
+/** Null if the app only shows its chats in front, which needs a yes from the user */
+export const appChats = (app: string, inFront: boolean) => invoke<Pick[] | null>("app_chats", { app, inFront })
 export const readApp = (app: string, chats: string[], never: string[], unreadToo: boolean) =>
   invoke<void>("read_app", { app, chats, never, unreadToo })
 /** Opens the app, or its website if it is not installed. */
 export const openApp = (name: string) => invoke<void>("magic_open", { name })
+export const readInFront = () => invoke<void>("read_in_front")
 export const stopReading = () => invoke<void>("stop_reading")
 export const switchApp = (app: string, on: boolean) => invoke<void>("switch_app", { app, on })
 export const accounts = () => invoke<Account[]>("accounts")

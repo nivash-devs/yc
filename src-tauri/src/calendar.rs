@@ -428,7 +428,7 @@ impl Db {
 
     /// Everything that touches this time, once, also if it is in two calendars.
     pub fn events(&self, from: i64, to: i64) -> Result<Vec<Event>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT DISTINCT start, end, all_day, title, place FROM events
              WHERE start < ?2 AND max(end, start + 1) > ?1 ORDER BY start, end",

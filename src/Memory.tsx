@@ -37,6 +37,7 @@ export default function Memory({ status, onChange, onError }: Props) {
         {running ? (
           <>
             <Bar value={done / (done + left)} />
+            <p className="small">{`${done.toLocaleString()} of ${(done + left).toLocaleString()} files`}</p>
             <p className="small ellipsis">{current ? `Getting to know ${current}` : "Writing notes"}</p>
             <button onClick={() => learn(false)}>Pause</button>
           </>

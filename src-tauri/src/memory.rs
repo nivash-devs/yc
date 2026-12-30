@@ -94,15 +94,14 @@ impl Learner {
         self.stopped.store(true, Ordering::SeqCst);
     }
 
-    pub fn progress(&self, db: &Db) -> Result<Learning> {
-        let (done, left) = db.learning_counts()?;
-        Ok(Learning {
+    pub fn progress(&self, (done, left): (i64, i64)) -> Learning {
+        Learning {
             running: self.running.load(Ordering::SeqCst),
             current: self.current.lock().unwrap().clone(),
             done,
             left,
             error: self.error.lock().unwrap().clone(),
-        })
+        }
     }
 
     fn may_run(&self, rest: Duration) -> bool {
@@ -113,6 +112,26 @@ impl Learner {
 /// Nobody uses the computer right now, and it is plugged in.
 pub fn is_resting() -> bool {
     rest::is_resting(REST_DURING)
+}
+
+pub fn is_on_battery() -> bool {
+    rest::is_on_battery()
+}
+
+/// What this thread does from now on waits for everything else on the computer.
+pub struct Background(());
+
+impl Background {
+    pub fn begin() -> Self {
+        rest::set_background(true);
+        Self(())
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        rest::set_background(false);
+    }
 }
 
 /// Learns whenever the computer is plugged in and nobody is using it, or when asked to.
@@ -268,7 +287,7 @@ async fn generate(
 
 impl Db {
     pub fn memory(&self, part: &str) -> Result<String> {
-        let text = self.lock().query_row("SELECT text FROM memory WHERE name = ?1", [part], |r| r.get(0)).optional()?;
+        let text = self.read().query_row("SELECT text FROM memory WHERE name = ?1", [part], |r| r.get(0)).optional()?;
         Ok(text.unwrap_or_default())
     }
 
@@ -286,8 +305,8 @@ impl Db {
     }
 
     /// Files that were learned, and files still to learn.
-    fn learning_counts(&self) -> Result<(i64, i64)> {
-        Ok(self.lock().query_row(
+    pub(crate) fn learning_counts(&self) -> Result<(i64, i64)> {
+        Ok(self.read().query_row(
             &format!(
                 "SELECT count(l.path), count(*) - count(l.path) FROM files f LEFT JOIN learned l ON {LEARNED}
                  WHERE f.error IS NULL AND {HAS_TEXT}"
@@ -298,7 +317,7 @@ impl Db {
     }
 
     fn next_unread(&self) -> Result<Option<Unread>> {
-        let db = self.lock();
+        let db = self.read();
         // The start says what a document is, the end says what a chat is about now
         let mut query = db.prepare_cached(&format!(
             "SELECT f.path, f.name, f.modified,
@@ -327,7 +346,7 @@ impl Db {
 
     /// Useful summaries that are not part of the notes yet.
     fn unnoted(&self) -> Result<Vec<(String, String)>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached("SELECT path, summary FROM learned WHERE useful AND NOT noted ORDER BY modified")?;
         let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -379,7 +398,21 @@ mod rest {
     use std::time::Duration;
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    pub fn is_on_battery() -> bool {
+        let mut power = SYSTEM_POWER_STATUS::default();
+        unsafe { GetSystemPowerStatus(&mut power).is_ok() && power.ACLineStatus == 0 }
+    }
+
+    pub fn set_background(on: bool) {
+        let priority = if on { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_NORMAL };
+        // Only the speed depends on it
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+    }
 
     pub fn is_resting(at_least: Duration) -> bool {
         let mut input = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
@@ -398,6 +431,13 @@ mod rest {
 mod rest {
     use std::process::Command;
     use std::time::Duration;
+
+    pub fn is_on_battery() -> bool {
+        let told = Command::new("/usr/bin/pmset").args(["-g", "ps"]).output();
+        told.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power"))
+    }
+
+    pub fn set_background(_: bool) {}
 
     pub fn is_resting(at_least: Duration) -> bool {
         let run = |program: &str, args: &[&str]| {

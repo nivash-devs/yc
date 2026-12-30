@@ -67,7 +67,7 @@ fn accounts(db: &Connection) -> Result<HashMap<String, Account>> {
 
 impl Db {
     pub fn account(&self, app: &str) -> Result<Account> {
-        self.account_in(&self.lock(), app)
+        self.account_in(&self.read(), app)
     }
 
     pub(crate) fn account_in(&self, db: &Connection, app: &str) -> Result<Account> {
@@ -75,7 +75,7 @@ impl Db {
     }
 
     fn change_account(&self, app: &str, change: impl FnOnce(&mut Account)) -> Result<()> {
-        let mut all = accounts(&self.lock())?;
+        let mut all = accounts(&self.read())?;
         let account = all.entry(app.to_string()).or_default();
         let old = account.clone();
         change(account);
@@ -121,14 +121,14 @@ impl Db {
     pub fn accounts(&self) -> Result<Vec<Shown>> {
         // The other apps mark what the user wrote themself
         const BY_NAME: &[&str] = &["Discord", "Slack"];
-        let mut all = accounts(&self.lock())?;
+        let mut all = accounts(&self.read())?;
         let mut shown = Vec::new();
         for app in self.networks()? {
             let account = all.remove(&app).unwrap_or_default();
             let is_unknown = BY_NAME.contains(&app.as_str()) && account.now.is_empty() && account.told.is_empty();
             let mut ask = Vec::new();
             if is_unknown {
-                let db = self.lock();
+                let db = self.read();
                 let mut query = db.prepare_cached(
                     "SELECT sender FROM messages m JOIN talks t ON t.id = m.chat_id
                      WHERE t.app = ?1 AND sender NOT IN (?2, ?3)

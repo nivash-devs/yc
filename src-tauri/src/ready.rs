@@ -286,7 +286,7 @@ impl Db {
     fn unanswered_chats(&self) -> Result<Vec<Chat>> {
         let since = chrono::Utc::now().timestamp_millis() - 14 * DAY;
         let ids: Vec<String> = {
-            let db = self.lock();
+            let db = self.read();
             // Mails are kept as quiet, and a group counts if the user writes there too
             let mut query = db.prepare_cached(
                 "SELECT c.id FROM talks c JOIN messages m ON m.chat_id = c.id
@@ -307,7 +307,7 @@ impl Db {
     }
 
     fn chat_to_answer(&self, id: &str) -> Result<Chat> {
-        let db = self.lock();
+        let db = self.read();
         let talk = db
             .query_row("SELECT title, app, direct FROM talks WHERE id = ?1", [id], |r| {
                 Ok(Talk { title: r.get(0)?, app: r.get(1)?, direct: r.get(2)?, ..Default::default() })
@@ -331,7 +331,7 @@ impl Db {
 
     /// Only counts as long as nothing new came in.
     fn reply_for(&self, chat: &Chat) -> Result<(String, String, Vec<String>)> {
-        let db = self.lock();
+        let db = self.read();
         let sql = "SELECT state, text, sources, written FROM replies WHERE chat_id = ?1 AND time = ?2";
         let row = |r: &rusqlite::Row| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))

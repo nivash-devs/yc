@@ -435,7 +435,7 @@ fn forget_file(db: &Db, id: &str) -> Result<()> {
 impl Db {
     /// When each document from an account was changed, by its path.
     fn file_times(&self, start: &str) -> Result<HashMap<String, i64>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached("SELECT path, modified FROM files WHERE substr(path, 1, length(?1)) = ?1")?;
         let rows = query.query_map([start], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -443,7 +443,7 @@ impl Db {
 
     fn forget_files(&self, start: &str) -> Result<()> {
         let ids: Vec<i64> = {
-            let db = self.lock();
+            let db = self.read();
             let mut query = db.prepare_cached("SELECT id FROM files WHERE substr(path, 1, length(?1)) = ?1")?;
             query.query_map([start], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };

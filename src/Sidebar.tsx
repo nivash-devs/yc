@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import * as api from "./api"
 import type { Chat, Problem, Status } from "./api"
 import Logo, { Brand } from "./Logo"
+import { usePace } from "./Speed"
 import { fileName } from "./text"
 import Update from "./Update"
 
@@ -82,7 +83,7 @@ export default function Sidebar(props: Props) {
         </section>
       )}
 
-      <Progress status={status} />
+      <Progress status={status} act={act} />
       {progress.error && <p className="error small">{progress.error}</p>}
       {status.engineFailed && !progress.error && <p className="error small">The AI could not start</p>}
       {progress.onlineOnly > 0 && (
@@ -196,17 +197,19 @@ function Tab({ view, current, onView, children }: TabProps) {
   )
 }
 
-function Progress({ status }: { status: Status }) {
+function Progress({ status, act }: { status: Status; act: (work: Promise<unknown>) => void }) {
   const { counts, progress } = status
   const waiting = counts.chunks - counts.embedded
+  const left = usePace(progress.reading ? progress.done : counts.embedded, progress.reading ? progress.total : counts.chunks)
   if (progress.reading) {
     return (
       <div className="progress">
         <p className="with-logo">
           <Logo size={18} motion="think" />
-          Read {progress.done} of {progress.total}
+          Read {progress.done.toLocaleString()} of {progress.total.toLocaleString()}
         </p>
         <Bar value={progress.done / progress.total} />
+        {left && <p className="small">{left} left</p>}
         <p className="small ellipsis">{progress.reading}</p>
       </div>
     )
@@ -219,7 +222,15 @@ function Progress({ status }: { status: Status }) {
           Learning what they mean
         </p>
         <Bar value={counts.embedded / counts.chunks} />
-        <p className="small">You can already search</p>
+        <p className="small">
+          {counts.embedded.toLocaleString()} of {counts.chunks.toLocaleString()} parts{left && `, ${left} left`}
+        </p>
+        <p className="small">
+          {status.hurries ? "It uses the whole computer now, so other apps can get slow." : "You can already search. It goes slower while you work."}
+        </p>
+        <button className="quiet" onClick={() => act(api.hurry(!status.hurries))}>
+          {status.hurries ? "Back to the background" : "Finish sooner"}
+        </button>
       </div>
     )
   }

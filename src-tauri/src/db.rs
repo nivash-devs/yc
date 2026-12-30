@@ -7,16 +7,22 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
 /// Raise this when file reading or splitting changes, so old indexes rebuild themselves.
 const VERSION: i64 = 6;
+const READERS: usize = 3;
 
 /// Stored for a file that took the whole app down twice, so it is left alone until it changes.
 pub const CRASHED: &str = "Reading this file crashed the app, so it is skipped";
 
 pub struct Db {
     connection: Mutex<Connection>,
+    /// Ways in for those who only look something up
+    readers: Vec<Mutex<Connection>>,
+    /// Goes up with everything that can change something
+    changes: AtomicU64,
     /// Every embedding, kept in memory by file so a search is one fast pass
     vectors: RwLock<HashMap<i64, Vec<(i64, Vec<f32>)>>>,
 }
@@ -129,6 +135,7 @@ impl Db {
                  quiet INTEGER NOT NULL DEFAULT 0,
                  never INTEGER NOT NULL DEFAULT 0,
                  seen INTEGER NOT NULL DEFAULT 0,
+                 looked INTEGER NOT NULL DEFAULT 0,
                  face TEXT
              );
              CREATE TABLE IF NOT EXISTS messages (
@@ -218,6 +225,7 @@ impl Db {
         crate::messages::drop_events(&connection)?;
         add_column(&connection, "turns", "shown", "TEXT NOT NULL DEFAULT ''")?;
         add_column(&connection, "turns", "writer", "TEXT NOT NULL DEFAULT ''")?;
+        add_column(&connection, "talks", "looked", "INTEGER NOT NULL DEFAULT 0")?;
         add_column(&connection, "replies", "written", "INTEGER NOT NULL DEFAULT 0")?;
         // Older versions counted a photo without text as a problem
         for ending in ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] {
@@ -236,16 +244,37 @@ impl Db {
                 vectors.entry(row.get(0)?).or_default().push((row.get(1)?, from_blob(&blob)));
             }
         }
-        Ok(Self { connection: Mutex::new(connection), vectors: RwLock::new(vectors) })
+        // One in memory can't be opened twice
+        let readers = if path == Path::new(":memory:") { 0 } else { READERS };
+        let reader = |_| -> Result<Mutex<Connection>> {
+            let reader = crate::lock::open(path, key)?;
+            reader.execute_batch("PRAGMA query_only = ON;")?;
+            Ok(Mutex::new(reader))
+        };
+        let readers = (0..readers).map(reader).collect::<Result<_>>()?;
+        Ok(Self { connection: Mutex::new(connection), readers, changes: AtomicU64::new(0), vectors: RwLock::new(vectors) })
     }
 
+    /// For writing, one at a time.
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.changes.fetch_add(1, Ordering::SeqCst);
         self.connection.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// For looking something up, which does not wait until the files that are being read are saved.
+    pub(crate) fn read(&self) -> MutexGuard<'_, Connection> {
+        let free = self.readers.iter().find_map(|r| r.try_lock().ok());
+        free.or_else(|| Some(self.readers.first()?.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_else(|| self.lock())
+    }
+
+    /// Another number whenever something was saved since the last time.
+    pub fn state(&self) -> u64 {
+        self.changes.load(Ordering::SeqCst)
     }
 
     /// Empty if it was never set.
     pub fn setting(&self, name: &str) -> Result<String> {
-        let db = self.lock();
+        let db = self.read();
         let value = db.query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| r.get(0)).optional()?;
         Ok(value.unwrap_or_default())
     }
@@ -256,7 +285,7 @@ impl Db {
     }
 
     pub fn folders(&self) -> Result<Vec<PathBuf>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare("SELECT path FROM folders ORDER BY path")?;
         let rows = query.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
@@ -265,7 +294,7 @@ impl Db {
     /// `missing` comes from the last scan. Looking at the disk here could hang on a dead network drive.
     pub fn folder_list(&self, missing: &[PathBuf]) -> Result<Vec<Folder>> {
         let folders = self.folders()?;
-        let db = self.lock();
+        let db = self.read();
         let mut query =
             db.prepare_cached("SELECT count(*) FROM files WHERE path >= ?1 AND path < ?2 AND error IS NULL")?;
         let mut list = Vec::new();
@@ -355,7 +384,7 @@ impl Db {
 
     /// Real files only. Chats and documents from an account are not on the disk, so they would look deleted.
     pub fn stamps(&self) -> Result<HashMap<String, Stamp>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare(
             "SELECT path, id, modified, size, error IS NOT NULL AND error <> ?1
              FROM files WHERE path NOT LIKE ?2 || '%' AND path NOT LIKE ?3 || '%'",
@@ -432,7 +461,7 @@ impl Db {
 
     /// The next passages that still need an embedding, newest files first.
     pub fn waiting(&self, limit: usize) -> Result<Vec<(i64, i64, String)>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT c.id, c.file_id, f.name || ' ' || c.label || char(10) || c.text
              FROM chunks c JOIN files f ON f.id = c.file_id
@@ -461,7 +490,7 @@ impl Db {
     }
 
     pub fn counts(&self) -> Result<Counts> {
-        Ok(self.lock().query_row(
+        Ok(self.read().query_row(
             "SELECT (SELECT count(*) FROM files WHERE error IS NULL AND path NOT LIKE ?1 || '%'),
                     (SELECT count(*) FROM files WHERE error IS NOT NULL),
                     (SELECT count(*) FROM chunks),
@@ -472,7 +501,7 @@ impl Db {
     }
 
     pub fn problems(&self) -> Result<Vec<Problem>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query =
             db.prepare("SELECT name, path, error FROM files WHERE error IS NOT NULL ORDER BY name LIMIT 500")?;
         let rows = query.query_map([], |r| Ok(Problem { name: r.get(0)?, path: r.get(1)?, error: r.get(2)? }))?;
@@ -488,7 +517,7 @@ impl Db {
 
     /// Every file, also those that could not be read if they are wanted.
     pub fn files(&self, with_unread: bool) -> Result<Vec<Picture>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT id, name, path, modified, (SELECT min(id) FROM chunks WHERE file_id = files.id)
              FROM files WHERE error IS NULL OR ?1",
@@ -507,7 +536,7 @@ impl Db {
 
     /// The files that have a word in their name or text.
     pub fn files_with(&self, word: &str) -> Result<HashSet<i64>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT DISTINCT file_id FROM chunks WHERE id IN (SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1)",
         )?;
@@ -530,11 +559,11 @@ impl Db {
     }
 
     pub fn has_file(&self, path: &str) -> Result<bool> {
-        Ok(self.lock().query_row("SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)", [path], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)", [path], |r| r.get(0))?)
     }
 
     pub fn by_words(&self, query: &str, limit: usize) -> Result<Vec<i64>> {
-        let db = self.lock();
+        let db = self.read();
         let mut search = db.prepare_cached(
             "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?1 ORDER BY bm25(chunks_fts) LIMIT ?2",
         )?;
@@ -562,7 +591,7 @@ impl Db {
     }
 
     pub fn hit(&self, chunk_id: i64) -> Result<Option<Hit>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT c.id, f.id, f.name, f.path, c.page, c.label, c.text, f.modified,
                     CASE WHEN c.id > (SELECT min(id) FROM chunks WHERE file_id = f.id) THEN f.opening ELSE '' END

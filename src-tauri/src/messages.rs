@@ -733,7 +733,7 @@ impl Db {
         if !talk.id.is_empty() || messages.is_empty() {
             return Ok(true);
         }
-        let db = self.lock();
+        let db = self.read();
         let mut query =
             db.prepare_cached("SELECT id, direct FROM talks WHERE app = ?1 AND title = ?2 AND NOT never ORDER BY id")?;
         let rows = query.query_map([&talk.app, &talk.title], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -773,13 +773,13 @@ impl Db {
     /// Whether a chat with one person, as far as it is known.
     pub fn is_direct(&self, app: &str, title: &str) -> Result<Option<bool>> {
         let sql = "SELECT direct FROM talks WHERE app = ?1 AND title = ?2 LIMIT 1";
-        Ok(self.lock().query_row(sql, [app, title], |r| r.get(0)).optional()?)
+        Ok(self.read().query_row(sql, [app, title], |r| r.get(0)).optional()?)
     }
 
     /// Whether more than one chat has this title.
     pub fn is_shared_title(&self, app: &str, title: &str) -> Result<bool> {
         let sql = "SELECT count(*) > 1 FROM talks WHERE app = ?1 AND title = ?2";
-        Ok(self.lock().query_row(sql, [app, title], |r| r.get(0))?)
+        Ok(self.read().query_row(sql, [app, title], |r| r.get(0))?)
     }
 
     /// Stores the photo of a message, locked like the message itself.
@@ -794,7 +794,7 @@ impl Db {
     /// Chats of an app that have no picture of the person yet.
     pub fn is_faceless(&self, app: &str, title: &str) -> Result<bool> {
         let sql = "SELECT EXISTS (SELECT 1 FROM talks WHERE app = ?1 AND title = ?2 AND NOT never AND face IS NULL)";
-        Ok(!self.is_shared_title(app, title)? && self.lock().query_row(sql, [app, title], |r| r.get(0))?)
+        Ok(!self.is_shared_title(app, title)? && self.read().query_row(sql, [app, title], |r| r.get(0))?)
     }
 
     /// Stores the picture of the person or group.
@@ -811,7 +811,7 @@ impl Db {
     /// The picture at a place that a message or a chat names.
     pub fn picture_at(&self, place: &str) -> Result<Vec<u8>> {
         if place.starts_with(PHOTO) {
-            return Ok(self.lock().query_row("SELECT jpeg FROM photos WHERE place = ?1", [place], |r| r.get(0))?);
+            return Ok(self.read().query_row("SELECT jpeg FROM photos WHERE place = ?1", [place], |r| r.get(0))?);
         }
         Ok(std::fs::read(place)?)
     }
@@ -856,7 +856,7 @@ impl Db {
 
     /// Where a chat with this name of its own is stored, and if it must never be read.
     pub fn stored_as(&self, talk: &Talk) -> Result<Option<(String, bool)>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached("SELECT id, never FROM talks WHERE id = ?1")?;
         Ok(query.query_row([key_of(talk)], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
@@ -864,14 +864,22 @@ impl Db {
     /// Up to when the chat was read without a gap. Zero if it never was.
     pub fn seen(&self, talk: &Talk) -> Result<i64> {
         let Some(id) = self.chat_for(talk)? else { return Ok(0) };
-        Ok(self.lock().query_row("SELECT seen FROM talks WHERE id = ?1", [id], |r| r.get(0))?)
+        Ok(self.read().query_row("SELECT seen FROM talks WHERE id = ?1", [id], |r| r.get(0))?)
     }
 
     pub fn set_seen(&self, talk: &Talk, time: i64) -> Result<()> {
         if let Some(id) = self.chat_for(talk)? {
-            self.lock().execute("UPDATE talks SET seen = max(seen, ?2) WHERE id = ?1", params![id, time])?;
+            let now = chrono::Utc::now().timestamp_millis();
+            let sql = "UPDATE talks SET seen = max(seen, ?2), looked = ?3 WHERE id = ?1";
+            self.lock().execute(sql, params![id, time, now])?;
         }
         Ok(())
+    }
+
+    /// When the chat was last read to where it was known, or 0.
+    pub fn looked(&self, talk: &Talk) -> Result<i64> {
+        let Some(id) = self.chat_for(talk)? else { return Ok(0) };
+        Ok(self.read().query_row("SELECT looked FROM talks WHERE id = ?1", [id], |r| r.get(0))?)
     }
 
     /// If something of this chat was read before.
@@ -894,7 +902,7 @@ impl Db {
 
     /// Every chat that is stored or left out, newest first.
     pub fn known_chats(&self) -> Result<Vec<Known>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT t.id, t.title, t.app, count(m.id), coalesce(max(m.time), 0) AS newest, t.never
              FROM talks t LEFT JOIN messages m ON m.chat_id = t.id
@@ -952,7 +960,7 @@ impl Db {
         let is_it = |path: &str| if whole { path == start } else { path.starts_with(start) };
         self.forget(|path| !is_it(path))?;
         let ids: Vec<i64> = {
-            let db = self.lock();
+            let db = self.read();
             let mut query = db.prepare("SELECT id, path FROM files WHERE substr(path, 1, length(?1)) = ?1")?;
             let rows = query.query_map([start], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
             let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -962,7 +970,7 @@ impl Db {
     }
 
     pub fn app_counts(&self) -> Result<Vec<AppCount>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT t.app, count(DISTINCT t.id), count(*) FROM talks t JOIN messages m ON m.chat_id = t.id
              GROUP BY t.app ORDER BY 3 DESC",
@@ -978,7 +986,7 @@ impl Db {
 
     /// Whether a picture belongs to a stored message or chat, so nothing else on the computer can be asked for.
     pub fn is_picture(&self, place: &str) -> Result<bool> {
-        Ok(self.lock().query_row(
+        Ok(self.read().query_row(
             "SELECT EXISTS (SELECT 1 FROM messages WHERE picture = ?1) OR EXISTS (SELECT 1 FROM talks WHERE face = ?1)",
             [place],
             |r| r.get(0),
@@ -995,7 +1003,7 @@ impl Db {
     /// from someone who is called like that, or whose address has them.
     pub fn mails_from(&self, from: &[String]) -> Result<Vec<(String, i64)>> {
         let apps: Vec<&str> = crate::apps::APPS.iter().filter(|a| a.is_mail).map(|a| a.name).collect();
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT c.id, c.app, m.sender, m.person, max(m.time) FROM talks c JOIN messages m ON m.chat_id = c.id
              WHERE m.sender <> ?1 AND NOT c.never GROUP BY c.id, m.sender, m.person ORDER BY 5 DESC",
@@ -1018,7 +1026,7 @@ impl Db {
 
     /// The same from a point in time on, with up to `longest` messages of each.
     pub fn chats_since(&self, network: Option<&str>, since: i64, most: usize, longest: usize) -> Result<Vec<Recent>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT c.id, max(m.time) AS newest FROM talks c JOIN messages m ON m.chat_id = c.id
              WHERE NOT c.quiet AND (?1 IS NULL OR c.app = ?1)
@@ -1036,7 +1044,7 @@ impl Db {
 
     /// The last messages of one chat. Nothing if the chat is gone.
     pub fn one_chat(&self, id: &str, from: i64, to: i64, longest: usize) -> Result<Option<Recent>> {
-        self.chat_between(&self.lock(), id, from, to, longest)
+        self.chat_between(&self.read(), id, from, to, longest)
     }
 
     fn chat_between(
@@ -1088,7 +1096,7 @@ impl Db {
     pub fn chats_about(&self, app: Option<&str>, topics: &[String]) -> Result<Vec<Recent>> {
         const LONGEST: usize = 400;
         let ids: Vec<String> = {
-            let db = self.lock();
+            let db = self.read();
             let mut query = db.prepare_cached(
                 "SELECT DISTINCT c.id FROM talks c JOIN messages m ON m.chat_id = c.id
                  WHERE NOT c.never AND NOT c.quiet AND (?1 IS NULL OR c.app = ?1) AND m.text LIKE '%' || ?2 || '%'",
@@ -1114,7 +1122,7 @@ impl Db {
 
     /// The chats that have a stored picture.
     pub fn chats_with_pictures(&self, app: Option<&str>) -> Result<Vec<String>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT DISTINCT c.id FROM talks c JOIN messages m ON m.chat_id = c.id
              WHERE NOT c.never AND m.picture IS NOT NULL AND (?1 IS NULL OR c.app = ?1)",
@@ -1125,7 +1133,7 @@ impl Db {
 
     /// Every chat with its title, newest first.
     pub fn chat_titles(&self) -> Result<Vec<(String, String)>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT c.id, c.title FROM talks c JOIN messages m ON m.chat_id = c.id WHERE NOT c.never
              AND c.app NOT IN ('Gmail', 'Outlook') GROUP BY c.id ORDER BY max(m.time) DESC",
@@ -1137,7 +1145,7 @@ impl Db {
     /// A new version of the index starts empty, but the messages are still here.
     pub fn restore_chats(&self) -> Result<()> {
         let lost: Vec<String> = {
-            let db = self.lock();
+            let db = self.read();
             let mut query = db.prepare(
                 "SELECT id FROM talks c WHERE NOT EXISTS (SELECT 1 FROM files WHERE path = ?1 || c.id)
                  AND EXISTS (SELECT 1 FROM messages WHERE chat_id = c.id)",
@@ -1150,7 +1158,7 @@ impl Db {
     /// Makes the stored messages of a chat searchable.
     pub(crate) fn index_chat(&self, chat: &str) -> Result<()> {
         let (name, lines) = {
-            let db = self.lock();
+            let db = self.read();
             let name: String =
                 db.query_row("SELECT title || ' on ' || app FROM talks WHERE id = ?1", [chat], |r| r.get(0))?;
             let mut query =
@@ -1168,7 +1176,7 @@ impl Db {
         const WEEKS: i64 = 14 * 24 * 60 * 60 * 1000;
         let since = chrono::Utc::now().timestamp_millis() - WEEKS;
         let chats: Vec<(String, String)> = {
-            let db = self.lock();
+            let db = self.read();
             let mut query = db.prepare_cached(
                 "SELECT c.id, c.title FROM talks c JOIN files f ON f.path = ?1 || c.id
                  WHERE f.modified > ?2 AND NOT c.quiet AND (c.direct OR EXISTS
@@ -1193,7 +1201,7 @@ impl Db {
 
     /// Chats with their title, newest first.
     fn message_chats(&self) -> Result<Vec<(String, String)>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT c.id, c.title FROM talks c JOIN files f ON f.path = ?1 || c.id ORDER BY f.modified DESC",
         )?;
@@ -1203,7 +1211,7 @@ impl Db {
 
     /// The last few messages, oldest first, that came in after the user's own last one.
     fn since_answer(&self, chat: &str) -> Result<Vec<Unanswered>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT time, sender, text FROM (
                  SELECT time, id, sender, text FROM messages WHERE chat_id = ?1 AND time >
@@ -1216,7 +1224,7 @@ impl Db {
     }
 
     fn last_passages(&self, chat: &str, count: usize) -> Result<Vec<i64>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached(
             "SELECT id FROM chunks WHERE file_id = (SELECT id FROM files WHERE path = ?1) ORDER BY id DESC LIMIT ?2",
         )?;

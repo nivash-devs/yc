@@ -51,6 +51,12 @@ impl Paths {
         self.engine.join("llama").join(name)
     }
 
+    /// Measures how fast a model runs here.
+    pub fn llama_bench(&self) -> PathBuf {
+        let name = if cfg!(windows) { "llama-bench.exe" } else { "llama-bench" };
+        self.engine.join("llama").join(name)
+    }
+
     pub fn parakeet(&self) -> PathBuf {
         let name = if cfg!(windows) { "parakeet-cli.exe" } else { "parakeet-cli" };
         self.engine.join("voice").join(name)

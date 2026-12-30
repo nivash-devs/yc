@@ -793,14 +793,14 @@ pub fn cut(text: &str, most: usize) -> &str {
 
 impl Db {
     pub fn chats(&self) -> Result<Vec<Chat>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached("SELECT id, title FROM chats ORDER BY updated DESC, id DESC LIMIT 200")?;
         let rows = query.query_map([], |r| Ok(Chat { id: r.get(0)?, title: r.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn turns(&self, chat: i64) -> Result<Vec<Turn>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query =
             db.prepare_cached("SELECT question, answer, sources, shown, writer FROM turns WHERE chat_id = ?1 ORDER BY id")?;
         let rows = query.query_map([chat], |r| {
@@ -854,7 +854,7 @@ impl Db {
 
     /// What the assistant learned each file is, by path.
     pub fn titles(&self) -> Result<HashMap<String, String>> {
-        let db = self.lock();
+        let db = self.read();
         let mut query = db.prepare_cached("SELECT path, title FROM learned WHERE title <> ''")?;
         let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

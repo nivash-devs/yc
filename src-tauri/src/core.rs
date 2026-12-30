@@ -1,8 +1,8 @@
 use crate::apps::reader::Reader;
 use crate::connect::Connect;
-use crate::db::{CRASHED, Db};
-use crate::engine::{Engine, State};
-use crate::{everywhere, extract};
+use crate::db::{CRASHED, Counts, Db, Folder};
+use crate::engine::{Engine, Pace, State};
+use crate::{everywhere, extract, memory};
 use crate::memory::Learner;
 use crate::models::Mind;
 use crate::paths::Paths;
@@ -10,9 +10,9 @@ use anyhow::Result;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 /// Everything the app does, without the window around it.
@@ -46,6 +46,10 @@ pub struct Core {
     missing: Mutex<Vec<PathBuf>>,
     /// Questions being answered right now. Indexing waits for them.
     asking: AtomicUsize,
+    /// The user wants the files learned soon, also while they work
+    hurry: AtomicBool,
+    /// When they were counted, how long that took, and what the database was like
+    figures: Mutex<Option<(Instant, Duration, u64, Figures)>>,
     /// A newer version, if there is one
     pub update: Mutex<Option<crate::update::Release>>,
 }
@@ -115,6 +119,8 @@ impl Core {
             current: Mutex::default(),
             missing: Mutex::default(),
             asking: AtomicUsize::new(0),
+            hurry: AtomicBool::new(false),
+            figures: Mutex::default(),
             update: Mutex::default(),
         }))
     }
@@ -206,6 +212,33 @@ impl Core {
 
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap().clone()
+    }
+
+    /// The numbers every page shows.
+    pub fn figures(&self) -> Result<Figures> {
+        /// In a big index counting takes a while, and the pages ask several times a second
+        const EVERY: u32 = 12;
+        // Whoever comes second waits for the first one and takes the same numbers
+        let mut last = self.figures.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.db.state();
+        if let Some((counted, took, before, figures)) = &*last
+            && (*before == state || counted.elapsed() < *took * EVERY)
+        {
+            let mut figures = figures.clone();
+            let missing = self.missing_folders();
+            figures.folders.iter_mut().for_each(|f| f.missing = missing.iter().any(|m| *m == Path::new(&f.path)));
+            return Ok(figures);
+        }
+        let start = Instant::now();
+        let learned = self.db.learning_counts()?;
+        let figures = Figures {
+            folders: self.db.folder_list(&self.missing_folders())?,
+            counts: self.db.counts()?,
+            learned,
+            people: self.db.app_counts()?.iter().map(|c| c.chats).sum(),
+        };
+        *last = Some((Instant::now(), start.elapsed(), state, figures.clone()));
+        Ok(figures)
     }
 
     pub fn start_asking(&self) -> AskGuard<'_> {
@@ -323,6 +356,7 @@ impl Core {
                 progress.total = total;
             }
             changed();
+            let start = Instant::now();
             *self.current.lock().unwrap() = Some(key.clone());
             // A crash inside a file reader cannot be caught, only noticed on the next start
             let content = if self.db.begin_reading(&key, file.modified)? >= 2 {
@@ -331,7 +365,11 @@ impl Core {
                 let pdfium = self.paths.pdfium();
                 let is_picture = extract::kind_of(&path) == Some(extract::Kind::Image);
                 let path = path.clone();
-                match tokio::task::spawn_blocking(move || extract::passages(&path, &pdfium)).await {
+                let read = move || {
+                    let _low = memory::Background::begin();
+                    extract::passages(&path, &pdfium)
+                };
+                match tokio::task::spawn_blocking(read).await {
                     // Photos rarely have text in them and can still be shown
                     Ok(Ok(sections)) if sections.is_empty() && !is_picture => Err(NO_TEXT.to_string()),
                     Ok(result) => result.map_err(|e| e.to_string()),
@@ -352,6 +390,7 @@ impl Core {
             {
                 self.db.save_file(&key, &name, file.modified, file.size, &content)?;
             }
+            self.save_battery(start.elapsed()).await;
         }
         self.retried.store(asked, Ordering::SeqCst);
         self.progress.lock().unwrap().reading = None;
@@ -374,6 +413,8 @@ impl Core {
                 queue.extend(self.db.waiting(256)?);
             }
             if queue.is_empty() {
+                self.hurry.store(false, Ordering::SeqCst);
+                self.engine.set_pace(Pace::Gentle).await;
                 return Ok(true);
             }
             // The engine can take a while to start, and a newly added folder should not wait for it
@@ -381,12 +422,34 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
             }
-            let batch: Vec<_> = queue.drain(..queue.len().min(4)).collect();
+            // While the user works only one goes in, so a question never waits for long behind it
+            let is_full = !cfg!(windows) || self.is_hurrying() || memory::is_resting();
+            let (pace, most) = if is_full { (Pace::Full, 4) } else { (Pace::Gentle, 1) };
+            self.engine.set_pace(pace).await;
+            let start = Instant::now();
+            let batch: Vec<_> = queue.drain(..queue.len().min(most)).collect();
             let texts: Vec<String> = batch.iter().map(|(_, _, text)| text.clone()).collect();
             let vectors = self.engine.embed_passages(&texts).await?;
             let rows = batch.into_iter().zip(vectors).map(|((chunk, file, _), v)| (chunk, file, v)).collect();
             self.db.save_embeddings(rows)?;
             changed();
+            self.save_battery(start.elapsed()).await;
+        }
+    }
+
+    /// Learns the files as fast as the computer can, or in the background again.
+    pub fn set_hurry(&self, on: bool) {
+        self.hurry.store(on, Ordering::SeqCst);
+    }
+
+    pub fn is_hurrying(&self) -> bool {
+        self.hurry.load(Ordering::SeqCst)
+    }
+
+    /// Without a cable it rests twice as long as it worked.
+    async fn save_battery(&self, worked: Duration) {
+        if !self.is_hurrying() && memory::is_on_battery() {
+            tokio::time::sleep((worked * 2).min(Duration::from_secs(20))).await;
         }
     }
 
@@ -399,6 +462,15 @@ impl Core {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+}
+
+#[derive(Clone)]
+pub struct Figures {
+    pub folders: Vec<Folder>,
+    pub counts: Counts,
+    /// How many files the notes cover, and how many are left
+    pub learned: (i64, i64),
+    pub people: i64,
 }
 
 /// Stored for a file that opened fine but has nothing to read.

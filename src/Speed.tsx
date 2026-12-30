@@ -2,7 +2,9 @@ import { useRef, useState } from "react"
 import * as api from "./api"
 import type { Download, Mind, Status } from "./api"
 import Outside from "./Outside"
+import Logo from "./Logo"
 import { Bar } from "./Sidebar"
+import WakingBar, { type Waking } from "./Waking"
 
 export const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`
 
@@ -18,6 +20,20 @@ const MINDS: { id: Mind; name: string; about: string }[] = [
     about: "About three times as fast and a little simpler. Uses about 4 GB. Good for a small laptop.",
   },
 ]
+
+/** How long it still takes, going by the last while. Nothing while that can't be said yet. */
+export function usePace(done: number, total: number) {
+  const seen = useRef<{ at: number; done: number; total: number }[]>([])
+  const at = performance.now()
+  const last = seen.current[seen.current.length - 1]
+  // More came in, or it began again
+  if (last && (done < last.done || total !== last.total)) seen.current = []
+  if (!last || last.done !== done) seen.current = [...seen.current.filter((s) => at - s.at < 180_000), { at, done, total }]
+  const first = seen.current[0]
+  const newest = seen.current[seen.current.length - 1]
+  const took = newest.at - first.at
+  return took > 15_000 ? timeLeft(((total - done) * took) / (newest.done - first.done) / 1000) : null
+}
 
 /** Without a total after it began, it waits for the internet. */
 export type Loading = { mind: Download; done: number; total: number; waits?: boolean; seconds?: number }
@@ -83,19 +99,30 @@ export function DownloadBar({ loading }: { loading: Loading }) {
           ? "No internet right now. It goes on by itself when it is back."
           : loading.total
             ? `${gigabytes(loading.done)} of ${gigabytes(loading.total)}${loading.seconds ? `, ${timeLeft(loading.seconds)} left` : ""}`
-            : "Getting ready"}
+            : "Checking what is missing"}
       </p>
     </div>
   )
 }
 
-export default function Speed({ status, onChange }: { status: Status; onChange: () => void }) {
-  const { loading, error: failed, start } = useDownload(onChange)
+export default function Speed({ status, waking, onChange }: { status: Status; waking: Waking | null; onChange: () => void }) {
+  const { loading: own, error: failed, start } = useDownload(onChange)
+  // It goes on when this page is closed
+  const loading = own ?? status.coming
+  const [switching, setSwitching] = useState<Mind | null>(null)
   const [problem, setProblem] = useState<unknown>(null)
   const error = failed ?? (problem === null ? null : String(problem))
   /** The one before goes on until this one is here. */
   const useOwn = async (id: Mind) => {
-    if (await start(id)) api.pickBrain(null).then(onChange, setProblem)
+    setProblem(null)
+    setSwitching(id)
+    try {
+      if (await start(id)) await api.pickBrain(null)
+      onChange()
+    } catch (error) {
+      setProblem(error)
+    }
+    setSwitching(null)
   }
   return (
     <div className="panel">
@@ -114,12 +141,21 @@ export default function Speed({ status, onChange }: { status: Status; onChange: 
                 <h2>{name}</h2>
                 <p className="soft">{about}</p>
               </div>
-              {loading?.mind === id ? (
+              {loading?.mind === id && left > 0 ? (
                 <DownloadBar loading={loading} />
+              ) : switching === id || loading?.mind === id ? (
+                <p className="small with-logo" role="status">
+                  <Logo size={18} motion="think" />
+                  Switching to {name}
+                </p>
+              ) : isUsed && left === 0 && waking ? (
+                <div className="download">
+                  <WakingBar waking={waking} />
+                </div>
               ) : isUsed && left === 0 ? (
                 <p className="small">In use</p>
               ) : (
-                <button disabled={loading !== null} onClick={() => useOwn(id)}>
+                <button disabled={loading !== null || switching !== null} onClick={() => useOwn(id)}>
                   {missing ? `Download ${gigabytes(left)}` : isUsed ? "Make it faster" : "Use this"}
                 </button>
               )}

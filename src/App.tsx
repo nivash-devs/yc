@@ -315,7 +315,7 @@ function Everything({ onReady }: { onReady: () => void }) {
         {view === "memory" && <Memory status={status} onChange={refresh} onError={report} />}
         {view === "magic" && <Magic status={status} onChange={refresh} onError={report} />}
         {view === "apps" && <Apps fromStore={status.fromStore} brain={status.brain} reading={status.reading} onChange={refresh} onError={report} />}
-        {view === "speed" && <Speed status={status} onChange={refresh} />}
+        {view === "speed" && <Speed status={status} waking={waking} onChange={refresh} />}
         {view === "chat" && (
           <>
             <div
