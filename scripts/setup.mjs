@@ -20,6 +20,14 @@ const builds = {
     server: "llama-server.exe",
     pdfiumLib: "bin/pdfium.dll",
   },
+  "win32-arm64": {
+    // Works on the graphics chip of a Snapdragon, and on the processor where there is none
+    llama: ["llama-b13682-bin-win-opencl-adreno-arm64.zip", "51a111e8d5e4200f1a5e95c5ae6e547fe9c3ee9b92eec07219f0de976b27f3e1"],
+    pdfium: ["pdfium-win-arm64.tgz", "30d2aa5c8f29a75bb3cb4c722c41231b4c81eb0712125f1fc36a19d08e6d5fe9"],
+    voiceSource: ["whisper.cpp.tar.gz", "2779bca626cadd18674fdd41ffa73e4fbf2dd90df5977d96fd36c97c1c9b68c9"],
+    server: "llama-server.exe",
+    pdfiumLib: "bin/pdfium.dll",
+  },
   "darwin-arm64": {
     llama: ["llama-b13682-bin-macos-arm64.tar.gz", "6b3f1669527ad0d635c8cf7ab688c1f74915e929e2ffc62e64a5b04319e806ad"],
     pdfium: ["pdfium-mac-arm64.tgz", "ff40366e606f1e8fc60a1bc263794f386ec6ce0c891f714d87f2e7c38e324110"],
@@ -81,9 +89,9 @@ function runtimeFolder(kind) {
   const studio = execFileSync(vswhere, args, { encoding: "utf8" }).trim()
   const redist = join(studio, "VC", "Redist", "MSVC")
   for (const version of readdirSync(redist).sort().reverse()) {
-    const x64 = join(redist, version, "x64")
-    const crt = existsSync(x64) && readdirSync(x64).find((name) => new RegExp(`^Microsoft\\.VC\\d+\\.${kind}$`).test(name))
-    if (crt) return join(x64, crt)
+    const ours = join(redist, version, process.arch)
+    const crt = existsSync(ours) && readdirSync(ours).find((name) => new RegExp(`^Microsoft\\.VC\\d+\\.${kind}$`).test(name))
+    if (crt) return join(ours, crt)
   }
   throw new Error("The Microsoft C++ Build Tools are missing")
 }
@@ -111,26 +119,34 @@ if (process.platform === "win32") {
   const voice = join(engine, "voice")
   mkdirSync(voice)
   // Only what writes down speech, the download has a lot more
-  const from = findDir(join(temp, "voice"), "parakeet-cli.exe")
-  for (const file of readdirSync(from).filter((f) => /^(parakeet-cli\.exe|parakeet\.dll|ggml.*\.dll)$/.test(f))) {
+  const from = build.voice && findDir(join(temp, "voice"), "parakeet-cli.exe")
+  if (from) for (const file of readdirSync(from).filter((f) => /^(parakeet-cli\.exe|parakeet\.dll|ggml.*\.dll)$/.test(f))) {
     copyFileSync(join(from, file), join(voice, file))
   }
-  for (const dll of ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]) {
+  // On ARM the second one may not exist, because nothing needs it there
+  const needed = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]
+  for (const dll of needed.filter((dll) => process.arch === "x64" || existsSync(join(runtime, dll)))) {
     copyFileSync(join(runtime, dll), join(engine, "llama", dll))
     copyFileSync(join(runtime, dll), join(voice, dll))
   }
-  copyFileSync(join(runtimeFolder("OpenMP"), "vcomp140.dll"), join(voice, "vcomp140.dll"))
+  if (build.voice) copyFileSync(join(runtimeFolder("OpenMP"), "vcomp140.dll"), join(voice, "vcomp140.dll"))
 }
 if (build.voiceSource) {
   const source = findDir(join(temp, "voice"), "CMakeLists.txt")
   const made = join(temp, "voice-build")
   const off = ["BUILD_SHARED_LIBS", "WHISPER_BUILD_TESTS", "WHISPER_BUILD_SERVER", "WHISPER_SDL2", "GGML_NATIVE"]
-  const options = [...off.map((name) => `-D${name}=OFF`), "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3"]
+  const options = [...off.map((name) => `-D${name}=OFF`), "-DCMAKE_BUILD_TYPE=Release"]
+  if (process.platform === "win32") {
+    // Microsoft's own compiler can't build this for ARM. Every ARM computer with Windows 11 has these instructions
+    options.push("-G", "Ninja", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++")
+    options.push("-DGGML_OPENMP=OFF", "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16")
+  } else options.push("-DCMAKE_OSX_DEPLOYMENT_TARGET=13.3")
   const show = { stdio: ["ignore", "ignore", "inherit"] }
   execFileSync("cmake", ["-S", source, "-B", made, ...options], show)
   execFileSync("cmake", ["--build", made, "--config", "Release", "--target", "parakeet-cli", "-j", "4"], show)
-  mkdirSync(join(engine, "voice"))
-  copyFileSync(join(made, "bin", "parakeet-cli"), join(engine, "voice", "parakeet-cli"))
+  mkdirSync(join(engine, "voice"), { recursive: true })
+  const cli = process.platform === "win32" ? "parakeet-cli.exe" : "parakeet-cli"
+  copyFileSync(join(made, "bin", cli), join(engine, "voice", cli))
 }
 writeFileSync(stamp, version)
 rmSync(temp, { recursive: true, force: true })

@@ -59,6 +59,14 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; What the version for Intel and AMD had, if this one for ARM came over it
+  !if "${ARCH}" == "arm64"
+    Delete "$INSTDIR\engine\llama\ggml-vulkan.dll"
+    Delete "$INSTDIR\engine\llama\ggml-cpu-*.dll"
+    Delete "$INSTDIR\engine\voice\ggml*.dll"
+    Delete "$INSTDIR\engine\voice\parakeet.dll"
+    Delete "$INSTDIR\engine\voice\vcomp140.dll"
+  !endif
   !insertmacro TakeOver "Local Search"
   !insertmacro TakeOver "Ardent"
 !macroend

@@ -14,9 +14,13 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// What `update.json` in a release says.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Release {
     pub version: String,
     windows: Installer,
+    /// Not in the lists from before 0.5.1
+    #[serde(default)]
+    windows_arm: Option<Installer>,
     mac: Installer,
 }
 
@@ -29,8 +33,31 @@ struct Installer {
 
 impl Release {
     fn installer(&self) -> &Installer {
-        if cfg!(target_os = "macos") { &self.mac } else { &self.windows }
+        self.installer_for(cfg!(target_os = "macos"), is_arm())
     }
+
+    fn installer_for(&self, is_mac: bool, is_arm: bool) -> &Installer {
+        match &self.windows_arm {
+            _ if is_mac => &self.mac,
+            Some(arm) if is_arm => arm,
+            _ => &self.windows,
+        }
+    }
+}
+
+/// Also true when the app is the one for Intel and AMD, which Windows only imitates there. The update replaces it then.
+#[cfg(windows)]
+fn is_arm() -> bool {
+    use windows::Win32::System::{SystemInformation::*, Threading::*};
+    let (mut process, mut computer) = (IMAGE_FILE_MACHINE::default(), IMAGE_FILE_MACHINE::default());
+    // Safe: both places are ours and live long enough
+    let known = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, Some(&mut computer)) };
+    known.is_ok() && computer == IMAGE_FILE_MACHINE_ARM64
+}
+
+#[cfg(not(windows))]
+fn is_arm() -> bool {
+    false
 }
 
 /// "0.10.0" comes after "0.9.1".
@@ -212,6 +239,22 @@ mod tests {
         assert!(!is_newer("0.1.9", "0.2.0"));
         assert!(!is_newer("0.3.0-beta", "0.2.0"));
         assert!(!is_newer("1.0", "0.2.0"));
+    }
+
+    #[test]
+    fn every_computer_gets_its_own_installer() {
+        let one = |file: &str| format!(r#"{{"file":"{file}","size":1,"sha256":""}}"#);
+        let list = |arm: &str| -> Release {
+            let text = format!(r#"{{"version":"9.0.0","windows":{},{arm}"mac":{}}}"#, one("w"), one("m"));
+            serde_json::from_str(&text).unwrap()
+        };
+        let new = list(&format!(r#""windowsArm":{},"#, one("a")));
+        assert_eq!(new.installer_for(false, false).file, "w");
+        assert_eq!(new.installer_for(false, true).file, "a");
+        assert_eq!(new.installer_for(true, false).file, "m");
+        assert_eq!(list("").installer_for(false, true).file, "w");
+        #[cfg(windows)]
+        assert!(is_arm() || !cfg!(target_arch = "aarch64"));
     }
 
     /// Gives out the same few files again and again.

@@ -484,10 +484,30 @@ fn is_kind(text: &str) -> bool {
     ["dm", "channel", "message", "conversation"].iter().any(|k| text.split_whitespace().any(|w| w.trim_end_matches('s') == *k))
 }
 
+/// The chats without the headings over them. A section that is closed, or that has its chats after it and not inside,
+/// looks like a chat with the name of the section and nothing else.
+fn teams_chats(view: &View, is_entry: impl Fn(&Node) -> bool) -> Vec<usize> {
+    const SECTIONS: &[&str] = &[
+        "favorites", "favourites", "pinned", "recent", "chats", "channels", "teams", "teams and channels", "unread",
+        "quick views", "mentions", "discover", "drafts", "saved", "followed threads", "meeting chats", "muted",
+        "communities", "see all your teams", "see more", "see all channels", "hidden channels",
+    ];
+    let mut found = view.innermost(0..view.0.len(), is_entry);
+    found.retain(|at| {
+        let letters = view.letters(view.whole(*at));
+        let name = letters.first().map(|i| view.0[*i].name.trim().to_lowercase()).unwrap_or_default();
+        !SECTIONS.contains(&name.as_str())
+    });
+    found
+}
+
 /// The chats on the side, for the apps that may be opened one after the other.
 pub fn list(app: &str, view: &View) -> Option<List> {
     let marks = MARKS.iter().find(|m| m.name == app)?;
-    let found = view.all(0..view.0.len(), |n| !marks.entry.is_empty() && fits(marks.entry, n));
+    let is_entry = |n: &Node| !marks.entry.is_empty() && fits(marks.entry, n);
+    // In Teams the sections of the list are made like the chats in them
+    let found =
+        if app == "Teams" { teams_chats(view, is_entry) } else { view.all(0..view.0.len(), is_entry) };
     let mut area = Area::default();
     let mut entries = Vec::new();
     for at in found {
@@ -784,6 +804,32 @@ mod tests {
         let open = open_chat("Teams", &teams, "Chat | Riya Sen | Microsoft Teams").unwrap();
         assert_eq!(told(&open), ["Riya Sen: Is the ledger done?", "Me: Yes"]);
         assert_eq!(open.messages[1].time, 1_766_700_100_123);
+    }
+
+    #[test]
+    fn the_sections_of_teams_are_no_chats() {
+        let page = view(
+            r#"page 0,0 1280x700
+  item.fui-TreeItem 60,100 300x120
+    text 70,100 80x20 "Favorites"
+    group.fui-Tree 60,120 300x100
+      item.fui-TreeItem 60,120 300x50
+        text 110,122 80x20 "Riya Sen"
+        text 110,142 200x18 "You: On it"
+      item.fui-TreeItem 60,170 300x50
+        text 110,172 80x20 "Dev, Sana"
+  item.fui-TreeItem 60,220 300x30
+    text 70,220 80x20 "Chats"
+  item.fui-TreeItem 60,250 300x50
+    text 110,252 80x20 "Rahul"
+  item.fui-TreeItem 60,300 300x30
+    text 70,300 80x20 "Teams and channels"
+"#,
+        );
+        let list = list("Teams", &page).unwrap();
+        assert_eq!(list.entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Riya Sen", "Dev, Sana", "Rahul"]);
+        // Where it scrolls is around all of them
+        assert_eq!((list.area.top, list.area.bottom), (120, 300));
     }
 
     #[test]

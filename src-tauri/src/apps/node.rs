@@ -109,6 +109,13 @@ impl View {
         found
     }
 
+    /// The parts that fit and hold no other one that fits, so a chat and not the section it is in.
+    pub fn innermost(&self, within: Range<usize>, is_it: impl Fn(&Node) -> bool) -> Vec<usize> {
+        let found: Vec<usize> = within.filter(|i| is_it(&self.0[*i])).collect();
+        let holds = |at: usize, next: Option<&usize>| next.is_some_and(|n| self.whole(at).contains(n));
+        found.iter().enumerate().filter(|(k, at)| !holds(**at, found.get(k + 1))).map(|(_, at)| *at).collect()
+    }
+
     /// The parts that stand for text a person reads, emojis too.
     pub fn letters(&self, within: Range<usize>) -> Vec<usize> {
         within

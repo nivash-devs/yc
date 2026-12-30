@@ -277,6 +277,13 @@ if (isMac) {
   other.href = "#download"
   other.textContent = "Get it for Windows"
 }
+// Firefox does not say it. The usual version also runs there, and gets replaced by the right one with its first update
+navigator.userAgentData?.getHighEntropyValues(["architecture"]).then(({ architecture, platform }) => {
+  if (platform !== "Windows" || architecture !== "arm") return
+  const arm = document.querySelector("#arm")
+  for (const button of document.querySelectorAll('a.button[href$="Entopia-Windows.exe"]')) button.href = arm.href
+  arm.closest("p").textContent = "Windows 11 on ARM, 16 GB of memory."
+}, () => {})
 
 // Everything below starts when it comes into view
 const whenSeen = (place, start, threshold = 0.35) => {
